@@ -104,17 +104,19 @@ export async function uninstallInstalledApp(options = {}) {
         let deleteCrds = names.length > 0 && canDelete;
         const dependents = plan.dependentItems.map(item => `${item.title || item.name}（${item.name}）`);
         const accepted = options.alreadyConfirmed && !names.length && !dependents.length ? true : await new Promise(resolve => Modal.confirm({
-			title: options.alreadyConfirmed ? '卸载附加确认' : '确认卸载',
-            content: h('div', [
-                h('p', options.alreadyConfirmed
-                    ? (names.length ? '请确认以下 CRD 清理选项。' : '请确认是否一并卸载以下依赖应用。')
-                    : `确定要卸载应用“${options.name || appIdentify}”吗？`),
+			title: '删除提醒',
+            content: h('div', {style:{fontSize:'12px'}}, [
                 dependents.length ? h('p', `以下依赖应用也会卸载：${dependents.join('、')}`) : null,
-                names.length ? h(Checkbox, {
-                    defaultChecked: canDelete,
-                    disabled: !canDelete,
-                    onChange: checked => { deleteCrds = checked; },
-                }, { default: () => `同时删除应用数据库（CRD 及其所有自定义资源：${names.join('、')}）` }) : null,
+                h('div', {style:{display:'grid',gap:'8px'}}, [
+                    h(Checkbox, {defaultChecked:true,disabled:true}, {default:()=>`删除应用“${options.name || appIdentify}”`}),
+                    h(Checkbox, {defaultChecked:true,disabled:true}, {default:()=> '删除域名绑定'}),
+                    h(Checkbox, {defaultChecked:true,disabled:true}, {default:()=> '删除内网地址'}),
+                    names.length ? h(Checkbox, {
+                        defaultChecked: canDelete,
+                        disabled: !canDelete,
+                        onChange: checked => { deleteCrds = checked; },
+                    }, { default: () => `删除 CRDs 及其所有自定义资源：${names.join('、')}` }) : null,
+                ]),
                 names.length && !canDelete ? h('p', '当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。') : null,
             ]),
             okText: options.alreadyConfirmed ? '继续卸载' : '确认卸载',

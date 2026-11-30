@@ -106,6 +106,14 @@
                                     </a-button>
                                 </div>
                             </a-alert>
+                            <a-alert v-if="item.identifie === form.forms[0]?.identifie && crdNotice.names.length" type="warning" class="mb-20 crd-notice">
+                                <template #title>本次<span class="crd-notice-emphasis">操作</span>涉及应用资源模板（CRDs）<span v-if="!crdNotice.upgrade" class="crd-notice-emphasis">安装</span>，请确认：</template>
+                                <ul class="crd-notice-list">
+                                    <li v-for="name in crdNotice.names.slice(0, crdNotice.expanded ? undefined : 3)" :key="name">{{ name }}</li>
+                                </ul>
+                                <button v-if="crdNotice.names.length > 3" type="button" class="crd-notice-toggle" :aria-expanded="crdNotice.expanded" @click="crdNotice.expanded = !crdNotice.expanded">{{ crdNotice.expanded ? '收起详情 ∧' : '查看详情 ∨' }}</button>
+                            </a-alert>
+                            <a-alert v-if="item.identifie === form.forms[0]?.identifie && crdNotice.error" type="error" class="mb-20">{{ crdNotice.error }}</a-alert>
                             <domain-parse-alert v-if="item.identifie==form.forms[0].identifie && form.requireDomain" class="install-domain-hint" />
                             <a-form :ref="'form-'+item.identifie" :model="item" auto-label-width >
                                 <a-form-item v-if="!configConsole.isConsole && item.domainGroups?.[0]?.param === 'default' && configIngress.length > 1 && item.index === 0" label="域名规则">
@@ -310,7 +318,6 @@
 <script>
 import { panelApi } from '@/utils/api';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
-import { Modal } from '@arco-design/web-vue';
 import { k8sproxy } from '@/utils/api';
 import {
     getAppGroupApplicationType,
@@ -414,6 +421,10 @@ export default {
             },
 
             installAlert: {},
+            crdNotice: {names: [], expanded: false, error: '', upgrade: false},
+            crdPreviewTimer: null,
+            crdPreviewRequest: 0,
+            pendingReleaseName: '',
             dependencyReleaseBindings: {},
             appGroup: '',
             appManifestType: '',
@@ -460,6 +471,14 @@ export default {
     },
     unmounted(){
         clearInterval(this.interval);
+        clearTimeout(this.crdPreviewTimer);
+    },
+    watch: {
+        step(){this.scheduleCRDPreview()},
+        form: {deep: true, handler(){this.scheduleCRDPreview()}},
+        'configConsole.isSelect'(){this.scheduleCRDPreview()},
+        registryAuthorization(){this.scheduleCRDPreview()},
+        reinstallConfirmed(){this.scheduleCRDPreview()},
     },
     computed: {
         installIngressHost(){
@@ -1626,14 +1645,7 @@ export default {
                 });
             }
         },
-        // 安装
-        async install(){
-            for (const item of this.form.forms.filter(item => item.requireInstall || item.isInstall)) {
-                const error = item.startParams.map(param => isResourceParam(param) ? resourceParamError(param, item.resourceNoLimit) : '').find(Boolean);
-                if (error) { this.$message.error(error); return; }
-            }
-            if(!this.validateDomainGroups()){return}
-            if(!this.syncModuleStartParams(true)){return}
+        buildInstallParams(){
             let installOptions = this.form.forms.map(i=>{
                 let registry = this.mirror.find(m=>m.value==i.registry)
                 registry = {
@@ -1659,10 +1671,7 @@ export default {
                     envKv.push({ name: j.name, value: isResourceParam(j) ? resourceParamValue(j, i.resourceNoLimit) : j.value,});
                 })
 
-                let volumesMounts = i.volumesMounts?.map?.(i=>{
-                    delete i.type;
-                    return i;
-                }) || []
+                let volumesMounts = i.volumesMounts?.map?.(({type, ...mount})=>mount) || []
                 let o = {
                     replicas: (i.requireInstall||i.isInstall)? 1 : 0,
                     identifie: i.identifie,
@@ -1698,7 +1707,7 @@ export default {
                 repoUrl: repoUrl || this.path,
                 registryAuth: this.registryAuthorization || undefined,
                 namespace: this.namespaceActive,
-                releaseName: releaseName || this.releaseName || (this.identifie.replaceAll('_','-') + '-' +this.createName()),
+                releaseName: releaseName || this.releaseName || (this.pendingReleaseName ||= this.identifie.replaceAll('_','-') + '-' + this.createName()),
                 ingressHost: ingressHost,
                 ingressForceHttps: primaryGroup ? Boolean(primaryGroup.autoSSL || primaryGroup.forceSSL) : this.form.auto_ssl,
                 dnsProfileId: primaryGroup ? (primaryGroup.dnsProfileId || '') : (this.form.dnsProfileId || ''),
@@ -1719,6 +1728,37 @@ export default {
 			if(this.reinstallConfirmed){
 				params.reinstall = true;
 			}
+			return params;
+        },
+        scheduleCRDPreview(){
+            clearTimeout(this.crdPreviewTimer);
+            const request = ++this.crdPreviewRequest;
+            if(this.step !== 2 || this.isCaptureMode){return}
+            this.crdNotice.names = [];
+            this.crdNotice.error = '';
+            this.crdPreviewTimer = setTimeout(async()=>{
+                try{
+                    const upgrade = this.form.forms.some(item=>item.isUpgrade);
+                    const response = await panelApi.post(`/zpk/crds/${upgrade ? 'upgrade' : 'install'}-check`, this.buildInstallParams(), {noAlert:true});
+                    if(request !== this.crdPreviewRequest){return}
+                    this.crdNotice = {names: response?.data?.names || [], expanded: false, error: '', upgrade};
+                }catch(error){
+                    if(request !== this.crdPreviewRequest){return}
+                    this.crdNotice.error = error?.response?.data?.error || error?.message || 'CRD 检测失败';
+                }
+            }, 600);
+        },
+        // 安装
+        async install(){
+            for (const item of this.form.forms.filter(item => item.requireInstall || item.isInstall)) {
+                const error = item.startParams.map(param => isResourceParam(param) ? resourceParamError(param, item.resourceNoLimit) : '').find(Boolean);
+                if (error) { this.$message.error(error); return; }
+            }
+            if(!this.validateDomainGroups()){return}
+            if(!this.syncModuleStartParams(true)){return}
+            clearTimeout(this.crdPreviewTimer);
+            ++this.crdPreviewRequest;
+            const params = this.buildInstallParams();
 
             if(this.isCaptureMode){
                 const allowedKeys = ['repoUrl','namespace','releaseName','ingressHost','ingressForceHttps','dnsProfileId','autoResolve','ingressClass','ingressSeletorName','isTrandition','zipUrl','dependencies'];
@@ -1731,26 +1771,17 @@ export default {
                 this.$emit('configured', {spec});
                 return;
             }
-			if(this.form.forms.some(item=>item.isUpgrade)){
-				try{
-					const response = await panelApi.post('/zpk/crds/upgrade-check', params, {loading:true,noAlert:true});
-					const { names = [], digest = '' } = response?.data || {};
-					if(names.length){
-						const confirmed = await new Promise(resolve=>Modal.confirm({
-							title: '更新应用 CRD',
-							content: `以下 CRD 的定义将先于应用更新：${names.join('、')}。请确认继续。`,
-							okText: '确认更新',
-							onOk: ()=>resolve(true),
-							onCancel: ()=>resolve(false),
-						}));
-						if(!confirmed){return}
-					}
-					params.crdApprovalDigest = digest;
-				}catch(error){
-					this.$message.error(error?.response?.data?.error || error?.message || 'CRD 检测失败');
-					return;
-				}
-			}
+            try{
+                const upgrade = this.form.forms.some(item=>item.isUpgrade);
+                const response = await panelApi.post(`/zpk/crds/${upgrade ? 'upgrade' : 'install'}-check`, params, {loading:true,noAlert:true});
+                const { names = [], digest = '' } = response?.data || {};
+                this.crdNotice = {names, expanded: false, error: '', upgrade};
+                if(upgrade){params.crdApprovalDigest = digest}
+            }catch(error){
+                this.crdNotice.error = error?.response?.data?.error || error?.message || 'CRD 检测失败';
+                this.$message.error(this.crdNotice.error);
+                return;
+            }
 
             panelApi.put('/zpk/install',params,{loading:true,noAlert:true}).then(res=>{
                 if(res?.data?.dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${res.data.dnsResolveError}`);
@@ -2114,6 +2145,10 @@ export default {
 .install-resource-hint{margin:4px 0 16px;color:var(--color-text-3);font-size:12px;line-height:20px;}
 .install-resource-fields :deep(.arco-form-item){margin-bottom:12px;}
 .install-resource-fields :deep(.arco-form-item:last-child){margin-bottom:0;}
+.crd-notice-emphasis{color:#ff3b30;}
+.crd-notice :deep(.arco-alert-title){font-size:16px;}
+.crd-notice-list{margin:8px 0 0;padding-inline-start:18px;}
+.crd-notice-toggle{border:0;background:none;color:rgb(var(--primary-6));font-size:12px;padding:0;padding-inline-start:18px;cursor:pointer;}
 </style>
 <style>
 .zpkinstalltabs .arco-tabs-tab-disabled{color:var(--color-text-2);}
