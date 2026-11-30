@@ -196,6 +196,7 @@
 </template>
 
 <script>
+import { namespaceMicroAppBackend } from '@/utils/app-instance';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import { useAppStore,useNamespaceStore,useLoadingStore } from '@/store';
@@ -354,6 +355,11 @@ export default {
         }
     },
     watch: {
+        '$route.query.namespace'(value, previous){
+            if(value === previous){ return; }
+            this.namespaceActive = useNamespaceStore().namespace;
+            this.getData();
+        },
         '$route.fullPath'(){
             this.$nextTick(()=>{
                 const contentRef = this.$refs.nativeContentScroller;
@@ -686,7 +692,7 @@ export default {
             this.title = app?.title || this.groupTitle || this.$route.params.group || '';
         },
         isHideMenu(){
-            if(this.isDialogMicroEntry){ return true; }
+            if(this.isDialogMicroEntry && this.$route.query.showMenu !== 'true'){ return true; }
             const value = this.showMenu ?? this.$route.query.showMenu;
             const showMenu = Array.isArray(value) ? value[0] : value;
             return showMenu === false || showMenu === 'false';
@@ -836,7 +842,7 @@ export default {
             const requests = this.borrowedMicroAppRequests;
             if(Object.prototype.hasOwnProperty.call(cache, appRef)){ return Promise.resolve(cache[appRef]); }
             if(Object.prototype.hasOwnProperty.call(requests, appRef)){ return requests[appRef]; }
-            requests[appRef] = panelApi.get(`/microapp/${encodeURIComponent(appRef)}/info`, {noAlert:true}).then(res=>{
+            requests[appRef] = panelApi.get(`/microapp/${encodeURIComponent(appRef)}/info`, {noAlert:true,params:{namespace:this.namespaceActive}}).then(res=>{
                 const item = res?.data;
                 if(!item?.metadata?.name || item.metadata.deletionTimestamp || !item?.spec?.frontendUrl){
                     throw new Error('目标应用不可用或未配置前端入口');
@@ -1243,6 +1249,7 @@ export default {
             const {data} = await panelApi.get("/static/"+ this.extra.identifie +"/status",{params:{
                 version: this.extra.version,
                 releaseName: this.extra.releaseName,
+                namespace: this.namespaceActive,
             }}).then(res=>{
                 if(isCurrent()){ this.downOk = res.data?.status !== 'no_download'; }
                 return res;
@@ -1271,7 +1278,7 @@ export default {
             });
             if(!isCurrent()){ return; }
             let frontProps = {};
-            await panelApi.get(`/microapp/${this.activeMicroAppName}/frontprops`, { noAlert: true }).then(res=>{
+            await panelApi.get(`/microapp/${this.activeMicroAppName}/frontprops`, { noAlert: true, params:{namespace:this.namespaceActive} }).then(res=>{
                 frontProps = res?.data || {};
             }).catch(()=>{});
             if(!isCurrent()){ return; }
@@ -1281,6 +1288,7 @@ export default {
             if(!isCurrent()){ return; }
             const getAppLicenseInfo = createAppLicenseInfoGetter({
                 currentAppgroup: appGroupName,
+                namespace: this.namespaceActive,
             });
             const validateApp = createAppValidator(getAppLicenseInfo);
             const bindings = this.microApp?.spec?.bindings || [];
@@ -1308,7 +1316,7 @@ export default {
                     noAlert: true,
                 }).then(res=>res.data);
             };
-            const proxyBackendUrl = getWujieProxyBackendUrl(this.info.backendUrl);
+            const proxyBackendUrl = getWujieProxyBackendUrl(namespaceMicroAppBackend(this.info.backendUrl, this.namespaceActive));
             const runtimeScope = this.getMicroAppScope();
             let props = {
                 url: proxyBackendUrl,
@@ -1568,7 +1576,7 @@ export default {
             });
         },
         async loadTopMicroApps(groupName){
-            const selected = await panelApi.get(`/microapp/${encodeURIComponent(groupName)}/info`, {noAlert:true})
+            const selected = await panelApi.get(`/microapp/${encodeURIComponent(groupName)}/info`, {noAlert:true,params:{namespace:this.namespaceActive}})
                 .then(res=>res?.data)
                 .catch(()=>null);
             const resolvedGroupName = selected?.metadata?.labels?.[RESOURCE_GROUP_LABEL]

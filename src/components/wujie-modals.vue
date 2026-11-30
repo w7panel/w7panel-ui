@@ -203,6 +203,7 @@
 </template>
 
 <script>
+import { applicationDialogURL } from '@/utils/app-instance';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { useNamespaceStore, useLoadingStore } from '@/store';
 import { getRefreshToken, getToken } from '@/utils/auth';
@@ -641,13 +642,9 @@ export default {
         // ========== 应用弹窗 ==========
         openApp(data) {
             const token = data?.paneltoken || getToken();
-            const appPath = encodeURIComponent(data?.path || '');
-            const panelTokenQuery = token
-                ? '&paneltoken=' + encodeURIComponent(token)
-                : '';
             this.appDialog = {
                 show: true,
-                src: '/dialog/appgroup/' + data.appgroup + '/micro?do=' + appPath + panelTokenQuery,
+                src: applicationDialogURL(data, token),
                 title: data?.title || '',
                 fullscreen: false,
             };

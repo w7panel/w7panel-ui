@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import NProgress from 'nprogress';
+import { applicationRouteNamespace } from '@/utils/app-instance';
 import 'nprogress/nprogress.css';
 import { useNamespaceStore, useAppStore } from '@/store';
 
@@ -159,6 +160,19 @@ router.beforeEach(async (to, from, next) => {
         : { name: 'notFound', replace: true });
       return;
     }
+  }
+
+  const applicationNamespace = applicationRouteNamespace(to, from);
+  if (to.params.group && to.query.namespace !== undefined && !applicationNamespace) {
+    next(false);
+    return;
+  }
+  if (applicationNamespace) {
+    if (to.query.namespace !== applicationNamespace) {
+      next({path: to.path, query: {...to.query, namespace: applicationNamespace}, hash: to.hash, replace: true});
+      return;
+    }
+    useNamespaceStore().setNamespace(applicationNamespace);
   }
 
   return new Promise<void>((resolve) => {

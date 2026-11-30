@@ -20,6 +20,7 @@ export interface AppValidation {
 
 interface AppLicenseInfoGetterOptions {
   currentAppgroup: string;
+  namespace?: string;
 }
 
 interface CacheEntry {
@@ -47,7 +48,7 @@ export function createAppLicenseInfoGetter(options: AppLicenseInfoGetterOptions)
       return { status: 'not_supported', title: '', data: null };
     }
 
-    const cacheKey = target;
+    const cacheKey = `${options.namespace || 'default'}/${target}`;
     const cached = cache.get(cacheKey);
     if(!requestOptions.force && cached?.pending){
       return cached.pending;
@@ -60,6 +61,7 @@ export function createAppLicenseInfoGetter(options: AppLicenseInfoGetterOptions)
       params: {
         releaseName: target,
         runtimeContext: true,
+        ...(options.namespace ? {namespace:options.namespace} : {}),
       },
       noAlert: true,
       timeout: 10_000,

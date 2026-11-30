@@ -163,3 +163,7 @@ bash compress-ui-test.sh all
 | `src/utils/app-install-license-info.ts` | 已安装应用授权信息查询与可用性检查 |
 
 对应测试为 `scripts/app-install-*.test.cjs`，可运行 `node --test scripts/app-install-*.test.cjs`。授权查询同时由 `scripts/detail-micro-entry.test.cjs` 回归。通用 HTML 净化保留在 `html-notice.ts`。
+
+应用弹框 `handles.openApp({appgroup, namespace, path, title})` 可显式指定安装实例的 namespace。弹框及内部页面切换保留该实例定位，信息、运行参数与代理请求使用同一 namespace。
+
+`openApp` 可传入 `showMenu: true` 在弹框展示该实例的应用菜单；不传时沿用默认隐藏菜单的行为。

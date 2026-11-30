@@ -83,3 +83,7 @@ src/views/app/pages/*
 
 !scripts/app-install-start-params-options.test.cjs
 !scripts/app-install-registry-login.test.cjs
+
+# Application instance entry namespace and focused tests.
+!src/utils/app-instance.ts
+!scripts/app-instance.test.cjs
