@@ -106,12 +106,17 @@
                                     </a-button>
                                 </div>
                             </a-alert>
-                            <a-alert v-if="item.identifie === form.forms[0]?.identifie && crdNotice.names.length" type="warning" class="mb-20 crd-notice">
+                            <a-alert v-if="item.identifie === form.forms[0]?.identifie && (crdNotice.names.length || crdNotice.existingNames.length)" type="warning" class="mb-20 crd-notice">
                                 <template #title>本次<span class="crd-notice-emphasis">操作</span>涉及应用资源模板（CRDs）<span v-if="!crdNotice.upgrade" class="crd-notice-emphasis">安装</span>，请确认：</template>
+                                <div v-if="crdNotice.names.length">{{ crdNotice.upgrade ? '本次将更新以下 CRD：' : '本次将新建以下 CRD：' }}</div>
                                 <ul class="crd-notice-list">
                                     <li v-for="name in crdNotice.names.slice(0, crdNotice.expanded ? undefined : 3)" :key="name">{{ name }}</li>
                                 </ul>
-                                <button v-if="crdNotice.names.length > 3" type="button" class="crd-notice-toggle" :aria-expanded="crdNotice.expanded" @click="crdNotice.expanded = !crdNotice.expanded">{{ crdNotice.expanded ? '收起详情 ∧' : '查看详情 ∨' }}</button>
+                                <div v-if="crdNotice.existingNames.length">以下 CRD 已存在，本次安装将复用：</div>
+                                <ul v-if="crdNotice.existingNames.length" class="crd-notice-list">
+                                    <li v-for="name in crdNotice.existingNames.slice(0, crdNotice.expanded ? undefined : Math.max(0, 3 - crdNotice.names.length))" :key="name">{{ name }}</li>
+                                </ul>
+                                <button v-if="crdNotice.names.length + crdNotice.existingNames.length > 3" type="button" class="crd-notice-toggle" :aria-expanded="crdNotice.expanded" @click="crdNotice.expanded = !crdNotice.expanded">{{ crdNotice.expanded ? '收起详情 ∧' : '查看详情 ∨' }}</button>
                             </a-alert>
                             <a-alert v-if="item.identifie === form.forms[0]?.identifie && crdNotice.error" type="error" class="mb-20">{{ crdNotice.error }}</a-alert>
                             <domain-parse-alert v-if="item.identifie==form.forms[0].identifie && form.requireDomain" class="install-domain-hint" />
@@ -421,7 +426,7 @@ export default {
             },
 
             installAlert: {},
-            crdNotice: {names: [], expanded: false, error: '', upgrade: false},
+            crdNotice: {names: [], existingNames: [], expanded: false, error: '', upgrade: false},
             crdPreviewTimer: null,
             crdPreviewRequest: 0,
             pendingReleaseName: '',
@@ -1735,13 +1740,14 @@ export default {
             const request = ++this.crdPreviewRequest;
             if(this.step !== 2 || this.isCaptureMode){return}
             this.crdNotice.names = [];
+            this.crdNotice.existingNames = [];
             this.crdNotice.error = '';
             this.crdPreviewTimer = setTimeout(async()=>{
                 try{
                     const upgrade = this.form.forms.some(item=>item.isUpgrade);
                     const response = await panelApi.post(`/zpk/crds/${upgrade ? 'upgrade' : 'install'}-check`, this.buildInstallParams(), {noAlert:true});
                     if(request !== this.crdPreviewRequest){return}
-                    this.crdNotice = {names: response?.data?.names || [], expanded: false, error: '', upgrade};
+                    this.crdNotice = {names: response?.data?.names || [], existingNames: response?.data?.existingNames || [], expanded: false, error: '', upgrade: upgrade || !!response?.data?.upgrade};
                 }catch(error){
                     if(request !== this.crdPreviewRequest){return}
                     this.crdNotice.error = error?.response?.data?.error || error?.message || 'CRD 检测失败';
@@ -1774,9 +1780,9 @@ export default {
             try{
                 const upgrade = this.form.forms.some(item=>item.isUpgrade);
                 const response = await panelApi.post(`/zpk/crds/${upgrade ? 'upgrade' : 'install'}-check`, params, {loading:true,noAlert:true});
-                const { names = [], digest = '' } = response?.data || {};
-                this.crdNotice = {names, expanded: false, error: '', upgrade};
-                if(upgrade){params.crdApprovalDigest = digest}
+                const { names = [], existingNames = [], digest = '' } = response?.data || {};
+                this.crdNotice = {names, existingNames, expanded: false, error: '', upgrade: upgrade || !!response?.data?.upgrade};
+                if(this.crdNotice.upgrade){params.crdApprovalDigest = digest}
             }catch(error){
                 this.crdNotice.error = error?.response?.data?.error || error?.message || 'CRD 检测失败';
                 this.$message.error(this.crdNotice.error);
