@@ -531,31 +531,6 @@ export default {
     padding: 10px;
 }
 
-.log-modal .log-terminal {
-    box-sizing: border-box;
-    padding: 10px 0 10px 10px;
-    background: linear-gradient(to right, #000 calc(100% - 10px), #fff 0);
-}
-
-.log-modal .log-terminal .xterm {
-    padding-right: 10px;
-}
-
-.log-modal .xterm-viewport {
-    background-color: transparent !important;
-}
-
-.log-modal .xterm-viewport::-webkit-scrollbar,
-.log-modal .xterm-viewport::-webkit-scrollbar-track {
-    width: 10px;
-    background: #fff;
-}
-
-.log-modal .xterm-viewport::-webkit-scrollbar-thumb {
-    background: #999;
-    border-radius: 5px;
-}
-
 .log-modal .log-modal-title {
     position: relative;
     height: 44px;
