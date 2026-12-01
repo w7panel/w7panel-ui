@@ -2,7 +2,7 @@
     <a-drawer
         class="gateway-plugin-config-drawer"
         :visible="visible"
-        :width="scope === 'global' ? 1200 : 1000"
+        :width="scope === 'global' ? 'min(1500px, 100vw)' : 1000"
         :footer="false"
         unmount-on-close
         @cancel="close"
