@@ -1,3 +1,5 @@
+import { normalizeWujieSystemProps } from './wujie-system-props';
+
 function toValue(value) {
   return Array.isArray(value) ? value[0] : value;
 }
@@ -24,7 +26,9 @@ function readFrontProp(frontProps, key) {
 
 function buildSystemValues({ frontProps, backendUrl, group, role }: any = {}) {
   const frontUrl = readFrontProp(frontProps, 'url');
-  return {
+  return normalizeWujieSystemProps({
+    appgroup: readFrontProp(frontProps, 'appgroup') || group || readFrontProp(frontProps, 'group') || '',
+    cloud_userinfo: readFrontProp(frontProps, 'cloud_userinfo'),
     url: getWujieProxyBackendUrl(frontUrl || backendUrl),
     group: readFrontProp(frontProps, 'group') || group || '',
     userid: readFrontProp(frontProps, 'userid'),
@@ -34,7 +38,7 @@ function buildSystemValues({ frontProps, backendUrl, group, role }: any = {}) {
     nickname: readFrontProp(frontProps, 'nickname'),
     cloud_uid: readFrontProp(frontProps, 'cloud_uid'),
     cloud_accesstoken: readFrontProp(frontProps, 'cloud_accesstoken'),
-  };
+  });
 }
 
 function resolveTemplate(value, systemValues) {
@@ -49,7 +53,7 @@ function resolveTemplate(value, systemValues) {
   }
   return value.replace(/\$\{system\.([A-Za-z0-9_]+)\}/g, (match, key) => {
     const resolved = systemValues[key];
-    return resolved == null ? '' : String(resolved);
+    return resolved == null ? '' : typeof resolved === 'object' ? JSON.stringify(resolved) : String(resolved);
   });
 }
 

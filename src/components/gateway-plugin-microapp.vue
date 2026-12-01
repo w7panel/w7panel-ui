@@ -13,6 +13,7 @@ import { panelApi } from '@/utils/api';
 import { getK8sinfo, getToken } from '@/utils/auth';
 import { appendWujieModalHandles } from '@/utils/wujie-modal-handles';
 import { appendWujieProxyRequestQuery, getWujieProxyBackendUrl } from '@/utils/wujie-proxy-request';
+import { loadWujieSystemProps, createWujieProps } from '@/utils/wujie-system-props';
 import { createWujieRequirePlugin } from '@/utils/wujie-require-plugin';
 import { createWujieRequestCredentialsPlugin } from '@/utils/wujie-request-credentials-plugin';
 import { joinWujieUrlRoute, getWujieRoutePrefix } from '@/utils/wujie-route';
@@ -121,7 +122,7 @@ export default {
 
                 const [consoleInfo, frontProps] = await Promise.all([
                     panelApi.get('/auth/console/info', { noAlert: true }).then(res=>res?.data || {}).catch(()=>({})),
-                    panelApi.get(`/microapp/${microappName}/frontprops`, { noAlert: true }).then(res=>res?.data || {}).catch(()=>({})),
+                    loadWujieSystemProps(panelApi, { name: microappName, appgroup }),
                 ]);
 
                 const backendUrl = spec?.backendUrl || '';
@@ -155,7 +156,7 @@ export default {
                     void checkAppAvailability(validateApp);
                 }
 
-                const props = {
+                const props = createWujieProps(frontProps, {
                     url: proxyBackendUrl,
                     Authorization: configProps.username
                         ? 'Basic ' + btoa(`${configProps.username}:${configProps.password || ''}`)
@@ -166,10 +167,7 @@ export default {
                     ...configProps,
                     ...roleProps,
                     ...(roleProps.frontend_props || {}),
-                    ...frontProps,
-                    ...this.contextProps,
-                    group: appgroup,
-                    appgroup,
+                    frontend_props: roleProps.frontend_props,
                     // 网关插件配置前端的 Wujie 宿主协议。
                     pluginConfig: pluginConfig && typeof pluginConfig === 'object'
                         ? JSON.parse(JSON.stringify(pluginConfig))
@@ -182,8 +180,7 @@ export default {
                     microappProxy: createMicroappProxy(proxyBackendUrl),
                     k8sproxy: createK8sProxy(),
                     panelProxy: createPanelProxy(),
-                    is_sub_cluster: frontProps.is_sub_cluster === true,
-                };
+                }, { overrides: this.contextProps || {} });
                 appendWujieModalHandles(props, () => this.$refs.wujieModals, {
                     getAppLicenseInfo,
                     validateApp,

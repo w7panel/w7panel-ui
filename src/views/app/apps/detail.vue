@@ -208,6 +208,7 @@ import MicroCookieGuide from '@/components/micro-cookie-guide.vue';
 import { getWujieRoutePrefix, normalizeWujieSyncRoute, normalizeWujieNavigationRoute, joinWujieUrlRoute } from '@/utils/wujie-route';
 import { appendWujieModalHandles } from '@/utils/wujie-modal-handles';
 import { appendWujieProxyRequestQuery, getWujieProxyBackendUrl } from '@/utils/wujie-proxy-request';
+import { loadWujieSystemProps, createWujieProps } from '@/utils/wujie-system-props';
 import { createWujieRequirePlugin } from '@/utils/wujie-require-plugin';
 import { createWujieRequestCredentialsPlugin } from '@/utils/wujie-request-credentials-plugin';
 import { createWujieHostRoutePlugin } from '@/utils/wujie-route';
@@ -251,16 +252,6 @@ const APP_DETAIL_MICRO_NAME = 'app-detail-micro-runtime';
 const APP_DETAIL_MICRO_QUERY = 'app-detail-micro';
 const APP_DETAIL_MICRO_RESOURCE_QUERY = 'microapp';
 const LEGACY_APP_DIRECT_DO = '__topapp_app_direct__';
-const SYSTEM_FRONT_PROP_TEMPLATE = /^\$\{system\.([A-Za-z0-9_]+)\}$/;
-
-function resolveFrontendPropTemplates(frontendProps, frontProps) {
-    return Object.fromEntries(Object.entries(frontendProps || {}).map(([name, value])=>{
-        const match = typeof value === 'string' ? value.match(SYSTEM_FRONT_PROP_TEMPLATE) : null;
-        if(!match){ return [name, value]; }
-        const resolvedValue = frontProps?.[match[1]];
-        return [name, resolvedValue !== undefined && resolvedValue !== null && resolvedValue !== '' ? resolvedValue : value];
-    }));
-}
 
 export default {
     props: {
@@ -1277,10 +1268,11 @@ export default {
                 thirdparty_cd_token = data?.thirdparty_cd_token;
             });
             if(!isCurrent()){ return; }
-            let frontProps = {};
-            await panelApi.get(`/microapp/${this.activeMicroAppName}/frontprops`, { noAlert: true, params:{namespace:this.namespaceActive} }).then(res=>{
-                frontProps = res?.data || {};
-            }).catch(()=>{});
+            const frontProps = await loadWujieSystemProps(panelApi, {
+                name: this.activeMicroAppName,
+                namespace: this.namespaceActive,
+                appgroup: this.appGroupName,
+            });
             if(!isCurrent()){ return; }
             const microappName = this.activeMicroAppName;
             const appGroupName = this.appGroupName;
@@ -1298,17 +1290,7 @@ export default {
             if(!isArtifactMenu){
                 void checkAppAvailability(validateApp);
             }
-            if(this.info.frontend_props) {
-                this.info.frontend_props = {
-                    ...resolveFrontendPropTemplates(this.info.frontend_props, frontProps),
-                    ...frontProps,
-                    group: appGroupName,
-                }
-            }
-            const runtimeFrontProps = {
-                ...frontProps,
-                group: appGroupName,
-            };
+            const runtimeFrontProps = frontProps;
             const loginCloud = (componentAppId)=>{
                 const appId = typeof componentAppId === 'object' ? componentAppId?.componentAppId : componentAppId;
                 return panelApi.get('/js-cloud-code', {
@@ -1318,7 +1300,7 @@ export default {
             };
             const proxyBackendUrl = getWujieProxyBackendUrl(namespaceMicroAppBackend(this.info.backendUrl, this.namespaceActive));
             const runtimeScope = this.getMicroAppScope();
-            let props = {
+            const props = createWujieProps(frontProps, {
                 url: proxyBackendUrl,
                 Authorization: 'Basic '+ btoa(this.info.username+':'+this.info.password),
                 domain: this.domain,
@@ -1326,15 +1308,12 @@ export default {
                 w7PanelToken: thirdparty_cd_token,
                 paneltoken: getToken(),
                 ...this.info,
-                ...frontProps,
                 ...(['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie)
-                    ? { namespace: this.namespaceActive, getSitePanelUrl: (view) => {
+                    ? { getSitePanelUrl: (view) => {
                         if(this.microDisposed || runtimeGeneration !== this.microRuntimeGeneration
                             || microappName !== this.activeMicroAppName) throw new Error('站点上下文已变化，请刷新后重试');
                         return sitePanelUrl(window.location.href, appGroupName, this.namespaceActive, view, getToken());
                     } } : {}),
-                appgroup: appGroupName,
-                group: appGroupName,
                 microappName,
                 registerSiteFileLeaveGuard: (handler) => {
                     if(typeof handler !== 'function' || this.microDisposed
@@ -1358,8 +1337,10 @@ export default {
                 },
                 navigateMicro: (payload) => this.navigateMicro(payload),
                 restartMicroApp: (payload) => this.navigateMicro(payload),
-                is_sub_cluster: frontProps.is_sub_cluster === true,
-            }
+            }, {
+                overrides: ['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie)
+                    ? { namespace: this.namespaceActive } : {},
+            });
             appendWujieModalHandles(props, () => this.$refs.wujieModals, {
                 getAppLicenseInfo,
                 validateApp,

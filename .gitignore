@@ -87,3 +87,7 @@ src/views/app/pages/*
 # Application instance entry namespace and focused tests.
 !src/utils/app-instance.ts
 !scripts/app-instance.test.cjs
+
+# Micro-app system variable normalization and compatibility tests.
+!src/utils/wujie-system-props.js
+!scripts/wujie-system-props.test.cjs

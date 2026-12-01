@@ -126,6 +126,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
         if (name.endsWith('.vue')) return { __esModule: true, default: { name } };
         const local = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(filename), name);
         if (fs.existsSync(`${local}.ts`)) return load(`${local}.ts`);
+        if (fs.existsSync(`${local}.js`)) return load(`${local}.js`);
         throw new Error(`Unmocked import: ${name}`);
       },
       crypto, URL, URLSearchParams, setTimeout, clearTimeout, clearInterval,
@@ -1453,4 +1454,23 @@ test('application entry dialog can explicitly show its menus in a user namespace
  assert.equal(starts.length,1);
  assert(scopedRequests.length>=2);
  assert(scopedRequests.every(namespace=>namespace==='user-ns'));
+});
+
+
+test('runtime passes grouped cloud information and keeps legacy fields at both prop levels', async () => {
+  const { ctx, starts } = harness({ panelGet(url) {
+    if (/\/frontprops$/.test(url)) return { data: { group: 'legacy-child', openid: 'cloud-id', nickname: '用户', cloud_uid: '12' } };
+  } });
+  await ctx.getData();
+  assert.equal(starts.length, 1);
+  const props = starts[0].props;
+  for (const level of [props, props.frontend_props]) {
+    assert.equal(level.appgroup, 'w7-php');
+    assert.equal(level.group, 'w7-php');
+    assert.equal(level.openid, 'cloud-id');
+    assert.equal(level.nickname, '用户');
+    assert.equal(level.cloud_uid, '12');
+    assert.equal(JSON.stringify(level.cloud_userinfo), JSON.stringify({ uid: '12', openid: 'cloud-id', nickname: '用户' }));
+    assert.equal(level.oidc_endpoint, 'http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc/.well-known/openid-configuration');
+  }
 });

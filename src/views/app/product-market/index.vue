@@ -13,6 +13,7 @@ import { startApp, destroyApp } from 'wujie';
 import { panelApi } from '@/utils/api';
 import wujieModals from '@/components/wujie-modals.vue';
 import { appendWujieModalHandles } from '@/utils/wujie-modal-handles';
+import { loadWujieSystemProps, createWujieProps } from '@/utils/wujie-system-props';
 import { getCloudAccountBound, ensureCloudAccountBound, openCloudAccountBinding } from '@/utils/cloud-account';
 
 const PRODUCT_MARKET_URL = 'https://zm.w7.com/#/panel-store-list';
@@ -68,19 +69,17 @@ export default {
             if (!this.marketMounted || !this.remoteUrl) { return; }
             const loadId = ++this.marketLoadId;
             const remoteUrl = this.remoteUrl;
-            const data = await panelApi.get('/microapp/global-frontprops', { noAlert: true })
+            const frontProps = await loadWujieSystemProps(panelApi, { ignoreError: false });
             if (!this.marketMounted || loadId !== this.marketLoadId) { return; }
-            const props = {
+            const props = createWujieProps(frontProps, {
                 frontend_props: {
-                    ...(data?.data || {}),
-                    cloud_account_bound: getCloudAccountBound(data?.data),
+                    cloud_account_bound: getCloudAccountBound(frontProps),
                 },
-                is_sub_cluster: data?.data?.is_sub_cluster === true,
                 handles: {
                     openCloudAccountBinding,
                     ensureCloudAccountBound,
                 },
-            }
+            }, { frontendOnly: true });
             appendWujieModalHandles(props, () => this.$refs.wujieModals)
             startApp({
                 name: PRODUCT_MARKET_APP_NAME,
