@@ -263,7 +263,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                 name: 'app-detail',
                 component: () => import('@/views/app/apps/detail.vue'),
                 redirect: (route)=>{
-                    return {name:'app-detail-detail', params:route.params}
+                    return {name:'app-detail-detail', params:route.params, query:route.query}
                 },
                 meta: {
                     locale: {key:'id'},

@@ -5,8 +5,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const crypto = require('node:crypto');
 const ts = require('typescript');
-const { parse } = require('@vue/compiler-dom');
-const { parse: parseSfc } = require('@vue/compiler-sfc');
+const vueModulePaths = [path.dirname(require.resolve('vue/package.json'))];
+const { parse } = require(require.resolve('@vue/compiler-dom', { paths: vueModulePaths }));
+const { parse: parseSfc } = require(require.resolve('@vue/compiler-sfc', { paths: vueModulePaths }));
 
 const root = path.resolve(__dirname, '..');
 const detailPath = path.join(root, 'src/views/app/apps/detail.vue');
@@ -125,6 +126,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
         if (name.endsWith('.vue')) return { __esModule: true, default: { name } };
         const local = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(filename), name);
         if (fs.existsSync(`${local}.ts`)) return load(`${local}.ts`);
+        if (fs.existsSync(`${local}.js`)) return load(`${local}.js`);
         throw new Error(`Unmocked import: ${name}`);
       },
       crypto, URL, URLSearchParams, setTimeout, clearTimeout, clearInterval,
@@ -208,8 +210,8 @@ test('dialog routing and legacy wrapper both resolve the shared detail component
   assert(detail.props.some(prop => (prop.name === 'embedded-micro') || prop.arg?.content === 'embedded-micro'));
 });
 
-test('dialog fills its container without an app menu or breadcrumb', () => {
-  const { ctx } = harness({ query: { showMenu: 'true' } });
+test('dialog fills its container without an app menu or breadcrumb by default', () => {
+  const { ctx } = harness();
   assert.equal(ctx.isMicroPage, true);
   assert.equal(ctx.hideAppMenu, true, 'dialog mode must override a showMenu query');
   assert.equal(ctx.appDetailMainStyle.padding, '0');
@@ -1436,4 +1438,39 @@ test('ordinary MicroApps preserve their original namespace prop priority', async
     assert.equal(starts[0].props.namespace, expected);
     assert.equal(Object.hasOwn(starts[0].props, 'namespace'), expected !== undefined);
   });
+});
+
+test('application entry dialog can explicitly show its menus in a user namespace', async () => {
+ const resource=microApp();resource.metadata.namespace='user-ns';
+ const scopedRequests=[];
+ const {ctx,starts}=harness({query:{showMenu:'true',namespace:'user-ns'},namespace:'user-ns',resource,
+  panelGet: async (url,options)=>{
+   if (/\/microapp\/.+\/(info|frontprops)$/.test(url) || /\/static\/.+\/status$/.test(url)) scopedRequests.push(options?.params?.namespace);
+  },
+ });
+ await ctx.getData();
+ assert.equal(ctx.hideAppMenu,false);
+ assert.equal(ctx.namespaceActive,'user-ns');
+ assert.equal(starts.length,1);
+ assert(scopedRequests.length>=2);
+ assert(scopedRequests.every(namespace=>namespace==='user-ns'));
+});
+
+
+test('runtime passes grouped cloud information and keeps legacy fields at both prop levels', async () => {
+  const { ctx, starts } = harness({ panelGet(url) {
+    if (/\/frontprops$/.test(url)) return { data: { group: 'legacy-child', openid: 'cloud-id', nickname: '用户', cloud_uid: '12' } };
+  } });
+  await ctx.getData();
+  assert.equal(starts.length, 1);
+  const props = starts[0].props;
+  for (const level of [props, props.frontend_props]) {
+    assert.equal(level.appgroup, 'w7-php');
+    assert.equal(level.group, 'w7-php');
+    assert.equal(level.openid, 'cloud-id');
+    assert.equal(level.nickname, '用户');
+    assert.equal(level.cloud_uid, '12');
+    assert.equal(JSON.stringify(level.cloud_userinfo), JSON.stringify({ uid: '12', openid: 'cloud-id', nickname: '用户' }));
+    assert.equal(level.oidc_endpoint, 'http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc/.well-known/openid-configuration');
+  }
 });

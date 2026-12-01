@@ -163,3 +163,13 @@ bash compress-ui-test.sh all
 | `src/utils/app-install-license-info.ts` | 已安装应用授权信息查询与可用性检查 |
 
 对应测试为 `scripts/app-install-*.test.cjs`，可运行 `node --test scripts/app-install-*.test.cjs`。授权查询同时由 `scripts/detail-micro-entry.test.cjs` 回归。通用 HTML 净化保留在 `html-notice.ts`。
+
+应用弹框 `handles.openApp({appgroup, namespace, path, title})` 可显式指定安装实例的 namespace。弹框及内部页面切换保留该实例定位，信息、运行参数与代理请求使用同一 namespace。
+
+`openApp` 可传入 `showMenu: true` 在弹框展示该实例的应用菜单；不传时沿用默认隐藏菜单的行为。
+
+### 微应用系统变量（2026-12-01）
+
+前端在现有 frontprops 响应上统一提供 `appgroup`、`cloud_userinfo: { uid, openid, nickname }` 和 `oidc_endpoint`，保留 `group/openid/nickname/cloud_uid` 兼容字段。普通微应用与网关插件通过顶层属性及 `frontend_props` 传递，应用市场沿用 `frontend_props`；iframe 查询中的云端用户对象序列化为 JSON。OIDC 发现地址固定为 `http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc/.well-known/openid-configuration`，不修改 Server API 或代理请求头的服务端替换规则。
+
+微应用系统 props 的请求和组装统一维护在 `src/utils/wujie-system-props.js`：`loadWujieSystemProps` 读取原接口并处理兼容字段，`createWujieProps` 解析系统变量引用并合并顶层及 frontend_props。各页面仅保留业务属性和生命周期检查；市场保持仅在 frontend_props 提供系统凭证。

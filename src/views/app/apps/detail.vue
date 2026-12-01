@@ -196,6 +196,7 @@
 </template>
 
 <script>
+import { namespaceMicroAppBackend } from '@/utils/app-instance';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import { useAppStore,useNamespaceStore,useLoadingStore } from '@/store';
@@ -207,6 +208,7 @@ import MicroCookieGuide from '@/components/micro-cookie-guide.vue';
 import { getWujieRoutePrefix, normalizeWujieSyncRoute, normalizeWujieNavigationRoute, joinWujieUrlRoute } from '@/utils/wujie-route';
 import { appendWujieModalHandles } from '@/utils/wujie-modal-handles';
 import { appendWujieProxyRequestQuery, getWujieProxyBackendUrl } from '@/utils/wujie-proxy-request';
+import { loadWujieSystemProps, createWujieProps } from '@/utils/wujie-system-props';
 import { createWujieRequirePlugin } from '@/utils/wujie-require-plugin';
 import { createWujieRequestCredentialsPlugin } from '@/utils/wujie-request-credentials-plugin';
 import { createWujieHostRoutePlugin } from '@/utils/wujie-route';
@@ -250,16 +252,6 @@ const APP_DETAIL_MICRO_NAME = 'app-detail-micro-runtime';
 const APP_DETAIL_MICRO_QUERY = 'app-detail-micro';
 const APP_DETAIL_MICRO_RESOURCE_QUERY = 'microapp';
 const LEGACY_APP_DIRECT_DO = '__topapp_app_direct__';
-const SYSTEM_FRONT_PROP_TEMPLATE = /^\$\{system\.([A-Za-z0-9_]+)\}$/;
-
-function resolveFrontendPropTemplates(frontendProps, frontProps) {
-    return Object.fromEntries(Object.entries(frontendProps || {}).map(([name, value])=>{
-        const match = typeof value === 'string' ? value.match(SYSTEM_FRONT_PROP_TEMPLATE) : null;
-        if(!match){ return [name, value]; }
-        const resolvedValue = frontProps?.[match[1]];
-        return [name, resolvedValue !== undefined && resolvedValue !== null && resolvedValue !== '' ? resolvedValue : value];
-    }));
-}
 
 export default {
     props: {
@@ -354,6 +346,11 @@ export default {
         }
     },
     watch: {
+        '$route.query.namespace'(value, previous){
+            if(value === previous){ return; }
+            this.namespaceActive = useNamespaceStore().namespace;
+            this.getData();
+        },
         '$route.fullPath'(){
             this.$nextTick(()=>{
                 const contentRef = this.$refs.nativeContentScroller;
@@ -686,7 +683,7 @@ export default {
             this.title = app?.title || this.groupTitle || this.$route.params.group || '';
         },
         isHideMenu(){
-            if(this.isDialogMicroEntry){ return true; }
+            if(this.isDialogMicroEntry && this.$route.query.showMenu !== 'true'){ return true; }
             const value = this.showMenu ?? this.$route.query.showMenu;
             const showMenu = Array.isArray(value) ? value[0] : value;
             return showMenu === false || showMenu === 'false';
@@ -836,7 +833,7 @@ export default {
             const requests = this.borrowedMicroAppRequests;
             if(Object.prototype.hasOwnProperty.call(cache, appRef)){ return Promise.resolve(cache[appRef]); }
             if(Object.prototype.hasOwnProperty.call(requests, appRef)){ return requests[appRef]; }
-            requests[appRef] = panelApi.get(`/microapp/${encodeURIComponent(appRef)}/info`, {noAlert:true}).then(res=>{
+            requests[appRef] = panelApi.get(`/microapp/${encodeURIComponent(appRef)}/info`, {noAlert:true,params:{namespace:this.namespaceActive}}).then(res=>{
                 const item = res?.data;
                 if(!item?.metadata?.name || item.metadata.deletionTimestamp || !item?.spec?.frontendUrl){
                     throw new Error('目标应用不可用或未配置前端入口');
@@ -1243,6 +1240,7 @@ export default {
             const {data} = await panelApi.get("/static/"+ this.extra.identifie +"/status",{params:{
                 version: this.extra.version,
                 releaseName: this.extra.releaseName,
+                namespace: this.namespaceActive,
             }}).then(res=>{
                 if(isCurrent()){ this.downOk = res.data?.status !== 'no_download'; }
                 return res;
@@ -1270,10 +1268,11 @@ export default {
                 thirdparty_cd_token = data?.thirdparty_cd_token;
             });
             if(!isCurrent()){ return; }
-            let frontProps = {};
-            await panelApi.get(`/microapp/${this.activeMicroAppName}/frontprops`, { noAlert: true }).then(res=>{
-                frontProps = res?.data || {};
-            }).catch(()=>{});
+            const frontProps = await loadWujieSystemProps(panelApi, {
+                name: this.activeMicroAppName,
+                namespace: this.namespaceActive,
+                appgroup: this.appGroupName,
+            });
             if(!isCurrent()){ return; }
             const microappName = this.activeMicroAppName;
             const appGroupName = this.appGroupName;
@@ -1281,6 +1280,7 @@ export default {
             if(!isCurrent()){ return; }
             const getAppLicenseInfo = createAppLicenseInfoGetter({
                 currentAppgroup: appGroupName,
+                namespace: this.namespaceActive,
             });
             const validateApp = createAppValidator(getAppLicenseInfo);
             const bindings = this.microApp?.spec?.bindings || [];
@@ -1290,17 +1290,7 @@ export default {
             if(!isArtifactMenu){
                 void checkAppAvailability(validateApp);
             }
-            if(this.info.frontend_props) {
-                this.info.frontend_props = {
-                    ...resolveFrontendPropTemplates(this.info.frontend_props, frontProps),
-                    ...frontProps,
-                    group: appGroupName,
-                }
-            }
-            const runtimeFrontProps = {
-                ...frontProps,
-                group: appGroupName,
-            };
+            const runtimeFrontProps = frontProps;
             const loginCloud = (componentAppId)=>{
                 const appId = typeof componentAppId === 'object' ? componentAppId?.componentAppId : componentAppId;
                 return panelApi.get('/js-cloud-code', {
@@ -1308,9 +1298,9 @@ export default {
                     noAlert: true,
                 }).then(res=>res.data);
             };
-            const proxyBackendUrl = getWujieProxyBackendUrl(this.info.backendUrl);
+            const proxyBackendUrl = getWujieProxyBackendUrl(namespaceMicroAppBackend(this.info.backendUrl, this.namespaceActive));
             const runtimeScope = this.getMicroAppScope();
-            let props = {
+            const props = createWujieProps(frontProps, {
                 url: proxyBackendUrl,
                 Authorization: 'Basic '+ btoa(this.info.username+':'+this.info.password),
                 domain: this.domain,
@@ -1318,15 +1308,12 @@ export default {
                 w7PanelToken: thirdparty_cd_token,
                 paneltoken: getToken(),
                 ...this.info,
-                ...frontProps,
                 ...(['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie)
-                    ? { namespace: this.namespaceActive, getSitePanelUrl: (view) => {
+                    ? { getSitePanelUrl: (view) => {
                         if(this.microDisposed || runtimeGeneration !== this.microRuntimeGeneration
                             || microappName !== this.activeMicroAppName) throw new Error('站点上下文已变化，请刷新后重试');
                         return sitePanelUrl(window.location.href, appGroupName, this.namespaceActive, view, getToken());
                     } } : {}),
-                appgroup: appGroupName,
-                group: appGroupName,
                 microappName,
                 registerSiteFileLeaveGuard: (handler) => {
                     if(typeof handler !== 'function' || this.microDisposed
@@ -1350,8 +1337,10 @@ export default {
                 },
                 navigateMicro: (payload) => this.navigateMicro(payload),
                 restartMicroApp: (payload) => this.navigateMicro(payload),
-                is_sub_cluster: frontProps.is_sub_cluster === true,
-            }
+            }, {
+                overrides: ['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie)
+                    ? { namespace: this.namespaceActive } : {},
+            });
             appendWujieModalHandles(props, () => this.$refs.wujieModals, {
                 getAppLicenseInfo,
                 validateApp,
@@ -1568,7 +1557,7 @@ export default {
             });
         },
         async loadTopMicroApps(groupName){
-            const selected = await panelApi.get(`/microapp/${encodeURIComponent(groupName)}/info`, {noAlert:true})
+            const selected = await panelApi.get(`/microapp/${encodeURIComponent(groupName)}/info`, {noAlert:true,params:{namespace:this.namespaceActive}})
                 .then(res=>res?.data)
                 .catch(()=>null);
             const resolvedGroupName = selected?.metadata?.labels?.[RESOURCE_GROUP_LABEL]

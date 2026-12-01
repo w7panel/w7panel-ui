@@ -149,7 +149,7 @@
                 <!-- cronjob 高级配置 -->
                 <div v-show="showExtra || layout!='cronjob'">
 
-                <a-form-item v-if="!isTemplate || index !== 0 || form.isInitContainers" label="CPU/内存限制" row-class="ac-form-item">
+                <a-form-item label="CPU/内存限制" row-class="ac-form-item">
                     <a-space direction="vertical" style="padding:20px;width:500px;background:var(--color-neutral-1);" fill :size="0">
                         <a-form-item label="CPU内核" :label-col-style="subItemStyle">
                             <a-input type="number" v-model="form.cpu" @blur="testLimitCpuMemory(form)" @change="testLimitCpuMemory(form)" size="large" placeholder="cpu内核">
@@ -174,7 +174,7 @@
                     </a-space>
                 </a-form-item>
 
-                <a-form-item v-if="(!isTemplate || index !== 0 || form.isInitContainers) && (gpuSupport || isPlugin)" label="GPU限制" row-class="ac-form-item">
+                <a-form-item v-if="gpuSupport || isPlugin" label="GPU限制" row-class="ac-form-item">
                     <a-space direction="vertical" fill :size="0">
                         <a-form-item label="GPU支持状态" :label-col-style="subItemStyle" row-class="ac-form-item" :style="form.gpuEnabled?'margin-bottom:10px;':'margin-bottom:0;'">
                             <a-switch v-model="form.gpuEnabled"></a-switch>
