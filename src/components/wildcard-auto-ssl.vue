@@ -1,7 +1,7 @@
 <template>
     <span>
         <a-checkbox :model-value="modelValue" :disabled="disabled || (required && modelValue)" @change="toggle">自动SSL证书</a-checkbox>
-        <a-button v-if="modelValue && host.startsWith('*.')" type="text" size="mini" @click="toggle(true)">配置</a-button>
+        <a-button v-if="modelValue && host.startsWith('*.')" :disabled="disabled" type="text" size="mini" @click="toggle(true)">配置</a-button>
         <a-modal v-model:visible="visible" title="泛域名证书配置" :mask-closable="false" :ok-loading="busy" :on-before-ok="confirm" @cancel="visible=false" :popup-container="$popupContainer">
             <a-alert type="info" class="mb-20 wildcard-ssl-tip">
                 <div>使用提示：</div>
@@ -90,6 +90,7 @@ watch(() => [props.host, props.modelValue, props.profileId], ([host, enabled, pr
 }, { immediate: true });
 
 async function toggle(value) {
+    if (props.disabled) return;
     if (!value && props.required) return;
     if (!value) {
         emit('update:modelValue', false);

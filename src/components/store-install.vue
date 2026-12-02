@@ -166,9 +166,15 @@
                                             <a-select v-model="item.pvcname" :disabled="item.pvcDisabled" placeholder="请选择存储">
                                                 <a-option v-for="item in storages" :key="item.name" :value="item.name">{{item.name}}</a-option>
                                             </a-select>
-                                            <span v-if="!isCaptureMode" @click="sdShow=true;" class="ml-10 c-blue cursor" style="flex-shrink:0;">新建</span>
+                                            <span v-if="item.volumesMounts?.length" class="ml-10 c-blue cursor storage-details-toggle" role="button" tabindex="0" :aria-expanded="item.storageDetailsExpanded"
+                                                @click="item.storageDetailsExpanded = !item.storageDetailsExpanded"
+                                                @keydown.enter.prevent="item.storageDetailsExpanded = !item.storageDetailsExpanded"
+                                                @keydown.space.prevent="item.storageDetailsExpanded = !item.storageDetailsExpanded">
+                                                <icon-up v-if="item.storageDetailsExpanded" /><icon-down v-else />
+                                                <span>{{ item.storageDetailsExpanded ? '收起' : '详情' }}</span>
+                                            </span>
                                         </div>
-                                        <table v-if="item.volumesMounts&&item.volumesMounts.length" class="com-table mt-16"><tbody>
+                                        <table v-if="item.storageDetailsExpanded && item.volumesMounts?.length" class="com-table mt-16"><tbody>
                                             <tr>
                                                 <td>类型</td>
                                                 <td>mountPath</td>
@@ -225,7 +231,7 @@
                                                 <a-select v-if="sp.type=='pvc'" v-model="sp.value" :disabled="sp.lock" :allow-clear="!sp.required" placeholder="请选择存储分区">
                                                     <a-option v-for="storage in storages" :key="storage.name" :label="storage.name" :value="storage.name" />
                                                 </a-select>
-                                                <a-textarea v-if="sp.type=='textarea'" v-model="sp.value" :disabled="sp.lock" placeholder="请输入" />
+                                                <a-textarea v-if="sp.type=='textarea'" v-model="sp.value" :disabled="sp.lock" placeholder="请输入" :auto-size="{minRows: 2, maxRows: 20}"/>
                                                 <a-select v-if="sp.type=='multiselect'" :model-value="sp.value ? String(sp.value).split(',') : []" multiple :disabled="sp.lock" placeholder="请选择" @update:model-value="value => { sp.value = value.join(','); testInstallStatus(); }">
                                                     <a-option v-for="opt in sp.options" :key="opt" :label="opt" :value="opt" />
                                                 </a-select>
@@ -1163,6 +1169,7 @@ export default {
                         requireBuild: i.requireBuild, // 必须有镜像仓库
                         registry: registry, // 镜像仓库
                         pvcname: pvcname, // 存储
+                        storageDetailsExpanded: false,
                         volumesMounts: volumesMounts,
                         volumes: volumes,
                         isUpgrade: i.isUpgrade,
@@ -2147,6 +2154,7 @@ export default {
 .form-label{display:inline-block;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;line-height:1.5;max-width:160px;vertical-align:middle;}
 .install-domain-hint :deep(.arco-alert){margin:0 0 20px;}
 .install-resource-fields{width:100%;}
+.storage-details-toggle{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;font-size:14px;line-height:20px;white-space:nowrap;}
 .install-resource-toggle{min-height:32px;}
 .install-resource-hint{margin:4px 0 16px;color:var(--color-text-3);font-size:12px;line-height:20px;}
 .install-resource-fields :deep(.arco-form-item){margin-bottom:12px;}
