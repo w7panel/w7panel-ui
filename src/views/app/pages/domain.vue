@@ -172,7 +172,10 @@
                                         <i class="opt-icon" @click="openStrategy(part)"><icon-settings /></i>
                                     </a-tooltip>
                                     <a-tooltip v-if="item.ingressclass=='higress'" content="WAF">
-                                        <i class="opt-icon" @click="openWaf(part)"><icon-safe /></i>
+                                        <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginwaf', 'WAF')"><icon-safe /></i>
+                                    </a-tooltip>
+                                    <a-tooltip v-if="item.ingressclass=='higress'" content="CC防护">
+                                        <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginccdefense', 'CC防护')"><icon-thunderbolt /></i>
                                     </a-tooltip>
                                     <a-tooltip content="灰度发布">
                                         <i class="opt-icon" @click="openGrayRelease(part)"><icon-send /></i>
@@ -571,7 +574,7 @@
         <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
         <!-- 策略 -->
         <domain-strategy ref="domainstrategy" :show="strategy.show" :data="strategy.data" :multiple="strategy.multiple" :hideRewrite="true" @submit="strategy.submit" @refresh="getList()" @cancel="strategy.show=false;"></domain-strategy>
-        <gateway-plugin-config :show="wafConfig.show" :plugin="wafConfig.plugin" :microapp="wafConfig.microapp" :ingress="wafConfig.ingress" scope="rule" @close="wafConfig.show=false" />
+        <gateway-plugin-config :show="pluginConfig.show" :plugin="pluginConfig.plugin" :microapp="pluginConfig.microapp" :ingress="pluginConfig.ingress" scope="rule" @close="pluginConfig.show=false" />
         <!-- 证书 -->
         <domain-cert ref="domainCert" :data-list="dataList" :domain-list="list" @success="getList(patchApp)"></domain-cert>
         <!-- 灰度发布 -->
@@ -664,7 +667,7 @@ export default {
                 originType: 1,
             },
             strategy: {},
-            wafConfig: { show: false, plugin: null, microapp: null, ingress: null },
+            pluginConfig: { show: false, plugin: null, microapp: null, ingress: null },
             ingressclassList: [],
 
             yamlData: {
@@ -806,25 +809,25 @@ export default {
                 return false;
             }
         },
-        async openWaf(part){
+        async openPluginConfig(part, pluginName, title){
             const ingress = this.dataList.find(item=>item?.metadata?.name === part.name);
             if(!ingress){
                 this.$message.warning('找不到当前域名规则');
                 return;
             }
             try{
-                const response = await k8sproxy.get(`${WASM_PLUGIN_API}/w7panel-pluginwaf`, { loading: true });
+                const response = await k8sproxy.get(`${WASM_PLUGIN_API}/${pluginName}`, { loading: true });
                 const plugin = response.data;
                 const group = getResourceGroupName(plugin);
                 const microapps = await loadResourcesByGroupNames(k8sproxy, MICROAPP_API, [group], true);
                 const microapp = resolvePluginMicroapp(plugin, microapps);
                 if(!microapp){
-                    this.$message.warning('WAF 插件配置前端未安装');
+                    this.$message.warning(`${title} 插件配置前端未安装`);
                     return;
                 }
-                this.wafConfig = { show: true, plugin, microapp, ingress };
+                this.pluginConfig = { show: true, plugin, microapp, ingress };
             }catch(error){
-                this.$message.error(error?.message || '无法打开 WAF 配置');
+                this.$message.error(error?.message || `无法打开 ${title} 配置`);
             }
         },
         async cleanupIngressPluginRules(ingressNames){
