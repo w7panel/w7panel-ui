@@ -13,7 +13,7 @@
                     <a-table-column title="排队方式"><template #cell="{record}">{{strategyLabel(record.spec.queueingStrategy)}}</template></a-table-column>
                     <a-table-column title="配额与占用"><template #cell="{record}"><div v-for="(item,index) in quotaRows(record)" :key="index" class="quota-line">{{item.name}}：<strong>{{item.used}}</strong> / {{item.limit}}</div><span v-if="!quotaRows(record).length" class="muted">未设置配额</span></template></a-table-column>
                     <a-table-column title="关联任务"><template #cell="{record}">{{record.status?.items?.length || 0}}</template></a-table-column>
-                    <a-table-column title="操作" :width="240"><template #cell="{record}">
+                    <a-table-column title="操作" :width="300"><template #cell="{record}">
                         <a-link @click="openGroup(record.metadata.name)">查看</a-link>
                         <a-link class="ml-10" @click="openYaml(record.metadata.name)">查看 YAML</a-link>
                         <a-link v-if="permission.includes('app/jobgroups/edit') && record.metadata.name !== 'image-build'" class="ml-10" @click="editGroup(record)">配置</a-link>
