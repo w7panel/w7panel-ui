@@ -143,7 +143,7 @@ export default {
             }));
         },
         editGroup(group){
-            this.form={show:true,exists:Boolean(group),name:group?.metadata?.name||'',strategy:group?.spec?.queueingStrategy||'BestEffortFIFO',resources:(group?.spec?.resourceGroups||[]).map(rule=>({resources:(rule.resources||[]).map(values=>Object.entries(values).map(([name,quantity])=>({name,quantity:String(quantity),covered:rule.coveredResources?.includes(name)||false})))})),nodeLabels:Object.entries(group?.spec?.nodeLabels||{}).map(([key,value])=>({key,value})),tolerations:structuredClone(group?.spec?.tolerations||[])};
+            this.form={show:true,exists:Boolean(group),name:group?.metadata?.name||'',strategy:group?.spec?.queueingStrategy||'BestEffortFIFO',resources:(group?.spec?.resourceGroups||[]).map(rule=>({resources:(rule.resources||[]).map(values=>Object.entries(values).map(([name,quantity])=>({name,quantity:String(quantity),covered:rule.coveredResources?.includes(name)||false})))})),nodeLabels:Object.entries(group?.spec?.nodeLabels||{}).map(([key,value])=>({key,value})),tolerations:(group?.spec?.tolerations||[]).map(item=>({...item}))};
         },
         async saveGroup(){
             const resourceGroups=this.form.resources.map(group=>({coveredResources:group.resources.flatMap(rows=>rows.filter(row=>row.covered).map(row=>row.name.trim())),resources:group.resources.map(rows=>Object.fromEntries(rows.map(row=>[row.name.trim(),String(row.quantity??'').trim()])))}));
