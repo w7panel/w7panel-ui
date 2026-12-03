@@ -41,12 +41,25 @@ export function updateSavedTLSHost(ingress, host) {
     ingress.metadata.annotations[TLS_RESTORE] = JSON.stringify(restored);
 }
 
-export async function getTLSServiceOptions(namespace) {
-    const { data } = await k8sproxy.get(`/api/v1/namespaces/${namespace}/services`);
-    return (data?.items || []).map(service => ({
-        name: service.metadata.name,
-        ports: (service.spec?.ports || []).filter(port => !port.protocol || port.protocol === 'TCP').map(port => port.port),
-    })).filter(service => service.ports.length);
+export async function ingressTLSBackend(ingress) {
+    const paths = ingress.spec.rules?.[0]?.http?.paths || [];
+    if (!paths.length) throw new Error('SSL 透传域名没有后端路径');
+    let selected;
+    for (const path of paths) {
+        const backend = path.backend?.service;
+        if (!backend?.name) throw new Error('SSL 透传路径没有 Service 后端');
+        const { data: service } = await k8sproxy.get(`/api/v1/namespaces/${ingress.metadata.namespace}/services/${backend.name}`);
+        const port = service.spec?.ports?.find(item =>
+            (!item.protocol || item.protocol === 'TCP') &&
+            (backend.port?.name ? item.name === backend.port.name : item.port === backend.port?.number)
+        )?.port;
+        if (!port) throw new Error(`Service ${backend.name} 没有对应的 TCP 端口`);
+        if (selected && (selected.name !== backend.name || selected.port !== port)) {
+            throw new Error('SSL 透传要求该域名所有路径使用同一个后端');
+        }
+        selected = { name: backend.name, port };
+    }
+    return selected;
 }
 
 async function replaceManagedRoute(route) {
@@ -101,10 +114,11 @@ async function replaceManagedRoute(route) {
     }
 }
 
-export async function createTLSRoute(ingress, service, port) {
+export async function createTLSRoute(ingress) {
     const namespace = ingress.metadata.namespace;
     const host = ingress.spec.rules?.[0]?.host;
     const name = tlsRouteName(ingress);
+    const backend = await ingressTLSBackend(ingress);
     const { data } = await k8sproxy.get('/apis/gateway.networking.k8s.io/v1/tlsroutes');
     const managedConflicts = [];
     for (const route of data?.items || []) {
@@ -126,7 +140,7 @@ export async function createTLSRoute(ingress, service, port) {
         spec: {
             hostnames: [host],
             parentRefs: [{ name: 'gateway', namespace: 'higress-system', sectionName: 'tls' }],
-            rules: [{ backendRefs: [{ name: service, port: Number(port) }] }],
+            rules: [{ backendRefs: [backend] }],
         },
     };
     let change;

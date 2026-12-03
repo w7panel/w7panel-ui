@@ -1907,7 +1907,7 @@ export default {
                     let updatedIngress;
                     try {
                         if(data.metadata.annotations[TLS_ROUTE]==='passthrough' && data.spec.rules[0].host !== originalIngress.spec.rules?.[0]?.host){
-                            routeChange = await createTLSRoute({...data, metadata:{...data.metadata, uid:originalIngress.metadata.uid}}, data.metadata.annotations[TLS_SERVICE], data.metadata.annotations[TLS_PORT]);
+                            routeChange = await createTLSRoute({...data, metadata:{...data.metadata, uid:originalIngress.metadata.uid}});
                             await waitForTLSRoute(data, routeChange);
                         }
                         updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});

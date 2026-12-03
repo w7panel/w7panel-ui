@@ -11,15 +11,7 @@
                     <!-- <a-input v-model="tlsForm.domain" disabled></a-input> -->
                     <div v-if="enablePassthrough" class="mt-16">
                         <a-checkbox v-model="tlsForm.passthrough">SSL透传</a-checkbox>
-                        <div class="c-99 mt-4">由后端应用内部提供SSL证书，谨慎开启</div>
-                        <div v-if="tlsForm.passthrough" class="df mt-12">
-                            <a-select v-model="tlsForm.tlsService" placeholder="选择 Service" @change="tlsForm.tlsPort=''">
-                                <a-option v-for="service in tlsServices" :key="service.name" :value="service.name" :label="service.name" />
-                            </a-select>
-                            <a-select v-model="tlsForm.tlsPort" placeholder="选择端口" class="ml-10">
-                                <a-option v-for="port in tlsServices.find(item=>item.name===tlsForm.tlsService)?.ports || []" :key="port" :value="port" :label="String(port)" />
-                            </a-select>
-                        </div>
+                        <div class="c-99 mt-4">透传至当前域名后端，由后端应用提供SSL证书，谨慎开启</div>
                     </div>
                     <div class="df ai-c mt-16">
                         <wildcard-auto-ssl v-if="!manualOnly" v-model="tlsForm.auto_ssl" :required="tlsForm.forceSSL && !tlsForm.passthrough" :disabled="tlsForm.passthrough" v-model:profile-id="tlsForm.dnsProfileId" v-model:auto-resolve="tlsForm.autoResolve" :host="tlsForm.domain" :namespace="namespaceActive" />
@@ -69,7 +61,7 @@ import dayjs from 'dayjs';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer, isWildcardHost } from '@/utils/wildcard-ssl';
 import { REQUIRE_HTTPS_ANNOTATION } from '@/utils/w7panel-resource';
-import { TLS_ROUTE, TLS_SERVICE, TLS_PORT, TLS_RESTORE, saveTLSCertificate, clearIngressCertificate, restoreIngressCertificate, createTLSRoute, waitForTLSRoute, rollbackTLSRoute, deleteTLSRoute, getTLSServiceOptions } from '@/utils/tls-route';
+import { TLS_ROUTE, TLS_SERVICE, TLS_PORT, TLS_RESTORE, saveTLSCertificate, clearIngressCertificate, restoreIngressCertificate, createTLSRoute, waitForTLSRoute, rollbackTLSRoute, deleteTLSRoute } from '@/utils/tls-route';
 
 const AUTO_SSL_ISSUER = 'w7-letsencrypt-prod';
 const AUTO_SSL_RENEW_BEFORE = '30m';
@@ -104,8 +96,6 @@ const getDefaultTlsForm = () => ({
     exist: false,
     testStatus: null,
     passthrough: false,
-    tlsService: '',
-    tlsPort: '',
 });
 
 export default {
@@ -139,7 +129,6 @@ export default {
             manualOnly: false,
             externalOnSuccess: null,
             enablePassthrough: false,
-            tlsServices: [],
         }
     },
     created(){
@@ -162,9 +151,6 @@ export default {
             if(!item){return}
             this.namespaceActive = options.namespace || this.namespace || this.namespaceActive || useNamespaceStore().namespace;
             this.enablePassthrough = options.enablePassthrough === true;
-            if(this.enablePassthrough){
-                getTLSServiceOptions(this.namespaceActive).then(services=>{ this.tlsServices = services; }).catch(error=>this.$message.error(error?.message || '加载 Service 失败'));
-            }
             this.localDataList = options.dataList || this.dataList || this.localDataList || [];
             this.localDomainList = options.domainList || this.domainList || this.localDomainList || [];
 
@@ -176,8 +162,6 @@ export default {
                 dnsProfileId: i.dnsProfileId,
                 sslRedirect: i.sslRedirect,
                 tlsRoute: i.tlsRoute,
-                tlsService: i.tlsService,
-                tlsPort: i.tlsPort,
             })) || [];
 
             this.tlsForm = {
@@ -397,8 +381,6 @@ export default {
                 this.tlsForm.domain = inChild.domain;
                 this.tlsForm.dnsProfileId = inChild.dnsProfileId || '';
                 this.tlsForm.passthrough = inChild.tlsRoute === 'passthrough';
-                this.tlsForm.tlsService = inChild.tlsService || '';
-                this.tlsForm.tlsPort = inChild.tlsPort || '';
                 secretName = this.domainToname(this.tlsForm.domain) + "-tls-secret";
             }else{
                 let is_auto_ssl = isAutoSslIssuer(data?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
@@ -408,8 +390,6 @@ export default {
                 this.tlsForm.dnsProfileId = data?.metadata?.annotations?.['w7.cc/dns-profile'] || '';
                 this.tlsForm.redirect = redirect;
                 this.tlsForm.passthrough = data?.metadata?.annotations?.[TLS_ROUTE] === 'passthrough';
-                this.tlsForm.tlsService = data?.metadata?.annotations?.[TLS_SERVICE] || '';
-                this.tlsForm.tlsPort = Number(data?.metadata?.annotations?.[TLS_PORT]) || '';
 
                 this.tlsForm.domain = data?.spec?.rules?.[0]?.host || inChild.domain;
                 secretName = data?.spec?.tls?.[0]?.secretName || '';
@@ -656,9 +636,7 @@ export default {
             let parentUpdated = false;
             try {
                 if(this.tlsForm.passthrough){
-                    const service = this.tlsServices.find(item=>item.name===this.tlsForm.tlsService);
-                    if(!service?.ports.includes(Number(this.tlsForm.tlsPort))){ throw new Error('请选择有效的 Service 和 TCP 端口'); }
-                    routeChange = await createTLSRoute(ingress, service.name, this.tlsForm.tlsPort);
+                    routeChange = await createTLSRoute(ingress);
                     await waitForTLSRoute(ingress, routeChange);
                     if(isChild){
                         child.tlsRestore = child.tlsRestore || JSON.stringify({
@@ -666,16 +644,16 @@ export default {
                             dnsProfileId: child.dnsProfileId, dnsGrant: child.dnsGrant,
                         });
                         child.tlsRoute = 'passthrough';
-                        child.tlsService = service.name;
-                        child.tlsPort = Number(this.tlsForm.tlsPort);
+                        delete child.tlsService;
+                        delete child.tlsPort;
                         child.autoSsl = false;
                     }else{
                         const update = JSON.parse(JSON.stringify(ingress));
                         update.metadata.annotations ||= {};
                         update.metadata.annotations[TLS_RESTORE] ||= saveTLSCertificate(ingress);
                         update.metadata.annotations[TLS_ROUTE] = 'passthrough';
-                        update.metadata.annotations[TLS_SERVICE] = service.name;
-                        update.metadata.annotations[TLS_PORT] = String(this.tlsForm.tlsPort);
+                        delete update.metadata.annotations[TLS_SERVICE];
+                        delete update.metadata.annotations[TLS_PORT];
                         clearIngressCertificate(update);
                         await k8sproxy.put(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${ingress.metadata.name}`, update);
                     }
