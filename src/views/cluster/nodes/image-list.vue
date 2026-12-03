@@ -14,16 +14,7 @@
 
                 <a-button type="primary" class="ml-20" :disabled="!node" @click="openImport">导入镜像</a-button>
 
-                <build-image
-                    v-if="node"
-                    class="ml-20"
-                    :hideList="true"
-                    :showCreateBtn="true"
-                    :nodeName="node"
-                    :nodeIp="nodeIp"
-                ></build-image>
-
-                <a-button type="primary" class="ml-20" @click="buildImageTasks.show=true">镜像构建任务</a-button>
+                <a-button type="primary" class="ml-20" @click="openBuildTasks">镜像构建</a-button>
 
                 <a-button type="primary" class="ml-20" @click="openBuildContainer">打包容器镜像</a-button>
 
@@ -73,8 +64,14 @@
 
         <yaml-drawer :show="yamlData.show" :title="yamlData.title" :returnYaml="yamlData.returnYaml" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false" />
 
-        <a-drawer :width="1100" :visible="buildImageTasks.show" title="镜像构建任务" @cancel="buildImageTasks.show=false">
-            <build-image v-if="buildImageTasks.show" :hideList="false" :showCreateBtn="false"></build-image>
+        <a-drawer :width="1100" :visible="buildImageTasks.show" title="镜像构建" @cancel="buildImageTasks.show=false" :footer="false">
+            <div v-if="permission.includes('app/cronjob/edit')" class="df ai-c mb-20" style="gap:16px;">
+                <span>开启构建任务</span><a-switch v-model="buildGroup.enabled" />
+                <span>并发数量</span><a-input-number v-model="buildGroup.concurrency" :min="1" :max="100" :disabled="!buildGroup.enabled" style="width:120px" />
+                <a-button type="primary" @click="saveBuildGroup">保存系统配置</a-button>
+            </div>
+            <build-image v-if="buildImageTasks.show && buildGroup.enabled" :hideList="false" :showCreateBtn="true" :nodeName="node" :nodeIp="nodeIp" />
+            <a-empty v-else description="开启构建任务后可创建镜像构建任务" />
         </a-drawer>
 
         <a-modal :visible="importDialog.show" title="导入镜像" @ok="toImport" @cancel="importDialog.show=false" width="600px" >
@@ -222,6 +219,7 @@ export default {
             buildImageTasks: {
                 show: false,
             },
+            buildGroup: { enabled: false, concurrency: 1, data: null },
             preAddress: 'registry.local.w7.cc/',
         }
     },
@@ -245,6 +243,35 @@ export default {
     mounted(){
     },
     methods: {
+        openBuildTasks(){
+            this.buildImageTasks.show = true;
+            k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/jobgroups/image-build`, {noAlert:true}).then(res=>{
+                const group = res?.data;
+                this.buildGroup = {enabled: Boolean(group), concurrency: Number(group?.spec?.resourceGroups?.[0]?.resources?.[0]?.pods || 1), data: group || null};
+            }).catch(()=>{ this.buildGroup = {enabled:false, concurrency:1, data:null}; });
+        },
+        async saveBuildGroup(){
+            const url = `/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/jobgroups`;
+            if(!this.buildGroup.enabled){
+                if(this.buildGroup.data){
+                    const res = await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/workloads`);
+                    if((res?.data?.items || []).some(item=>item?.metadata?.annotations?.['w7panel.com/jobgroup']==='image-build')){
+                        this.$message.warning('请先删除关联的构建任务，再关闭分组');
+                        this.buildGroup.enabled = true;
+                        return;
+                    }
+                    await k8sproxy.delete(`${url}/image-build`);
+                }
+                this.buildGroup.data = null;
+            }else{
+                const group = this.buildGroup.data || {apiVersion:'w7panel.com/v1alpha1',kind:'JobGroup',metadata:{name:'image-build',namespace:this.namespaceActive},spec:{}};
+                group.spec.queueingStrategy = 'StrictFIFO';
+                group.spec.resourceGroups = [{coveredResources:['pods'],resources:[{pods:String(this.buildGroup.concurrency)}]}];
+                const res = this.buildGroup.data ? await k8sproxy.put(`${url}/image-build`,group) : await k8sproxy.post(url,group);
+                this.buildGroup.data = res?.data || group;
+            }
+            this.$message.success('系统配置已保存');
+        },
         openImgorigin(){
             panelApi.get("/registry/registries",{noAlert:true}).then(res=>{
                 this.yamlData = {
@@ -366,11 +393,6 @@ export default {
             });
         },
 
-        openBuildImage(){
-            k8sproxy.get(`/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/buildimages?labelSelector=w7.cc/build-finish=true`).then(res=>{
-                let list = res.data?.items || [];
-            })
-        },
         getNodes(){
             k8sproxy.get('/api/v1/nodes',{loading:true}).then(res=>{
                 if(!res?.data){return}

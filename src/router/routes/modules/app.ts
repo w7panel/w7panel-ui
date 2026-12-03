@@ -444,7 +444,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
             },{
                 path: 'cronjob',
                 name: 'app-cronjob',
-                component: () => import('@/views/app/cronjob/cronjob.vue'),
+                component: () => import('@/views/app/cronjob/jobgroup.vue'),
                 meta: {
                     locale: '计划任务',
                     // hideInMenu: menuConfig?.app?.cronjob?.show === false,

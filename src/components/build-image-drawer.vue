@@ -45,8 +45,6 @@ import { k8sproxy, panelApi } from '@/utils/api';
 import {useLoadingStore, useNamespaceStore} from "@/store";
 
 let templateData = {
-    apiVersion: "w7panel.w7.com/v1alpha1",
-    kind: "BuildImage",
     metadata: {
         name: "",
         namespace: "default",
@@ -179,65 +177,16 @@ export default{
         submit(){
             this.$refs.form.validate((err) => {
                 if (err) {return;}
-                if(this.data){
-                    let operation = [
-                        {
-                            op: 'replace',
-                            path: '/spec/source/dockerfilePath',
-                            value: this.form.dockerfilePath,
-                        },
-                        {
-                            op: 'replace',
-                            path: '/spec/source/downloadUrl',
-                            value: this.form.downloadUrl,
-                        },
-                        {
-                            op: 'replace',
-                            path: '/spec/source/dockerContext',
-                            value: this.form.dockerContext,
-                        },
-                        {
-                            op: 'replace',
-                            path: '/spec/targetImage/address',
-                            value: this.preAddress + this.form.namespace + '/' + this.form.address,
-                        },
-                        {
-                            op: 'replace',
-                            path: '/spec/targetImage/auth/username',
-                            value: this.form.username,
-                        },
-                        {
-                            op: 'replace',
-                            path: '/spec/targetImage/auth/password',
-                            value: this.form.password,
-                        },
-                    ];
-                    k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/namespaces/'+this.namespaceActive+'/buildimages/'+this.currentData.metadata.name, operation, {
-                        headers: {'Content-Type': 'application/json-patch+json'},
-                    }).then(()=>{
-                        this.$message.success('操作成功');
-                        this.closeDrawer({
-                            ...this.form,
-                            address: this.preAddress + this.form.namespace + '/' + this.form.address,
-                        });
-                    });
-                }else{
-                    
-                    this.currentData.spec.source.dockerfilePath = this.form.dockerfilePath;
-                    this.currentData.spec.source.downloadUrl = this.form.downloadUrl;
-                    this.currentData.spec.source.dockerContext = this.form.dockerContext;
-                    this.currentData.spec.targetImage.address = this.preAddress + this.form.namespace + '/' + this.form.address;
-                    this.currentData.spec.targetImage.auth.username = this.form.username;
-                    this.currentData.spec.targetImage.auth.password = this.form.password;
-                    
-                    k8sproxy.post('/apis/w7panel.w7.com/v1alpha1/namespaces/'+this.namespaceActive+'/buildimages',this.currentData).then(res=>{
-                        this.$message.success('操作成功')
-                        this.closeDrawer({
-                            ...this.form,
-                            address: this.preAddress + this.form.namespace + '/' + this.form.address,
-                        });
-                    });
-                }
+                this.currentData.spec.source.dockerfilePath = this.form.dockerfilePath;
+                this.currentData.spec.source.downloadUrl = this.form.downloadUrl;
+                this.currentData.spec.source.dockerContext = this.form.dockerContext;
+                this.currentData.spec.targetImage.address = this.preAddress + this.form.namespace + '/' + this.form.address;
+                this.currentData.spec.targetImage.auth.username = this.form.username;
+                this.currentData.spec.targetImage.auth.password = this.form.password;
+                panelApi.post('/zpk/buildimage/create', this.currentData.spec).then(()=>{
+                    this.$message.success('构建任务已创建');
+                    this.closeDrawer({...this.form, address:this.currentData.spec.targetImage.address});
+                });
             });
         },
         createName(length){
