@@ -13,8 +13,9 @@
                     <a-table-column title="排队方式"><template #cell="{record}">{{strategyLabel(record.spec.queueingStrategy)}}</template></a-table-column>
                     <a-table-column title="配额与占用"><template #cell="{record}"><div v-for="(item,index) in quotaRows(record)" :key="index" class="quota-line">{{item.name}}：<strong>{{item.used}}</strong> / {{item.limit}}</div><span v-if="!quotaRows(record).length" class="muted">未设置配额</span></template></a-table-column>
                     <a-table-column title="关联任务"><template #cell="{record}">{{record.status?.items?.length || 0}}</template></a-table-column>
-                    <a-table-column title="操作" :width="170"><template #cell="{record}">
+                    <a-table-column title="操作" :width="240"><template #cell="{record}">
                         <a-link @click="openGroup(record.metadata.name)">查看</a-link>
+                        <a-link class="ml-10" @click="openYaml(record.metadata.name)">查看 YAML</a-link>
                         <a-link v-if="permission.includes('app/jobgroups/edit') && record.metadata.name !== 'image-build'" class="ml-10" @click="editGroup(record)">配置</a-link>
                         <a-popconfirm v-if="permission.includes('app/jobgroups/delete') && record.metadata.name !== 'image-build'" content="删除前请先移除关联任务。确定删除分组吗？" @ok="deleteGroup(record)"><a-link class="ml-10" status="danger">删除</a-link></a-popconfirm>
                     </template></a-table-column>
@@ -25,7 +26,7 @@
         <template v-else>
             <a-link @click="selectedName=''">← 返回分组列表</a-link>
             <div class="bg-white padding-20 mt-20">
-                <div class="section-heading"><div><strong>{{selectedName}}</strong><span class="muted ml-10">{{strategyLabel(currentGroup?.spec?.queueingStrategy)}}</span></div><a-button v-if="permission.includes('app/jobgroups/edit') && selectedName !== 'image-build' && currentGroup" @click="editGroup(currentGroup)">系统配置</a-button></div>
+                <div class="section-heading"><div><strong>{{selectedName}}</strong><span class="muted ml-10">{{strategyLabel(currentGroup?.spec?.queueingStrategy)}}</span></div><div><a-button @click="openYaml(selectedName)">查看 YAML</a-button><a-button v-if="permission.includes('app/jobgroups/edit') && selectedName !== 'image-build' && currentGroup" class="ml-10" @click="editGroup(currentGroup)">系统配置</a-button></div></div>
                 <div class="config-grid">
                     <div class="config-block"><span class="muted">资源配额</span><div v-for="(item,index) in quotaRows(currentGroup)" :key="index" class="quota-line">{{item.name}}：{{item.used}} 已用 / {{item.limit}} 总量</div><div v-if="!quotaRows(currentGroup).length">未设置</div></div>
                     <div class="config-block"><span class="muted">指定节点</span><div>{{labelText(currentGroup?.spec?.nodeLabels)}}</div></div>
@@ -100,16 +101,19 @@
                 </a-form-item>
             </a-form>
         </a-drawer>
+        <yaml-drawer :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" :disabled="true" :nofooter="true" @cancel="yamlData.show=false" />
     </div>
 </template>
 
 <script>
 import {k8sproxy} from '@/utils/api';
+import yamlDrawer from '@/components/yaml-drawer.vue';
 import {useNamespaceStore} from '@/store';
 import {getPermission} from '@/utils/auth';
 
 export default {
-    data(){return {namespaceActive:'',permission:[],groups:[],selectedName:'',tasks:[],loading:false,tasksLoading:false,form:{show:false,exists:false,name:'',strategy:'BestEffortFIFO',resources:[],nodeLabels:[],tolerations:[]}}},
+    components:{yamlDrawer},
+    data(){return {namespaceActive:'',permission:[],groups:[],selectedName:'',tasks:[],loading:false,tasksLoading:false,yamlData:{show:false,title:'',data:{}},form:{show:false,exists:false,name:'',strategy:'BestEffortFIFO',resources:[],nodeLabels:[],tolerations:[]}}},
     computed:{currentGroup(){return this.groups.find(item=>item.metadata.name===this.selectedName)}},
     created(){this.namespaceActive=useNamespaceStore().namespace;this.permission=getPermission()||[];this.getGroups()},
     methods:{
@@ -127,6 +131,10 @@ export default {
             finally{this.loading=false}
         },
         async openGroup(name){this.selectedName=name;await this.loadTasks()},
+        async openYaml(name){
+            const res=await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/jobgroups/'+name);
+            this.yamlData={show:true,title:name+' YAML',data:res.data};
+        },
         async loadTasks(){
             this.tasksLoading=true;
             try{
