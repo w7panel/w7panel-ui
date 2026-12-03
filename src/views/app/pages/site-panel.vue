@@ -133,7 +133,7 @@ export default {
                     return;
                 }
                 const ns = encodeURIComponent(namespace), group = encodeURIComponent(groupName);
-                const appGroup = (await k8sproxy.get(`/apis/w7panel.w7.com/v1alpha1/namespaces/${ns}/appgroups/${group}`, { noAlert: true })).data;
+                const appGroup = (await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${ns}/appgroups/${group}`, { noAlert: true })).data;
                 const main = (appGroup.status?.items || []).filter(item => item.kind === 'Deployment' && item.name === groupName);
                 if (main.length !== 1) throw new Error('未找到唯一的站点主应用');
                 const application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main[0].name)}`, { noAlert: true })).data;

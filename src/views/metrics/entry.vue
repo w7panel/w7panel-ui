@@ -33,7 +33,7 @@ async function checkInstalled() {
     loading.value = true;
     error.value = '';
     try {
-        const response = await k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/default/appgroups/w7panel-metrics', { noAlert: true });
+        const response = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/default/appgroups/w7panel-metrics', { noAlert: true });
         if (response?.data?.metadata?.name) {
             await router.replace('/appgroup/w7panel-metrics/micro?do=%23%2Fdashboard');
             return;
