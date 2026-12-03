@@ -1,9 +1,8 @@
 <template>
-    <div class="padding-20 jobgroups-page">
+    <div class="padding-20">
         <route-breadcrumb />
-        <div class="page-heading">
-            <div><h2>任务分组</h2><p>按配额安排任务，查看资源占用和排队方式。</p></div>
-            <a-button v-if="!selectedName && permission.includes('app/jobgroups/add')" type="primary" @click="editGroup()"><template #icon><icon-plus /></template>新增分组</a-button>
+        <div v-if="!selectedName && permission.includes('app/jobgroups/add')" class="mb-20">
+            <a-button type="primary" @click="editGroup()"><template #icon><icon-plus /></template>新增分组</a-button>
         </div>
 
         <div v-if="!selectedName" class="bg-white padding-20">
@@ -119,17 +118,13 @@ export default {
 </script>
 
 <style scoped>
-.jobgroups-page{max-width:1440px;margin:0 auto}
-.page-heading,.section-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}
-.page-heading{margin:18px 0 22px}
-.page-heading h2{font-size:24px;line-height:1.3;margin:0 0 6px;color:var(--color-text-1)}
-.page-heading p,.muted{color:var(--color-text-3)}
-.page-heading p{margin:0}
+.section-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.muted{color:var(--color-text-3)}
 .section-heading{margin-bottom:16px;font-size:16px}
 .count{font-size:13px;color:var(--color-text-3);font-weight:400;margin-left:4px}
 .quota-line+.quota-line{margin-top:5px}
 .config-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .config-block{padding:14px;background:var(--color-fill-2);border-radius:6px;line-height:1.9;overflow-wrap:anywhere}
 .config-block>.muted{display:block;font-size:12px;margin-bottom:4px}
-@media(max-width:800px){.config-grid{grid-template-columns:1fr}.page-heading{align-items:flex-start;flex-direction:column}}
+@media(max-width:800px){.config-grid{grid-template-columns:1fr}}
 </style>
