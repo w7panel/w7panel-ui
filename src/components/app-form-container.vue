@@ -220,7 +220,7 @@
                 <a-form-item label="应用镜像" field="image" row-class="ac-form-item">
                     <a-input type="text" size="large" v-model="form.image" @input="testImage(index)" :spellcheck="false" style="width:500px;" placeholder="应用镜像"></a-input>
                     
-                    <span v-if="!isTemplate" class="ml-20 cursor c-blue" @click="openBuildImage(form)">代码包构建</span>
+                    <span v-if="!isTemplate && buildGroupEnabled" class="ml-20 cursor c-blue" @click="openBuildImage(form)">代码包构建</span>
                 </a-form-item>
 
                 <a-form-item v-if="!isTemplate" label="镜像仓库" row-class="ac-form-item">
@@ -662,6 +662,7 @@ export default{
                 show: false,
                 callback: ()=>{},
             },
+            buildGroupEnabled: false,
 
             selectAppContainer: {
                 show: false,
@@ -675,6 +676,7 @@ export default{
             this.token = getToken();
         }
         this.namespaceActive = useNamespaceStore().namespace;
+        k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/jobgroups/image-build`,{noAlert:true}).then(res=>{this.buildGroupEnabled=Boolean(res?.data)}).catch(()=>{this.buildGroupEnabled=false});
         this.userInfo = getUserInfo();
         this.init();
         if(this.layout!='cronjob' && !this.isPlugin && !this.isTemplate){
@@ -810,20 +812,12 @@ export default{
         },
         openBuildImage(form){
             if(this.isTemplate){return}
-            k8sproxy.get(`/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/buildimages?labelSelector=w7.cc/build-finish=false,w7.cc/build-from=image-manager`).then(res=>{
-                let runningTaskExist = (res?.data?.items || [])?.length>0;
-                if(runningTaskExist){
-                    this.$message.warning('有正在运行的构建任务，请稍候');
-                }else{
-                    this.biModal.show = true;
-                    this.biModal.callback = (v)=>{
-                        if(v?.address){
-                            form.image = v.address;
-                            // form.imagePullPolicy = 'Always';
-                        }
-                    }
+            this.biModal.show = true;
+            this.biModal.callback = (v)=>{
+                if(v?.address){
+                    form.image = v.address;
                 }
-            })
+            }
         },
         startDrag(){
             if(this.isTemplate) return;
