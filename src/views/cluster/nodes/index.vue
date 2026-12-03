@@ -635,7 +635,7 @@ export default {
             const requestId = ++this.kiloRequestId;
             this.kiloStatus = 'loading';
             this.kiloMicroApp = null;
-            const groupRequest = k8sproxy.get(`/apis/w7panel.w7.com/v1alpha1/namespaces/${encodeURIComponent(this.namespaceActive)}/appgroups/w7panel-kilo`, {noAlert:true})
+            const groupRequest = k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(this.namespaceActive)}/appgroups/w7panel-kilo`, {noAlert:true})
                 .catch(error => ({error}));
             try{
                 const microApp = await panelApi.get('/microapp/w7panel-kilo/info', {noAlert:true});
@@ -747,7 +747,7 @@ export default {
             const disabled = this.clusterInfo.ips.filter(item => !item.default && !item.enable).map(item => item.address);
             this.clusterInfo.applying = true;
             try {
-                await k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/k3sconfigs/config',[{
+                await k8sproxy.patch('/apis/w7panel.com/v1alpha1/settings/k3sconfigs-config',[{
                     op: 'add', path: '/spec/data/k3s.tls-san', value: enabled.join(','),
                 },{
                     op: 'add', path: '/spec/data/k3s.tls-san.disabled', value: disabled.join(','),
@@ -805,7 +805,7 @@ export default {
                 isSubCluster,
             };
             if (isSubCluster) {
-                k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/k3sconfigs/config').then(async res=>{
+                k8sproxy.get('/apis/w7panel.com/v1alpha1/settings/k3sconfigs-config').then(async res=>{
                     const data = res?.data?.spec?.data || {};
                     const split = key => (data[key] || '').split(',').map(address => address.trim()).filter(Boolean);
                     let legacyAddresses = [];
@@ -831,7 +831,7 @@ export default {
             }
             const server = this.getFirstServer();
             const serverIp = server?.status?.addresses?.find(address => address.type === 'InternalIP')?.address || '';
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/k3sconfigs/config').then(configRes=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/settings/k3sconfigs-config').then(configRes=>{
                 const data = configRes?.data?.spec?.data || {};
                 const split = key => (data[key] || '').split(',').filter(Boolean);
                 const serverPublicIPs = this.data.filter(node => {
@@ -907,7 +907,7 @@ export default {
         },
         getConfig(){
             // config
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/k3sconfigs/config').then(res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/settings/k3sconfigs-config').then(res=>{
                 // console.log(res.data);
                 let data = res?.data || {};
                 if(data.spec?.data?.['k3s.cluster-init']==='false' && data.spec?.data?.['k3s.datastore-endpoint']===''){

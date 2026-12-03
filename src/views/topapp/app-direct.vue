@@ -285,13 +285,13 @@ export default {
                 }
                 const requests = [
                     k8sproxy.get(
-                        `/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/microappsettings/${appgroup}`,
+                        `/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/microappsettings/${appgroup}`,
                         { noAlert: true }
                     ).catch(()=>null),
                 ];
                 if(!this.globalMode && this.fallbackSettingName && this.fallbackSettingName !== appgroup){
                     requests.push(k8sproxy.get(
-                        `/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/microappsettings/${this.fallbackSettingName}`,
+                        `/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/microappsettings/${this.fallbackSettingName}`,
                         { noAlert: true }
                     ).catch(()=>null));
                 }
@@ -597,7 +597,7 @@ export default {
             const contactList = snapshot?.contactList || this.contactList;
             const showHomepage = snapshot?.showHomepage ?? this.showHomepage;
             return {
-                apiVersion: 'w7panel.w7.com/v1alpha1',
+                apiVersion: 'w7panel.com/v1alpha1',
                 kind: 'MicroAppSetting',
                 metadata: {
                     ...(settingData?.metadata || {}),
@@ -637,9 +637,9 @@ export default {
         },
         async upsertSetting(data, namespace, appgroup, hasSetting){
             if(hasSetting){
-                await k8sproxy.put(`/apis/w7panel.w7.com/v1alpha1/namespaces/${namespace}/microappsettings/${appgroup}`, data, { loading: true });
+                await k8sproxy.put(`/apis/w7panel.com/v1alpha1/namespaces/${namespace}/microappsettings/${appgroup}`, data, { loading: true });
             }else{
-                await k8sproxy.post(`/apis/w7panel.w7.com/v1alpha1/namespaces/${namespace}/microappsettings`, data, { loading: true });
+                await k8sproxy.post(`/apis/w7panel.com/v1alpha1/namespaces/${namespace}/microappsettings`, data, { loading: true });
             }
         },
         async submitSetting(){

@@ -102,7 +102,7 @@ import { useNamespaceStore } from '@/store';
 import dayjs from 'dayjs';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 
-const GROUP = 'w7panel.w7.com';
+const GROUP = 'w7panel.com';
 const VERSION = 'v1alpha1';
 const RESOURCE = 'oidcclients';
 const internalIssuer = 'http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc';

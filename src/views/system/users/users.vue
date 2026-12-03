@@ -151,7 +151,7 @@ import { getUserInfo } from '@/utils/auth';
 import permissionEdit from '@/components/permission-edit.vue';
 
 const dataTemplate = {
-    apiVersion: 'w7panel.w7.com/v1alpha1',
+    apiVersion: 'w7panel.com/v1alpha1',
     kind: 'User',
     metadata: {
         labels:{
@@ -264,7 +264,7 @@ export default {
                 if (err) {
                     return;
                 }
-                k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/users/'+this.expiretimeModal.name,{
+                k8sproxy.patch('/apis/w7panel.com/v1alpha1/users/'+this.expiretimeModal.name,{
                     spec: {
                         expireTime: this.expiretimeModal.forever ? null : this.expiretimeModal.expiretime,
                     }
@@ -295,7 +295,7 @@ export default {
                 || row?.data?.spec?.role == 'founder';
         },
         // openRegister(){
-        //     k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/k3kconfigs/config',{noAlert:true}).then(res=>{
+        //     k8sproxy.get('/apis/w7panel.com/v1alpha1/k3kconfigs/config',{noAlert:true}).then(res=>{
         //         this.register = {
         //             show: true,
         //             allowConsoleRegister: res?.data?.spec?.data?.allowConsoleRegister === 'true',
@@ -311,7 +311,7 @@ export default {
         //         }
                 
         //         let o = {
-        //             apiVersion: 'w7panel.w7.com/v1alpha1',
+        //             apiVersion: 'w7panel.com/v1alpha1',
         //             kind: 'K3kConfig',
         //             metadata: {
         //                 name: 'config',
@@ -320,7 +320,7 @@ export default {
         //             },
         //             spec: {data: {}},
         //         }
-        //         k8sproxy.post("/apis/w7panel.w7.com/v1alpha1/k3kconfigs", o,{loading:true}).then(res=>{
+        //         k8sproxy.post("/apis/w7panel.com/v1alpha1/k3kconfigs", o,{loading:true}).then(res=>{
         //             this.register = {
         //                 show: true,
         //                 allowConsoleRegister: false,
@@ -331,7 +331,7 @@ export default {
         //     })
         // },
         // submitRegister(){
-        //     k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/k3kconfigs/config',{
+        //     k8sproxy.patch('/apis/w7panel.com/v1alpha1/k3kconfigs/config',{
         //         spec:{
         //             data:{
         //                 allowConsoleRegister: String(this.register.allowConsoleRegister),
@@ -374,7 +374,7 @@ export default {
                 this.$message.error('不允许选择创始人权限');
                 return;
             }
-            k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/users/'+data.name,{
+            k8sproxy.patch('/apis/w7panel.com/v1alpha1/users/'+data.name,{
                 spec: {
                     menuRules: data.list || [],
                     permissionName: data.permissionPackage,
@@ -414,7 +414,7 @@ export default {
             this.ws.getLink();
         },
         openYaml(name){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/users/'+name, {loading:true}).then(res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/users/'+name, {loading:true}).then(res=>{
                 if(!res?.data){return}
                 let isFounder = this.isFounderUser(res?.data);
                 let title = res?.data?.metadata?.annotations?.title || res?.data?.metadata?.name;
@@ -425,7 +425,7 @@ export default {
                     disabled: isFounder,
                     nofooter: isFounder,
                     submit: isFounder?()=>{}:async (data)=>{
-                        return k8sproxy.put('/apis/w7panel.w7.com/v1alpha1/users/' + data?.metadata?.name, data).then(res=>{
+                        return k8sproxy.put('/apis/w7panel.com/v1alpha1/users/' + data?.metadata?.name, data).then(res=>{
                             this.$message.success("修改成功");
                             this.yamlData = {...this.yamlData, show:false,};
                         })
@@ -434,7 +434,7 @@ export default {
             })
         },
         getPermissionPackages(){
-            k8sproxy.get("/apis/w7panel.w7.com/v1alpha1/permissions").then(res=>{
+            k8sproxy.get("/apis/w7panel.com/v1alpha1/permissions").then(res=>{
                 let list = res?.data?.items;
                 list = list.map(i=>{
                     return {
@@ -452,7 +452,7 @@ export default {
             })
         },
         getList(){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/users',{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/users',{
                 noAlert: true
             }).then(res=>{
                 let list = res?.data?.items || [];
@@ -599,7 +599,7 @@ export default {
                         const salt = bcrypt.genSaltSync(10);
                         passwordHash = bcrypt.hashSync(this.form.password, salt);
                     }
-                    k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/users/'+this.form.username,{
+                    k8sproxy.patch('/apis/w7panel.com/v1alpha1/users/'+this.form.username,{
                         spec: {
                             passwordHash: passwordHash,
                             maintenance: Boolean(this.form.weihu),
@@ -626,7 +626,7 @@ export default {
                     if(!this.form.forever){
                         data.spec.expireTime = this.form.expiretime;
                     }
-                    k8sproxy.post('/apis/w7panel.w7.com/v1alpha1/users',data).then(res=>{
+                    k8sproxy.post('/apis/w7panel.com/v1alpha1/users',data).then(res=>{
                         this.$message.success('操作成功');
                         this.form.show = false;
                         this.getList();
@@ -635,7 +635,7 @@ export default {
             });
         },
         del(row){
-            k8sproxy.delete('/apis/w7panel.w7.com/v1alpha1/users/'+row.name).then(res=>{
+            k8sproxy.delete('/apis/w7panel.com/v1alpha1/users/'+row.name).then(res=>{
                 this.$message.success('操作成功');
                 this.getList();
             })

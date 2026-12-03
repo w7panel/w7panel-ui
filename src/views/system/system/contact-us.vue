@@ -150,6 +150,7 @@ export default{
                 txt: '青蓝色',
             },],
             namespaceActive: 'default',
+            contactResourceVersion: '',
             form: {
                 show: false,
                 configmapName: '',
@@ -285,15 +286,14 @@ export default{
         },
         getList(){
             if(this.useModelValue){ return; }
-            k8sproxy.get("/apis/w7panel.w7.com/v1alpha1/contactconfigs").then(res=>{
-                let list = res?.data?.items || [];
-                this.list = list.map(i=>{
-                    let spec = i.spec || {};
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/default/microappsettings/default').then(res=>{
+                this.contactResourceVersion = res.data?.metadata?.resourceVersion || '';
+                this.list = (res.data?.spec?.general?.contactConfigs || []).map((spec, index)=>{
                     return {
                         type: spec.type,
                         name: spec.name,
                         showName: !!spec.showName,
-                        configmapName: i.metadata.name,
+                        configmapName: String(index),
                         text: spec.text,
                         link: spec.link,
                         customIcon: Boolean(spec.icon),
@@ -301,10 +301,24 @@ export default{
                         qrcode: spec.qrcode,
                         style: spec.style,
                         index: Number(spec.index) || 1,
-                        data: i,
+                        data: null,
                     }
                 })
             })
+        },
+        saveList(successMessage){
+            if(!this.contactResourceVersion){
+                this.$message.error('联系人配置尚未加载');
+                return Promise.resolve(false);
+            }
+            return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/default/microappsettings/default', [
+                {op: 'test', path: '/metadata/resourceVersion', value: this.contactResourceVersion},
+                {op: 'add', path: '/spec/general/contactConfigs', value: this.list.map(item=>this.toModelItem(item))},
+            ], {headers: {'Content-Type': 'application/json-patch+json'}}).then(()=>{
+                this.$message.success(successMessage);
+                this.getList();
+                return true;
+            }).catch(()=>{ this.getList(); return false; });
         },
         del(row){
             if(this.useModelValue){
@@ -313,10 +327,8 @@ export default{
                 this.$message.success('操作成功');
                 return;
             }
-            k8sproxy.delete("/apis/w7panel.w7.com/v1alpha1/contactconfigs/"+row.configmapName).then(res=>{
-                this.$message.success('操作成功');
-                this.getList();
-            })
+            this.list = this.list.filter(item=>item.configmapName !== row.configmapName);
+            this.saveList('操作成功');
         },
         selectImg(event,callback){
             let files = event.target.files;
@@ -334,13 +346,7 @@ export default{
             this.$refs.form.validate(err=>{
                 if (err) { this.$refs.form.scrollToField(Object.keys(err)[0]); return; }
 
-                let data = {
-                    apiVersion: 'w7panel.w7.com/v1alpha1',
-                    kind: 'ContactConfig',
-                    metadata: {
-                        name: this.form.configmapName || 'contact-us-' + this.createName(),
-                    },
-                    spec: {
+                const spec = {
                         link: this.form.link,
                         text: this.form.text,
                         type: this.form.type,
@@ -351,15 +357,9 @@ export default{
                         index: Number(this.form.index || 1),
                         qrcode: this.form.type=='qrcode'? (this.form.qrcode || '') : '',
                         icon: this.form.icon || '',
-                    },
-                }
-                const callback = ()=>{
-                    this.$message.success("操作成功");
-                    this.form.show = false;
-                    this.getList();
-                }
+                };
                 if(this.useModelValue){
-                    const item = this.normalizeItem(data.spec);
+                    const item = this.normalizeItem(spec);
                     item.configmapName = this.form.configmapName || 'contact-us-' + this.createName();
                     const index = this.list.findIndex(i=>i.configmapName === item.configmapName);
                     if(index > -1){
@@ -373,12 +373,11 @@ export default{
                     this.emitModelChange();
                     return;
                 }
-                if(this.form.configmapName){
-                    data.metadata.resourceVersion = this.form?.data?.metadata?.resourceVersion || '';
-                    k8sproxy.put("/apis/w7panel.w7.com/v1alpha1/contactconfigs/"+this.form.configmapName,data).then(callback)
-                }else{
-                    k8sproxy.post("/apis/w7panel.w7.com/v1alpha1/contactconfigs",data).then(callback)
-                }
+                const item = {...this.normalizeItem(spec), configmapName: this.form.configmapName || 'new'};
+                const index = this.list.findIndex(i=>i.configmapName === this.form.configmapName);
+                if(index > -1) this.list.splice(index, 1, item);
+                else this.list.push(item);
+                this.saveList('操作成功').then(saved=>{ if(saved) this.form.show = false; });
             })
         },
         createName(length){
@@ -396,25 +395,7 @@ export default{
                 this.$message.success('排序更新成功');
                 return;
             }
-            // 使用 patch 请求直接更新 index 字段
-            k8sproxy.patch(
-                "/apis/w7panel.w7.com/v1alpha1/contactconfigs/"+row.configmapName,
-                {
-                    spec: {
-                        index: Number(row.index || 1)
-                    }
-                },
-                {
-                    headers: {
-                        'Content-Type': 'application/merge-patch+json'
-                    }
-                }
-            ).then(()=>{
-                this.$message.success('排序更新成功');
-            }).catch(err=>{
-                console.error(err);
-                this.$message.error('排序更新失败');
-            })
+            this.saveList('排序更新成功');
         },
     }
 }

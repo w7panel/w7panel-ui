@@ -25,7 +25,7 @@ export default {
     },
     methods:{
         getZpk(){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+ZPK_APPGROUP, {noAlert:true}).then(res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+ZPK_APPGROUP, {noAlert:true}).then(res=>{
                 if(!res?.data?.metadata?.name){
                     this.$router.push('/app/store-install?path=https://zpk.w7.cc/zpk/respo/info/w7_zpkv2');
                     return;

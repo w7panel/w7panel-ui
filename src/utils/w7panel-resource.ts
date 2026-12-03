@@ -1,7 +1,7 @@
 export const W7PANEL_RESOURCE_NAMESPACE = 'default';
 
-export const MICROAPP_API = `/apis/w7panel.w7.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/microapps`;
-export const APPGROUP_API = `/apis/w7panel.w7.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/appgroups`;
+export const MICROAPP_API = `/apis/w7panel.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/microapps`;
+export const APPGROUP_API = `/apis/w7panel.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/appgroups`;
 
 export const RESOURCE_GROUP_LABEL = 'w7.cc/group-name';
 export const RESOURCE_IDENTIFIE_LABEL = 'w7.cc/identifie';
