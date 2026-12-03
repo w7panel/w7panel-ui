@@ -1,6 +1,6 @@
 <template>
     <div class="padding-20">
-        <route-breadcrumb v-if="!groupName" />
+        <route-breadcrumb />
         <div v-if="permission.includes('app/cronjob/add')" class="mb-20">
             <a-button type="primary" @click="openCronjobDrawer()"><template #icon><icon-plus /></template>新增</a-button>
         </div>
@@ -131,7 +131,7 @@
             @close="closeJobLog"
         />
 
-        <cronjob-drawer :show="form.show" :id="form.id" :defaultData="form.defaultData" :type="form.type" :group-name="groupName" @close="closeForm"></cronjob-drawer>
+        <cronjob-drawer :show="form.show" :id="form.id" :defaultData="form.defaultData" :type="form.type" @close="closeForm"></cronjob-drawer>
 
         <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
 
@@ -151,7 +151,6 @@ import jobLog from '@/components/job-log.vue';
 import {useNamespaceStore} from "@/store";
 
 export default {
-    props: ['groupName'],
     components: {
         yamlDrawer,
         cronjobDrawer,
@@ -309,7 +308,7 @@ export default {
         getData(){
             if(this.activekey=='1'){
                 k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/cronjobs').then(res=>{
-                    let list = (res?.data?.items || []).filter(i=>this.matchesGroup(i));
+                    let list = res?.data?.items || [];
                     this.list = list.map(i=>{
                         return {
                             title: i.metadata?.annotations?.title,
@@ -328,7 +327,7 @@ export default {
                 })
                 
                 this.allJobsRequest = k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs').then(res=>{
-                    let list = (res?.data?.items || []).filter(i=>this.matchesGroup(i));
+                    let list = res?.data?.items || [];
                     list = list.map(i=>{
                         let startTime = i.status?.startTime;
                         return {
@@ -346,7 +345,7 @@ export default {
                 });
             }else if(this.activekey=='2'){
                 k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs?labelSelector=w7.cc/job-source!=cronjob').then(res=>{
-                    let list = (res?.data?.items || []).filter(i=>this.matchesGroup(i));
+                    let list = res?.data?.items || [];
                     list = list.filter(i=>i.metadata?.annotations?.['w7.cc/job-source']!=='deployment')
                     let grouplist = [];
                     list = list.map(i=>{
@@ -427,10 +426,6 @@ export default {
                     this.joblist = grouplist;
                 })
             }
-        },
-        matchesGroup(item){
-            const value = item?.metadata?.annotations?.['w7panel.com/jobgroup'] || '';
-            return value === (this.groupName === 'ungrouped' ? '' : this.groupName || '');
         },
         comStatus(){
             if(!this.list?.length){return}

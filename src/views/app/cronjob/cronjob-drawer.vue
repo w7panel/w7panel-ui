@@ -100,7 +100,7 @@ const containerTemplate = {
 }
 
 export default {
-    props: ['id','show','defaultData','type','groupName'],
+    props: ['id','show','defaultData','type'],
     data(){
         return {
             visible: false,
@@ -386,7 +386,6 @@ export default {
             data.metadata.annotations = data.metadata?.annotations || {};
             data.metadata.annotations.recordApp = JSON.stringify(this.form.recordApp);
             data.metadata.annotations.title = this.form.title;
-            if(this.groupName && this.groupName !== 'ungrouped') data.metadata.annotations['w7panel.com/jobgroup'] = this.groupName;
 
 
             let {
@@ -456,7 +455,6 @@ export default {
             data.kind = this.form.runtype=='1'? 'CronJob' : 'Job';
             if(this.form.runtype=='1'){
                 data.spec = cronjobSpec;
-                if(this.groupName && this.groupName !== 'ungrouped') data.spec.jobTemplate.metadata.annotations['w7panel.com/jobgroup'] = this.groupName;
                 data.spec.jobTemplate.metadata.labels['w7.cc/job-source'] = 'cronjob';
                 data.spec.schedule = this.form.schedule;
             }else{

@@ -444,7 +444,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
             },{
                 path: 'cronjob',
                 name: 'app-cronjob',
-                component: () => import('@/views/app/cronjob/jobgroup.vue'),
+                component: () => import('@/views/app/cronjob/cronjob.vue'),
                 meta: {
                     locale: '计划任务',
                     // hideInMenu: menuConfig?.app?.cronjob?.show === false,
@@ -455,6 +455,22 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                         { title: '新建', key: 'app-cronjob-add', route: 'app/cronjob/add' },
                         { title: '编辑', key: 'app-cronjob-edit', route: 'app/cronjob/edit' },
                         { title: '删除', key: 'app-cronjob-delete', route: 'app/cronjob/delete' },
+                    ],
+                },
+            },
+            {
+                path: 'jobgroups',
+                name: 'app-jobgroups',
+                component: () => import('@/views/app/cronjob/jobgroup.vue'),
+                meta: {
+                    locale: '任务分组',
+                    requiresAuth: true,
+                    roles: ['*'],
+                    key: 'app-jobgroups',
+                    permissionItems: [
+                        { title: '新建', key: 'app-jobgroups-add', route: 'app/jobgroups/add' },
+                        { title: '配置', key: 'app-jobgroups-edit', route: 'app/jobgroups/edit' },
+                        { title: '删除', key: 'app-jobgroups-delete', route: 'app/jobgroups/delete' },
                     ],
                 },
             },
