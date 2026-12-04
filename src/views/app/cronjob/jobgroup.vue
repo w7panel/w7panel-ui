@@ -54,7 +54,7 @@
             <div
               ><small>排队</small
               >{{
-                currentGroup.spec?.queueingEnabled ? '已开启' : '已关闭'
+                currentGroup.spec?.queueingStrategy === 'Disabled' ? '已关闭' : '已开启'
               }}</div
             >
             <div
@@ -157,7 +157,7 @@
         /></a-form-item>
         <a-form-item label="是否排队"
           ><div
-            ><a-switch v-model="form.queueingEnabled" /><div class="hint"
+            ><a-switch v-model="form.queueing" /><div class="hint"
               >开启后根据配额限制放行；不限配额时排队不生效。</div
             ></div
           ></a-form-item
@@ -176,7 +176,7 @@
               class="quota-row"
             >
               <a-checkbox v-model="form.quotas[field.key].checked">{{
-                field.label
+                field.key === 'egress-bandwidth' && form.splitBandwidth ? '上行带宽' : field.label
               }}</a-checkbox>
               <a-input
                 v-model="form.quotas[field.key].value"
@@ -309,7 +309,8 @@
           show: false,
           exists: false,
           name: '',
-          queueingEnabled: true,
+          queueing: true,
+          strategy: 'BestEffortFIFO',
           placementStrategy: 'binpack',
           quotas: Object.fromEntries(
             quotaKeys.map((key) => [
@@ -321,7 +322,6 @@
           nodeLabels: [],
           tolerateNodes: false,
           otherTolerations: [],
-          otherRules: [],
           otherQuotas: {},
           otherCovered: [],
         },
@@ -416,7 +416,11 @@
           .filter(
             (item) =>
               item.metadata?.annotations?.['w7panel.com/jobgroup'] ===
-              this.selectedName
+                this.selectedName &&
+              (type !== 'jobs' || (
+                item.metadata?.labels?.['w7.cc/job-source'] !== 'cronjob' &&
+                !item.metadata?.ownerReferences?.some((ref) => ref.kind === 'CronJob')
+              ))
           )
           .map((item) => ({
             key: type + '/' + item.metadata.name,
@@ -499,6 +503,10 @@
         this.log = { show: true, jobs, name: '', tabs: true };
       },
       editGroup(group) {
+        if (group?.spec?.resourceLimits?.length > 1) {
+          this.$message.error('仅支持一条配额规则，请先处理现有多规则配置');
+          return;
+        }
         const rule = group?.spec?.resourceLimits?.[0];
         const values = { ...(rule?.resources || {}) };
         const covered = rule?.coveredResources || [];
@@ -533,7 +541,8 @@
           show: true,
           exists: Boolean(group),
           name: group?.metadata?.name || '',
-          queueingEnabled: group ? Boolean(group.spec?.queueingEnabled) : true,
+          queueing: group?.spec?.queueingStrategy !== 'Disabled',
+          strategy: group?.spec?.queueingStrategy || 'BestEffortFIFO',
           placementStrategy: group?.spec?.placementStrategy || 'binpack',
           quotas,
           originalQuotas: values,
@@ -548,7 +557,6 @@
                 (item.key === tolerationKeys[1] && item.operator === 'Exists' && item.effect === 'NoSchedule')
               ))
             : existingTolerations,
-          otherRules: (group?.spec?.resourceLimits || []).slice(1),
           otherQuotas: Object.fromEntries(
             Object.entries(values).filter(([key]) => !quotaKeys.includes(key))
           ),
@@ -635,17 +643,19 @@
             };
         group.spec = {
           ...group.spec,
-          queueingEnabled: this.form.queueingEnabled,
+          queueingStrategy: this.form.queueing
+            ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
+            : 'Disabled',
           placementStrategy: this.form.placementStrategy,
           resourceLimits: [
             ...(Object.keys(values).length
               ? [{ resources: values, coveredResources: covered }]
               : []),
-            ...this.form.otherRules,
           ],
           nodeLabels,
           tolerations,
         };
+        delete group.spec.queueingEnabled;
         await (old
           ? k8sproxy.put(path + '/' + name, group)
           : k8sproxy.post(path, group));
