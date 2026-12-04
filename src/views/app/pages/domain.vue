@@ -175,7 +175,13 @@
                                         <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginwaf', 'WAF')"><icon-safe /></i>
                                     </a-tooltip>
                                     <a-tooltip v-if="item.ingressclass=='higress'" content="CC防护">
-                                        <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginccdefense', 'CC防护')"><icon-thunderbolt /></i>
+                                        <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginccdefense', 'CC防护')">
+                                            <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" stroke="currentColor" class="arco-icon arco-icon-safe" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
+                                                <path d="M24 6c7 4 16 5 16 5v15s-2 12-16 16.027C10 38 8 26 8 26V11s9-1 16-5Z" />
+                                                <path d="M17.5 16v15" />
+                                                <path d="M23.5 16v15 M23.5 18 h4.5 a 4 4 0 0 1 0 8 h-4.5" />
+                                            </svg>
+                                        </i>
                                     </a-tooltip>
                                     <a-tooltip content="灰度发布">
                                         <i class="opt-icon" @click="openGrayRelease(part)"><icon-send /></i>

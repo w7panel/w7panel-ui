@@ -10,8 +10,8 @@
                     </a-select>
                     <!-- <a-input v-model="tlsForm.domain" disabled></a-input> -->
                     <div v-if="enablePassthrough" class="mt-16">
-                        <a-checkbox v-model="tlsForm.passthrough">SSL透传</a-checkbox>
-                        <div class="c-99 mt-4">透传至当前域名后端，由后端应用提供SSL证书，谨慎开启</div>
+                        <a-checkbox v-model="tlsForm.passthrough" @change="onPassthroughChange">SSL透传</a-checkbox>
+                        <span class="c-99 ml-10">透传至当前域名后端，由后端应用提供SSL证书，谨慎开启</span>
                     </div>
                     <div class="df ai-c mt-16">
                         <wildcard-auto-ssl v-if="!manualOnly" v-model="tlsForm.auto_ssl" :required="tlsForm.forceSSL && !tlsForm.passthrough" :disabled="tlsForm.passthrough" v-model:profile-id="tlsForm.dnsProfileId" v-model:auto-resolve="tlsForm.autoResolve" :host="tlsForm.domain" :namespace="namespaceActive" />
@@ -36,7 +36,7 @@
                                 </template>
                             </a-popover>
                         </span>
-                        <span v-if="!tlsForm.forceSSL" class="c-99 ml-10">（如果您想使用自有证书，请先关闭自动SSL功能）</span>
+                        <span v-if="!tlsForm.forceSSL" class="c-99 ml-10">如果您想使用自有证书，请先关闭自动SSL功能</span>
                     </div>
                 </div>
             </a-form-item>
@@ -147,6 +147,9 @@ export default {
         },
     },
     methods: {
+        onPassthroughChange(checked){
+            if(checked) this.tlsForm.auto_ssl = false;
+        },
         open(item, options = {}){
             if(!item){return}
             this.namespaceActive = options.namespace || this.namespace || this.namespaceActive || useNamespaceStore().namespace;
