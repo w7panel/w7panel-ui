@@ -455,7 +455,7 @@ export default {
             // data.kind = this.form.runtype=='1'? 'CronJob' : 'PodTemplate';
             data.kind = this.form.runtype=='1'? 'CronJob' : 'Job';
             if(this.form.runtype=='1'){
-                data.spec = cronjobSpec;
+                data.spec = { ...data.spec, ...cronjobSpec };
                 if(this.group) data.spec.jobTemplate.metadata.annotations['w7panel.com/jobgroup'] = this.group;
                 data.spec.jobTemplate.metadata.labels['w7.cc/job-source'] = 'cronjob';
                 data.spec.schedule = this.form.schedule;
