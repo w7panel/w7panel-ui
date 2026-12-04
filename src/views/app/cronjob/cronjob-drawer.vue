@@ -100,7 +100,7 @@ const containerTemplate = {
 }
 
 export default {
-    props: ['id','show','defaultData','type'],
+    props: ['id','show','defaultData','type','group'],
     data(){
         return {
             visible: false,
@@ -386,6 +386,7 @@ export default {
             data.metadata.annotations = data.metadata?.annotations || {};
             data.metadata.annotations.recordApp = JSON.stringify(this.form.recordApp);
             data.metadata.annotations.title = this.form.title;
+            if(this.group) data.metadata.annotations['w7panel.com/jobgroup'] = this.group;
 
 
             let {
@@ -455,6 +456,7 @@ export default {
             data.kind = this.form.runtype=='1'? 'CronJob' : 'Job';
             if(this.form.runtype=='1'){
                 data.spec = cronjobSpec;
+                if(this.group) data.spec.jobTemplate.metadata.annotations['w7panel.com/jobgroup'] = this.group;
                 data.spec.jobTemplate.metadata.labels['w7.cc/job-source'] = 'cronjob';
                 data.spec.schedule = this.form.schedule;
             }else{
@@ -486,7 +488,13 @@ export default {
                         data.metadata.annotations = data.metadata.annotations || {};
                         data.metadata.labels = data.metadata?.labels || {};
                         // data.metadata.labels.searchJob = this.createName(10);
-                        delete data.metadata.resourceVersion;
+                        data.metadata = {
+                            name: data.metadata.name,
+                            namespace: this.namespaceActive,
+                            annotations: data.metadata.annotations,
+                            labels: data.metadata.labels,
+                        };
+                        delete data.status;
                         k8sproxy.post('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs', data ,{loading:true}).then(res=>{
                             if(res?.data){
                                 this.$message.success('操作成功');
