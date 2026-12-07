@@ -113,7 +113,7 @@
               >
               <a-table-column title="副本（准入 / 期望）" :width="170"
                 ><template #cell="{ record }"
-                  >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? record.admittedReplicas + ' / ' + record.desiredReplicas : '—' }}</template
+                  >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? (record.admittedReplicas ?? 0) + ' / ' + (record.desiredReplicas ?? 0) : '—' }}</template
                 ></a-table-column
               >
               <a-table-column title="操作" :width="210"
