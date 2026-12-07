@@ -15,7 +15,7 @@
         <a-form v-if="!canInitUser.init" ref="loginForm" :model="userInfo" class="login-form" layout="vertical" @submit="submit">
             <div class="login-form-error-msg">{{ errorMessage }}</div>
             <a-form-item field="username" :rules="[{ required: true, message: '请输入用户名' }]" :validate-trigger="['change', 'blur']" hide-label>
-                <a-input v-model="userInfo.username" placeholder="用户名">
+                <a-input v-model="userInfo.username" placeholder="登录昵称或手机号">
                     <template #prefix><icon-user /></template>
                 </a-input>
             </a-form-item>

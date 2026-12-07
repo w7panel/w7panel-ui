@@ -28,6 +28,7 @@
                         </template>
                     </a-table-column>
 
+                    <a-table-column title="命名空间" data-index="namespace" />
                     <a-table-column title="权限" >
                         <template #cell="{record}">
                             <span
@@ -69,6 +70,12 @@
             <a-form ref="form" :rules="rules" :model="form" auto-label-width class="padding-20">
                 <a-form-item label="用户名" field="username">
                     <a-input v-model="form.username" :disabled="form.isEdit" :spellcheck="false" placeholder="请输入"></a-input>
+                </a-form-item>
+                <a-form-item label="登录昵称" field="nickname">
+                    <a-input v-model="form.nickname" placeholder="可用于账号密码登录，须唯一"></a-input>
+                </a-form-item>
+                <a-form-item label="登录手机号" field="phone">
+                    <a-input v-model="form.phone" placeholder="管理员确认的手机号，须唯一"></a-input>
                 </a-form-item>
                 <a-form-item label="密码" field="password">
                     <a-input v-model="form.password" type="password" :spellcheck="false" placeholder="请输入"></a-input>
@@ -146,12 +153,14 @@ import { k8sproxy } from '@/utils/api';
 
 import { useNamespaceStore } from '@/store';
 import bcrypt from "bcryptjs";
+import shortuuid from "short-uuid";
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import { getUserInfo } from '@/utils/auth';
 import permissionEdit from '@/components/permission-edit.vue';
+import { readUserBase, buildUserBasePatch, readUserNamespace, buildUserLoginLabels } from '@/utils/user-format.mjs';
 
 const dataTemplate = {
-    apiVersion: 'w7panel.w7.com/v1alpha1',
+    apiVersion: 'w7panel.com/v1alpha1',
     kind: 'User',
     metadata: {
         labels:{
@@ -161,7 +170,7 @@ const dataTemplate = {
         name: '',
     },
     spec: {
-        passwordHash: '',
+        base: { login: { nickname: '', phone: '' }, info: { avatar: '' }, passwordHash: '' },
         userMode: 'normal',
         role: 'normal',
         permissionName: 'normal',
@@ -191,6 +200,8 @@ export default {
                 show: false,
                 forever: false,
                 username: '',
+                nickname: '',
+                phone: '',
                 password: '',
                 expiretime: null,
                 whitelist: [],
@@ -264,7 +275,7 @@ export default {
                 if (err) {
                     return;
                 }
-                k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/users/'+this.expiretimeModal.name,{
+                k8sproxy.patch('/apis/w7panel.com/v1alpha1/users/'+this.expiretimeModal.name,{
                     spec: {
                         expireTime: this.expiretimeModal.forever ? null : this.expiretimeModal.expiretime,
                     }
@@ -311,7 +322,7 @@ export default {
         //         }
                 
         //         let o = {
-        //             apiVersion: 'w7panel.w7.com/v1alpha1',
+        //             apiVersion: 'w7panel.com/v1alpha1',
         //             kind: 'K3kConfig',
         //             metadata: {
         //                 name: 'config',
@@ -374,7 +385,7 @@ export default {
                 this.$message.error('不允许选择创始人权限');
                 return;
             }
-            k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/users/'+data.name,{
+            k8sproxy.patch('/apis/w7panel.com/v1alpha1/users/'+data.name,{
                 spec: {
                     menuRules: data.list || [],
                     permissionName: data.permissionPackage,
@@ -408,13 +419,13 @@ export default {
                     this.webshelllink = this.webshelllink.replace(/\/$/,'') + `/fp/pod-webshell?type=${this.ws.type}&pod=w7panel-k3k-agent-${row.name}&namespace=${this.namespaceActive}&containerName=${this.ws.container}&api_token=${token}`;
                 }else{
                     // this.webshelllink = `/fp/pod-webshell?pod=w7panel-k3k-agent-${row.name}&namespace=${this.namespaceActive}&containerName=${this.ws.container}&type=${this.ws.type}`;
-                    this.webshelllink = `/fp/pod-webshell?pod=k3k-${row.name}-server-0&namespace=k3k-${row.name}&containerName=k3k-${row.name}-server&type=${this.ws.type}`;
+                    this.webshelllink = `/fp/pod-webshell?pod=k3k-${row.name}-server-0&namespace=${row.namespace}&containerName=k3k-${row.name}-server&type=${this.ws.type}`;
                 }
             }
             this.ws.getLink();
         },
         openYaml(name){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/users/'+name, {loading:true}).then(res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/users/'+name, {loading:true}).then(res=>{
                 if(!res?.data){return}
                 let isFounder = this.isFounderUser(res?.data);
                 let title = res?.data?.metadata?.annotations?.title || res?.data?.metadata?.name;
@@ -425,7 +436,7 @@ export default {
                     disabled: isFounder,
                     nofooter: isFounder,
                     submit: isFounder?()=>{}:async (data)=>{
-                        return k8sproxy.put('/apis/w7panel.w7.com/v1alpha1/users/' + data?.metadata?.name, data).then(res=>{
+                        return k8sproxy.put('/apis/w7panel.com/v1alpha1/users/' + data?.metadata?.name, data).then(res=>{
                             this.$message.success("修改成功");
                             this.yamlData = {...this.yamlData, show:false,};
                         })
@@ -452,7 +463,7 @@ export default {
             })
         },
         getList(){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/users',{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/users',{
                 noAlert: true
             }).then(res=>{
                 let list = res?.data?.items || [];
@@ -473,7 +484,9 @@ export default {
                     
                     return {
                         name: i.metadata.name,
-                        nickname: spec.cloudNickname || i.metadata.name,
+                        nickname: readUserBase(i).login?.nickname || i.metadata.name,
+                        phone: readUserBase(i).login?.phone || '',
+                        namespace: readUserNamespace(i),
                         expiretime: spec.expireTime,
                         is_expired: is_expired,
                         'w7.cc/pause': spec.pause,
@@ -499,7 +512,6 @@ export default {
                             if(rule?.path){ acc[rule.path] = rule.method || []; }
                             return acc;
                         }, {}),
-                        password: spec.passwordHash,
                         whitelist: whitelist,
                         
                         data: i,
@@ -509,7 +521,7 @@ export default {
                     list = list.filter(i=>i.is_expired==(this.search.expiretime=='expired'))
                 }
                 if(this.search.username){
-                    list = list.filter(i=>i.name.includes(this.search.username) || i.nickname.includes(this.search.username));
+                    list = list.filter(i=>i.name.includes(this.search.username) || i.nickname.includes(this.search.username) || i.phone.includes(this.search.username));
                 }
                 list.sort((a, b) => b.createTime - a.createTime);
                 this.list = list;
@@ -521,7 +533,7 @@ export default {
             this.list[index].podStatus = {
                 loading: true
             }
-            k8sproxy.get(`/api/v1/namespaces/k3k-${row.name}/pods/k3k-${row.name}-server-0`,{noAlert:true}).then(res=>{
+            k8sproxy.get(`/api/v1/namespaces/${row.namespace}/pods/k3k-${row.name}-server-0`,{noAlert:true}).then(res=>{
                 let data = res?.data?.status?.containerStatuses?.[0]
                 data = {
                     name: data?.name || '',
@@ -559,6 +571,8 @@ export default {
                 show: true,
                 forever: false,
                 username: '',
+                nickname: '',
+                phone: '',
                 password: '',
                 expiretime: '',
                 // debug: false,
@@ -576,7 +590,8 @@ export default {
                 forever: !row.expiretime,
                 username: row.name,
                 password: '',
-                old_password: row.password,
+                nickname: readUserBase(row.data).login?.nickname || '',
+                phone: readUserBase(row.data).login?.phone || '',
                 expiretime: row.expiretime || '',
                 // debug: row.debug,
                 version: row.version || 0,
@@ -594,14 +609,11 @@ export default {
                 }
 
                 if(this.form.isEdit){
-                    let passwordHash = this.form.old_password;
-                    if(this.form.password){
-                        const salt = bcrypt.genSaltSync(10);
-                        passwordHash = bcrypt.hashSync(this.form.password, salt);
-                    }
-                    k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/users/'+this.form.username,{
+                    const passwordHash = this.form.password ? bcrypt.hashSync(this.form.password, 10) : undefined;
+                    k8sproxy.patch('/apis/w7panel.com/v1alpha1/users/'+this.form.username,{
+                        metadata: { labels: buildUserLoginLabels(this.form, true) },
                         spec: {
-                            passwordHash: passwordHash,
+                            base: buildUserBasePatch(this.form, passwordHash),
                             maintenance: Boolean(this.form.weihu),
                             demoUser: Boolean(this.form.demouser),
                             version: Number(this.form.version || 0) + 1,
@@ -617,16 +629,20 @@ export default {
                 }else{
                     let data = JSON.parse(JSON.stringify(dataTemplate));
                     data.metadata.name = this.form.username;
+                    data.metadata.annotations['w7panel.com/namespace'] = data.metadata.name;
+                    data.metadata.annotations['w7panel.com/userid'] = shortuuid.uuid();
+                    data.metadata.annotations['w7panel.com/user-format'] = '2';
 
                     const salt = bcrypt.genSaltSync(10);
                     const hash = bcrypt.hashSync(this.form.password, salt);
-                    data.spec.passwordHash = hash;
+                    data.spec.base = buildUserBasePatch({ ...this.form, nickname: this.form.nickname || this.form.username }, hash);
+                    data.metadata.labels = { ...data.metadata.labels, ...buildUserLoginLabels(data.spec.base.login) };
                     data.spec.maintenance = Boolean(this.form.weihu);
                     data.spec.demoUser = Boolean(this.form.demouser);
                     if(!this.form.forever){
                         data.spec.expireTime = this.form.expiretime;
                     }
-                    k8sproxy.post('/apis/w7panel.w7.com/v1alpha1/users',data).then(res=>{
+                    k8sproxy.post('/apis/w7panel.com/v1alpha1/users',data).then(res=>{
                         this.$message.success('操作成功');
                         this.form.show = false;
                         this.getList();
@@ -635,7 +651,7 @@ export default {
             });
         },
         del(row){
-            k8sproxy.delete('/apis/w7panel.w7.com/v1alpha1/users/'+row.name).then(res=>{
+            k8sproxy.delete('/apis/w7panel.com/v1alpha1/users/'+row.name).then(res=>{
                 this.$message.success('操作成功');
                 this.getList();
             })

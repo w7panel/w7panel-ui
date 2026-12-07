@@ -91,3 +91,7 @@ src/views/app/pages/*
 # Micro-app system variable normalization and compatibility tests.
 !src/utils/wujie-system-props.js
 !scripts/wujie-system-props.test.cjs
+
+# User CRD format compatibility and focused regression.
+!src/utils/user-format.mjs
+!scripts/user-format.test.mjs

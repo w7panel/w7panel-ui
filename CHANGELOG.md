@@ -1188,3 +1188,33 @@
 ## 2026-12-02 域名 CC 防护入口
 
 - Higress 域名子目录操作栏增加 CC 防护图标，复用 WAF 的插件配置抽屉打开当前 Ingress 的独立规则；WAF 入口同步使用共用方法。影响模块：应用域名页。验证：生产构建通过；本地浏览器点击 CC 和 WAF 图标均打开正确插件与当前 Ingress 的规则配置。
+
+## 2026-12-04 应用管理轻云桌面入口
+
+- 应用管理新增轻云桌面列表，使用 w7panel-zpk 的 cloud-desktop 类型；新建固定进入制品市场“轻云桌面”分类并隐藏分类切换。普通应用列表排除桌面类型；安装返回、详情面包屑和市场卸载定位复用统一类型路由。同步用户手册、前端说明、开发规范和版本日志。
+- 验证：LOCAL_MOCK=true 前端生产构建通过，入口路由、列表选择器、切换刷新、固定分类参数与各类型返回路由定向检查通过，git diff --check 通过。构建仍提示四个 PNG 的 imagemin 优化失败，不影响构建完成。前端拉取 dev-v1 已为最新；后端拉取因 GitHub 连接超时失败，本次无后端变更，未部署。
+
+## 2026-12-07 用户资料与登录字段
+
+- 用户管理读写 spec.base，支持登录昵称与手机号，显示 spec.namespace 并兼容旧 K3k namespace；新增用户 namespace 默认等于资源名，编辑不修改密码时不提交哈希。登录输入提示支持昵称或手机号，命名空间访问不再在用户管理中固定拼接 k3k-。
+- 验证：node --test scripts/user-format.test.mjs 四项通过，npm run build 生产构建通过，git diff --check 通过。构建中的四个 PNG imagemin 提示属于已有资源优化问题，不影响产物生成；未部署。
+
+## 2026-12-07 移除面板 User 专用 Webhook
+
+- 删除 User 专用 Webhook 注册、分发、格式补齐和 admission 校验；name/namespace 默认关系属于面板创建业务，通用 User 写入不自动套用。启动准备 Webhook 时在两种证书模式下清理遗留专用配置。后端注册与迁移继续在用户服务处理；前端管理页创建显式生成随机 userid、格式版本和同名 namespace，编辑保留原值。更新 API、开发约定、README、测试说明与版本日志。
+- 验证：LOCAL_MOCK=true 下 webhook/user/auth controller 三包测试通过，包含 User CREATE/UPDATE 不修改及主/子面板规则不拦截回归；前端 4 项资料回归、UUID 生成检查和生产构建通过，git diff --check 通过。开发前前后端 dev-v1 均已拉取且为最新；未部署或执行真实集群迁移。
+
+## 2026-12-07 用户 namespace 移入 metadata 独立注解
+
+- 用户业务 namespace 改为 metadata.annotations["w7.cc/namespace"]，不复用 K3k 键；注册、管理页、用户信息、OIDC 声明与 namespace 反查统一读取新注解。新建默认等于 name，更新和迁移保留原空间；迁移将旧 spec.namespace 移入注解并删除旧字段，兼容旧 K3k 注解/标签及已有空间发现。旧 spec 字段仅保留读取兼容，不作为新存储。同步 CRD 说明、开发规范、API、README、测试和版本日志。
+- 验证：LOCAL_MOCK=true 下 user、k3k、k3k types、OIDC、auth controller 五包回归通过；前端 4 项资料回归与生产构建通过，构建仍有四张 PNG 的既有 imagemin 提示。开发前拉取前后端 dev-v1 均遇网络错误，基于当前工作区实现。未部署或执行真实集群迁移。
+
+## 2026-12-07 删除未部署的 User spec.namespace
+
+- 按未部署事实直接删除 UserSpec.Namespace、CRD Schema 字段及前后端读取、更新和迁移兼容代码，调整相关测试与文档。业务 namespace 仅存 metadata.annotations["w7.cc/namespace"]；保留实际旧 K3k 注解/标签及已有空间的迁移。
+- 验证：LOCAL_MOCK=true 下 user、k3k、k3k types、OIDC、auth controller 五包回归通过；前端 4 项回归及生产构建通过（仍有四张 PNG 的既有 imagemin 提示），git diff --check 通过。开发前前后端 dev-v1 均已拉取且为最新；未部署。
+
+## 2026-12-07 User login/info 分组与登录 labels
+
+- 用户基础资料恢复为 base.login（nickname、phone）、base.info（avatar），密码哈希保留 base.passwordHash；同步 API 类型、CRD Schema、注册、OIDC/Passport 资料、密码登录与前端管理页。新 userid/namespace/user-format/legacy-login-name 注解及登录 labels 均使用 w7panel.com/ 前缀。面板创建、编辑和 user-upgrade 同步 nickname/phone 索引，清空删除，保留其他 labels；非 label 合法值采用 sha256- 加 SHA-256 前 48 位十六进制摘要。登录使用 labelSelector 查询候选后核对 spec 原值，保留未建索引用户和资源名登录，拒绝歧义匹配。不添加 User Webhook。
+- 验证：LOCAL_MOCK=true 下 user、k3k、k3k types、OIDC、auth controller 五包通过，新增嵌套登录、中文/特殊字符/超长标识、索引清理、伪造标签、实际 selector 与旧数据迁移回归；后端全包 build、前端 6 项回归及生产构建通过（四张 PNG 的既有 imagemin 提示仍在），git diff --check 通过。开发前前后端 dev-v1 已拉取且为最新；未部署或操作真实集群。
