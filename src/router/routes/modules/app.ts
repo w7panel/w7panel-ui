@@ -490,7 +490,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                 name: 'app-jobgroups',
                 component: () => import('@/views/app/cronjob/jobgroup.vue'),
                 meta: {
-                    locale: '任务分组',
+                    locale: '资源分组',
                     requiresAuth: true,
                     roles: ['*'],
                     key: 'app-jobgroups',
