@@ -1749,6 +1749,9 @@ export default {
             this.crdNotice.names = [];
             this.crdNotice.existingNames = [];
             this.crdNotice.error = '';
+            // 自动预览只处理已填好的域名，必填提示由下一步/安装时的表单校验展示。
+            const forms = this.form.forms.filter(item=>item.requireInstall || item.isInstall || item.index === 0);
+            if(forms.some(item=>(item.domainGroups || []).some(group=>domainGroupError(group)))){return}
             this.crdPreviewTimer = setTimeout(async()=>{
                 try{
                     const upgrade = this.form.forms.some(item=>item.isUpgrade);

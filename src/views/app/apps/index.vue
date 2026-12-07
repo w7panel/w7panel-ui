@@ -225,7 +225,8 @@ import helmForm from '../pages/helm-form.vue';
 import { getPermission,getFileEditor,getUserInfo } from '@/utils/auth';
 import {
     filterAppGroupWorkloadItems,
-    getAppGroupApplicationType,
+    getAppGroupListRouteName,
+    CLOUD_DESKTOP_APPLICATION_TYPE,
     isPluginAppGroup,
     SYSTEM_IMAGE_APPLICATION_TYPE,
     TRADITION_APPLICATION_TYPE,
@@ -295,12 +296,12 @@ export default {
             if(this.appManifestType){
                 return `w7.cc/manifest-type=${this.appManifestType}`;
             }
-            return `w7.cc/manifest-type notin (${TRADITION_APPLICATION_TYPE},${SYSTEM_IMAGE_APPLICATION_TYPE})`;
+            return `w7.cc/manifest-type notin (${TRADITION_APPLICATION_TYPE},${SYSTEM_IMAGE_APPLICATION_TYPE},${CLOUD_DESKTOP_APPLICATION_TYPE})`;
         },
     },
     watch: {
         '$route.name'(routeName){
-            if(!['app-apps', 'app-traditional-apps', 'app-lightweight-vms'].includes(String(routeName))){
+            if(!['app-apps', 'app-traditional-apps', 'app-lightweight-vms', 'app-cloud-desktops'].includes(String(routeName))){
                 return;
             }
             this.data = [];
@@ -543,12 +544,7 @@ export default {
 					+ encodeURIComponent(appIdentify),
 					{ noAlert: true },
 				);
-				const manifestType = getAppGroupApplicationType(response?.data);
-				const routeName = manifestType === TRADITION_APPLICATION_TYPE
-					? 'app-traditional-apps'
-					: manifestType === SYSTEM_IMAGE_APPLICATION_TYPE
-						? 'app-lightweight-vms'
-						: 'app-apps';
+				const routeName = getAppGroupListRouteName(response?.data);
 				if(this.$route.name !== routeName){
 					this.$router.replace({ name: routeName, query: this.$route.query });
 				}

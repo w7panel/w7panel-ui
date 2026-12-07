@@ -88,6 +88,33 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                 },
             },
             {
+                path: 'cloud-desktops',
+                name: 'app-cloud-desktops',
+                component: () => import('@/views/app/apps/index.vue'),
+                meta: {
+                    locale: '轻云桌面',
+                    requiresAuth: true,
+                    roles: ['*'],
+                    key: 'app-apps',
+                    appManifestType: 'cloud-desktop',
+                    appMarketRouteName: 'app-cloud-desktop-market',
+                },
+            },
+            {
+                path: 'cloud-desktops/create',
+                name: 'app-cloud-desktop-market',
+                component: () => import('@/views/app/product-market/index.vue'),
+                meta: {
+                    locale: '新建轻云桌面',
+                    hideInMenu: true,
+                    requiresAuth: true,
+                    roles: ['*'],
+                    key: 'app-apps',
+                    activeMenu: 'app-cloud-desktops',
+                    marketTag: '轻云桌面',
+                },
+            },
+            {
                 path: 'form',
                 name: 'app-form',
                 component: () => import('@/views/app/pages/form.vue'),

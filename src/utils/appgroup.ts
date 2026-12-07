@@ -7,6 +7,7 @@ export const METRICS_PLUGIN_APPLICATION_TYPE = 'metrics-plugin';
 export const APP_PLUGIN_APPLICATION_TYPE = 'app-plugin';
 export const TRADITION_APPLICATION_TYPE = 'tradition';
 export const SYSTEM_IMAGE_APPLICATION_TYPE = 'system-image';
+export const CLOUD_DESKTOP_APPLICATION_TYPE = 'cloud-desktop';
 export const APPGROUP_DEPENDENCY_LABEL_PREFIX = 'w7.cc/depends-';
 
 const DEFAULT_APP_GROUP_NAMESPACE = 'default';
@@ -57,6 +58,9 @@ export function getAppGroupListRouteName(appGroupOrApplicationType: any) {
     }
     if(applicationType === SYSTEM_IMAGE_APPLICATION_TYPE){
         return 'app-lightweight-vms';
+    }
+    if(applicationType === CLOUD_DESKTOP_APPLICATION_TYPE){
+        return 'app-cloud-desktops';
     }
     return 'app-apps';
 }
