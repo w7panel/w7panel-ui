@@ -62,9 +62,9 @@
               >{{ placementLabel(currentGroup.spec?.placementStrategy) }}</div
             >
             <div
-              ><small>资源配额</small
+              ><small>资源配额（已分配 / 总额）</small
               ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
-                >{{ item.name }}：{{ item.used }} / {{ item.limit }}</p
+                >{{ item.name }}：{{ item.allocated }} / {{ item.limit }}</p
               ><span v-if="!quotaRows(currentGroup).length">未限制</span></div
             >
             <div
@@ -357,7 +357,7 @@
               quotaFields.find((field) => field.key === name)?.label ||
               (name === 'ingress-bandwidth' ? '下行带宽' : name),
             limit: rule.resources?.[name] ?? '—',
-            used: group?.status?.resources?.used?.[name] ?? '0',
+            allocated: group?.status?.resources?.allocated?.[name] ?? '0',
           }))
         );
       },
