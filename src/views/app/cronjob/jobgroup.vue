@@ -95,12 +95,14 @@
             :loading="tasksLoading"
             :pagination="false"
             :bordered="false"
+            :table-layout-fixed="true"
+            :scroll="{ x: 1050 }"
             row-key="key"
           >
             <template #columns>
-              <a-table-column title="资源名称"
+              <a-table-column title="资源名称" :width="360" :ellipsis="true"
                 ><template #cell="{ record }"
-                  ><a-link @click="record.raw && (record.kind === 'Job' || record.kind === 'CronJob') ? showLog(record) : openResourceYaml(record)">{{
+                  ><a-link class="resource-name" :title="record.name" @click="record.raw && (record.kind === 'Job' || record.kind === 'CronJob') ? showLog(record) : openResourceYaml(record)">{{
                     record.name
                   }}</a-link></template
                 ></a-table-column
@@ -116,9 +118,9 @@
                   >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? (record.admittedReplicas ?? 0) + ' / ' + (record.desiredReplicas ?? 0) : '—' }}</template
                 ></a-table-column
               >
-              <a-table-column title="操作" :width="210"
+              <a-table-column title="操作" :width="260"
                 ><template #cell="{ record }"
-                  ><a-link
+                  ><span class="resource-actions"><a-link
                     v-if="record.raw && permission.includes('app/cronjob/edit')"
                     @click="editTask(record)"
                     >编辑</a-link
@@ -131,7 +133,7 @@
                     ></a-popconfirm
                   ><a-link class="ml-10" @click="openResourceYaml(record)">YAML</a-link
                   ><a-link class="ml-10" @click="openResourceBrowser(record)">管理</a-link
-                  ></template
+                  ></span></template
                 ></a-table-column
               >
             </template>
@@ -809,6 +811,19 @@
   }
   .task-heading {
     margin-top: 28px;
+  }
+  .resource-name {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .resource-actions {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
   }
   .hint {
     font-size: 12px;
