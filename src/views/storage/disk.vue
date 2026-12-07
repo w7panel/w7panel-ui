@@ -344,8 +344,7 @@ export default {
             this.permission = getPermission() || [];
             this.namespaceActive = useNamespaceStore().namespace;
         }
-        this.testLonghornSystem();
-        this.getStorageClasses().catch(()=>{}).then(()=>{
+        Promise.all([this.testLonghornSystem(), this.getStorageClasses().catch(()=>{})]).then(()=>{
             return this.usermode=='cluster' ? this.getResource() : this.getList();
         }).catch(()=>{}).finally(()=>{
             this.storageLoading = false;
@@ -353,7 +352,7 @@ export default {
     },
     methods: {
         testLonghornSystem(){
-            panelApi.get('/helm/releases/longhorn?namespace=longhorn-system',{loading:true,noAlert:true}).then(res=>{
+            return panelApi.get('/helm/releases/longhorn?namespace=longhorn-system',{loading:true,noAlert:true}).then(res=>{
                 if(res?.data){this.hasLonghornSystem = true;}
             }).catch(()=>{
                 this.hasLonghornSystem = false;

@@ -66,7 +66,7 @@ import { k8sproxy } from '@/utils/api';
 import { resolveApiRouteDescription, getLoadedApiRouteDescriptions } from '@/utils/api-route-description';
 import { loadPermissionApiCatalog, wildcardRouteCovers } from '@/utils/permission-api-catalog';
 
-const permissionUrl = '/apis/w7panel.w7.com/v1alpha1/permissions/api';
+const permissionUrl = '/apis/w7panel.com/v1alpha1/permissions/api';
 const routeKey = route => `${route.method} ${route.path}`;
 const methodVerb = method => ({ GET: 'get', HEAD: 'get', POST: 'create', PUT: 'update', PATCH: 'patch', DELETE: 'delete' })[method] || method.toLowerCase();
 

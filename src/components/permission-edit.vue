@@ -341,7 +341,7 @@ export default {
             return this.permissionPackageList.filter(i=>!this.isFounderPermissionPackage(i));
         },
         taocan(){
-            k8sproxy.get("/apis/w7panel.w7.com/v1alpha1/permissions",{noAlert:true}).then(res=>{
+            k8sproxy.get("/apis/w7panel.com/v1alpha1/permissions",{noAlert:true}).then(res=>{
                 let list = res?.data?.items;
                 list = list.filter(i=>i?.metadata?.name !== 'api').map(i=>{
                     let permission = toTreeKeys(i?.spec?.menuRules || []);

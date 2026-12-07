@@ -306,7 +306,7 @@ export default {
                 || row?.data?.spec?.role == 'founder';
         },
         // openRegister(){
-        //     k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/k3kconfigs/config',{noAlert:true}).then(res=>{
+        //     k8sproxy.get('/apis/w7panel.com/v1alpha1/k3kconfigs/config',{noAlert:true}).then(res=>{
         //         this.register = {
         //             show: true,
         //             allowConsoleRegister: res?.data?.spec?.data?.allowConsoleRegister === 'true',
@@ -331,7 +331,7 @@ export default {
         //             },
         //             spec: {data: {}},
         //         }
-        //         k8sproxy.post("/apis/w7panel.w7.com/v1alpha1/k3kconfigs", o,{loading:true}).then(res=>{
+        //         k8sproxy.post("/apis/w7panel.com/v1alpha1/k3kconfigs", o,{loading:true}).then(res=>{
         //             this.register = {
         //                 show: true,
         //                 allowConsoleRegister: false,
@@ -342,7 +342,7 @@ export default {
         //     })
         // },
         // submitRegister(){
-        //     k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/k3kconfigs/config',{
+        //     k8sproxy.patch('/apis/w7panel.com/v1alpha1/k3kconfigs/config',{
         //         spec:{
         //             data:{
         //                 allowConsoleRegister: String(this.register.allowConsoleRegister),
@@ -445,7 +445,7 @@ export default {
             })
         },
         getPermissionPackages(){
-            k8sproxy.get("/apis/w7panel.w7.com/v1alpha1/permissions").then(res=>{
+            k8sproxy.get("/apis/w7panel.com/v1alpha1/permissions").then(res=>{
                 let list = res?.data?.items;
                 list = list.map(i=>{
                     return {

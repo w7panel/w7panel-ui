@@ -111,7 +111,7 @@ import dayjs from 'dayjs';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import apiPermissionConfig from './api-permission-config.vue';
 
-const GROUP = 'w7panel.w7.com';
+const GROUP = 'w7panel.com';
 const VERSION = 'v1alpha1';
 const RESOURCE = 'apiclients';
 const KIND = 'ApiClient';

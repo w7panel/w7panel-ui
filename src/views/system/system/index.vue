@@ -41,11 +41,11 @@
                     <div class="line"></div>
                     <div class="c-99 mt-20 mb-20">联网备案</div>
                     <a-form-item label="备案号">
-                        <a-input v-model="filing.locationNumber" placeholder="请输入"></a-input>
+                        <a-input v-model="filing.number" placeholder="请输入"></a-input>
                     </a-form-item>
-                    <!-- <a-form-item label="备案地">
+                    <a-form-item label="备案地">
                         <a-input v-model="filing.location" placeholder="请输入"></a-input>
-                    </a-form-item> -->
+                    </a-form-item>
                     <div class="line"></div>
                     <div class="c-99 mt-20 mb-20">电子执照</div>
                     <a-form-item label="链接">
@@ -161,8 +161,8 @@ export default{
     methods: {
         oidcCallbackUrl(){ return window.location.origin + '/login/oidc/callback'; },
         initLoginConfig(){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/loginconfigs/default',{noAlert:true}).then(res=>{
-                const providers = res.data?.spec?.providers || [];
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/settings/loginconfigs',{noAlert:true}).then(res=>{
+                const providers = res.data?.spec?.data?.providers || [];
                 const oidc = providers.find(item=>item.type === 'oidc') || {};
                 this.loginConfig = {exist: true, providers, oidc: {enabled: Boolean(oidc.enabled), discoveryUrl: oidc.discoveryUrl || '', clientId: oidc.clientId || '', scopesText: (oidc.scopes || ['openid','profile']).join(' ')}};
             }).catch(()=>{ this.loginConfig = {exist: false, providers: [], oidc: {enabled: false, discoveryUrl: '', clientId: '', scopesText: 'openid profile'}}; });
@@ -173,10 +173,10 @@ export default{
             const provider = {type: 'oidc', enabled: Boolean(oidc.enabled), discoveryUrl: oidc.discoveryUrl, clientId: oidc.clientId, scopes: oidc.scopesText.split(/[\s,]+/).filter(Boolean)};
             const providers = (this.loginConfig.providers || []).filter(item=>item.type !== 'oidc');
             providers.push(provider);
-            const body = {spec: {providers}};
+            const body = {spec: {data: {providers}}};
             const request = this.loginConfig.exist
-                ? k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/loginconfigs/default', body, {headers: {'Content-Type': 'application/merge-patch+json'}})
-                : k8sproxy.post('/apis/w7panel.w7.com/v1alpha1/loginconfigs', {apiVersion: 'w7panel.w7.com/v1alpha1', kind: 'LoginConfig', metadata: {name: 'default'}, ...body});
+                ? k8sproxy.patch('/apis/w7panel.com/v1alpha1/settings/loginconfigs', body, {headers: {'Content-Type': 'application/merge-patch+json'}})
+                : k8sproxy.post('/apis/w7panel.com/v1alpha1/settings', {apiVersion: 'w7panel.com/v1alpha1', kind: 'Setting', metadata: {name: 'loginconfigs'}, ...body});
             request.then(()=>{ this.$message.success('操作成功'); this.initLoginConfig(); }).catch(()=>{});
         },
         selectFile(event){
@@ -213,8 +213,8 @@ export default{
                 list = list.filter(i=>i);
                 this.domainParse.alist = list;
             }).catch(()=>{});
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/domainparseconfigs/domain-parse',{noAlert:true,loading:true}).then(res=>{
-                let spec = res.data?.spec || {};
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/settings/domain-parse',{noAlert:true,loading:true}).then(res=>{
+                let spec = res.data?.spec?.data || {};
                 this.domainParse = {
                     ...this.domainParse,
                     exist: true,
@@ -233,16 +233,15 @@ export default{
             })
         },
         initFiling(){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/filingconfigs/beian',{noAlert:true}).then(res=>{
-                let spec = res.data?.spec || {};
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/default/microappsettings/default',{noAlert:true}).then(res=>{
+                let spec = res.data?.spec?.general?.filing || {};
                 this.filing = {
                     exist: true,
-                    icpnumber: spec.icpnumber || '',
-                    number: spec.number || '',
-                    location: spec.location || '',
-                    locationNumber: spec.location || '',
-                    license: spec.license || '',
-                    tbol: spec.tbol || '',
+                    icpnumber: spec.icp || '',
+                    number: spec.publicSecurityNetworkFilingNumber || '',
+                    location: spec.publicSecurityNetworkFiling || '',
+                    license: spec.electronicBusinessLicense || '',
+                    tbol: spec.valueAddedTelecomBusinessLicense || '',
                 }
             }).catch(()=>{
                 this.filing = {
@@ -251,14 +250,13 @@ export default{
                     icpnumber: '',
                     number: '',
                     location: '',
-                    locationNumber: '',
                     license: '',
                 }
             })
         },
         initRegister(){
             
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/permissions',{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/permissions',{
                 noAlert: true
             }).then(res=>{
                 let list = res?.data?.items || [];
@@ -284,7 +282,7 @@ export default{
             //     this.permissionPackageList = list;
             // });
             
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/k3kconfigs/config',{noAlert:true}).then(res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/settings/k3kconfigs-k3k.config',{noAlert:true}).then(res=>{
                 this.register = {
                     ...this.register,
                     allowConsoleRegister: res?.data?.spec?.data?.allowConsoleRegister === 'true',
@@ -301,18 +299,16 @@ export default{
                 }
                 
                 let o = {
-                    apiVersion: 'w7panel.w7.com/v1alpha1',
-                    kind: 'K3kConfig',
+                    apiVersion: 'w7panel.com/v1alpha1',
+                    kind: 'Setting',
                     metadata: {
-                        name: 'config',
+                        name: 'k3kconfigs-k3k.config',
                         labels: {},
                         annotations: {},
                     },
-                    spec: {
-                        data: {},
-                    },
+                    spec: {data: {}},
                 }
-                k8sproxy.post("/apis/w7panel.w7.com/v1alpha1/k3kconfigs", o,{loading:true}).then(res=>{
+                k8sproxy.post("/apis/w7panel.com/v1alpha1/settings", o,{loading:true}).then(res=>{
                     this.register = {
                         ...this.register,
                         allowConsoleRegister: false,
@@ -340,28 +336,28 @@ export default{
                 })
             }
             if(this.domainParse.exist){
-                k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/domainparseconfigs/domain-parse', {
-                    spec,
+                k8sproxy.patch('/apis/w7panel.com/v1alpha1/settings/domain-parse', {
+                    spec: {data: spec},
                 },{
                     headers: {'Content-Type': 'application/merge-patch+json'}
                 }).then(()=>{
                     this.$message.success('操作成功');
                 }).catch(()=>{});
             }else{
-                k8sproxy.post('/apis/w7panel.w7.com/v1alpha1/domainparseconfigs',{
-                    kind: 'DomainParseConfig',
-                    apiVersion: 'w7panel.w7.com/v1alpha1',
+                k8sproxy.post('/apis/w7panel.com/v1alpha1/settings',{
+                    kind: 'Setting',
+                    apiVersion: 'w7panel.com/v1alpha1',
                     metadata: {
                         name: 'domain-parse',
                     },
-                    spec,
+                    spec: {data: spec},
                 }).then(()=>{
                     this.$message.success('操作成功');
                 }).catch(()=>{});
             }
         },
         async submitRegister(){
-            await k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/k3kconfigs/config',{
+            await k8sproxy.patch('/apis/w7panel.com/v1alpha1/settings/k3kconfigs-k3k.config',{
                 spec:{
                     data:{
                         allowConsoleRegister: String(this.register.allowConsoleRegister),
@@ -412,35 +408,18 @@ export default{
             }).catch(()=>{})
         },
         submitFiling(){
-            let number = this.filing.locationNumber.match(/(\d{14})/)?.[1];
-            let location = this.filing.locationNumber;
-            let spec = {
-                icpnumber: this.filing.icpnumber,
-                number: number,
-                location: location,
-                license: this.filing.license,
-                tbol: this.filing.tbol,
-            }
-            if(this.filing.exist){
-                k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/filingconfigs/beian', {
-                    spec,
-                },{
-                    headers: {'Content-Type': 'application/merge-patch+json'}
-                }).then(()=>{
-                    this.$message.success('操作成功');
-                }).catch(()=>{});
-            }else{
-                k8sproxy.post('/apis/w7panel.w7.com/v1alpha1/filingconfigs',{
-                    kind: 'FilingConfig',
-                    apiVersion: 'w7panel.w7.com/v1alpha1',
-                    metadata: {
-                        name: 'beian',
-                    },
-                    spec,
-                }).then(()=>{
-                    this.$message.success('操作成功');
-                }).catch(()=>{});
-            }
+            const filing = {
+                icp: this.filing.icpnumber,
+                publicSecurityNetworkFilingNumber: this.filing.number,
+                publicSecurityNetworkFiling: this.filing.location,
+                electronicBusinessLicense: this.filing.license,
+                valueAddedTelecomBusinessLicense: this.filing.tbol,
+            };
+            k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/default/microappsettings/default', {
+                spec: {general: {filing}},
+            }, {headers: {'Content-Type': 'application/merge-patch+json'}}).then(()=>{
+                this.$message.success('操作成功');
+            }).catch(()=>{});
         },
     }
 }

@@ -182,7 +182,7 @@ import StoreInstallDrawer from '@/components/store-install-drawer.vue';
 import { LOG_RETENTION_SECONDS, TRAFFIC_STEPS, TRAFFIC_STEP_VALUES } from '@/config/monitor';
 import { k8sproxy } from '@/utils/api';
 
-const METRICS_APPGROUP_PATH = '/apis/w7panel.w7.com/v1alpha1/namespaces/default/appgroups/w7panel-metrics';
+const METRICS_APPGROUP_PATH = '/apis/w7panel.com/v1alpha1/namespaces/default/appgroups/w7panel-metrics';
 const METRICS_ZPK_PATH = 'https://zpk.w7.cc/zpk/respo/info/w7panel_metrics';
 
 export default {

@@ -175,7 +175,13 @@
                                         <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginwaf', 'WAF')"><icon-safe /></i>
                                     </a-tooltip>
                                     <a-tooltip v-if="item.ingressclass=='higress'" content="CC防护">
-                                        <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginccdefense', 'CC防护')"><icon-thunderbolt /></i>
+                                        <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginccdefense', 'CC防护')">
+                                            <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" stroke="currentColor" class="arco-icon arco-icon-safe" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
+                                                <path d="M24 6c7 4 16 5 16 5v15s-2 12-16 16.027C10 38 8 26 8 26V11s9-1 16-5Z" />
+                                                <path d="M17.5 16v15" />
+                                                <path d="M23.5 16v15 M23.5 18 h4.5 a 4 4 0 0 1 0 8 h-4.5" />
+                                            </svg>
+                                        </i>
                                     </a-tooltip>
                                     <a-tooltip content="灰度发布">
                                         <i class="opt-icon" @click="openGrayRelease(part)"><icon-send /></i>
@@ -299,7 +305,7 @@
                     <a-form-item label="域名" style="margin-bottom:0;" field="domain">
                         <div class="fc df df-c">
                             <a-input v-model="domainForm.domain" :disabled="whiteList.length && (domainForm.whiteDomain==-1||whiteList[domainForm.whiteDomain].prefixRandom)" placeholder="请输入域名" size="large" :spellcheck="false" >
-                                <template #prepend>{{domainForm.auto_ssl?'https://':'http://'}}</template>
+                                <template #prepend>{{domainForm.auto_ssl || (domainForm.name && dataList.some(item=>item.metadata.name===domainForm.name && item.metadata.annotations?.[TLS_ROUTE]==='passthrough'))?'https://':'http://'}}</template>
                                 
                                 <template v-if="whiteList.length && domainForm.whiteDomain!=-1" #append>
                                     <a-select v-model="domainForm.whiteDomain" @change="whiteList[domainForm.whiteDomain].prefixRandom?domainForm.domain=createShortUuid():null;">
@@ -312,7 +318,7 @@
                                 <span class="c-red">当前域名不符合管理员设置的域名白名单规则，是否需要更改？ </span>
                                 <span class="c-blue cursor ml-10" @click="domainForm.domain='';domainForm.whiteDomain=0;whiteList[domainForm.whiteDomain].prefixRandom?domainForm.domain=createShortUuid():null;">更改</span>
                             </span>
-                            <wildcard-auto-ssl v-model="domainForm.auto_ssl" :required="domainForm.forceSSL" v-model:profile-id="domainForm.dnsProfileId" v-model:auto-resolve="domainForm.autoResolve" :host="domainFormFullHost" :namespace="namespaceActive" class="mt-16" />
+                            <wildcard-auto-ssl v-model="domainForm.auto_ssl" :required="domainForm.forceSSL" :disabled="!!domainForm.name && dataList.some(item=>item.metadata.name===domainForm.name && item.metadata.annotations?.[TLS_ROUTE]==='passthrough')" v-model:profile-id="domainForm.dnsProfileId" v-model:auto-resolve="domainForm.autoResolve" :host="domainFormFullHost" :namespace="namespaceActive" class="mt-16" />
                         </div>
                     </a-form-item>
 
@@ -622,6 +628,7 @@ import CryptoJS  from 'crypto-js';
 import shortuuid from 'short-uuid';
 import domainParseAlert from '@/components/domain-parse-alert.vue';
 import domainCert from '@/components/domain-cert.vue';
+import { TLS_ROUTE, TLS_SERVICE, TLS_PORT, createTLSRoute, waitForTLSRoute, rollbackTLSRoute, updateSavedTLSHost } from '@/utils/tls-route';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
 import { filterAppGroupWorkloadItems } from '@/utils/appgroup';
@@ -848,7 +855,7 @@ export default {
             this.directAppsLoading = true;
             try{
                 const {data} = await k8sproxy.get(
-                    '/apis/w7panel.w7.com/v1alpha1/namespaces/'+this.namespaceActive+'/microapps',
+                    '/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/microapps',
                     {noAlert:true},
                 );
                 const appMap = new Map();
@@ -970,7 +977,7 @@ export default {
         testFileCache(){
             if(this.inRvproxy){return}
             let group = this.$route.params.group;
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps/'+group,{noAlert:true}).then(res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps/'+group,{noAlert:true}).then(res=>{
                 if(!res?.data){return Promise.reject();}
                 this.fileCache.exist = true;
                 this.fileCache.backendUrl = res.data?.spec?.backendUrl;
@@ -1146,7 +1153,7 @@ export default {
                     find.auto_ssl = this.formcard.auto_ssl;
                 }
                 
-                return k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
+                return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
                     {metadata: { annotations: {'w7.cc/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}},
                 )
@@ -1160,7 +1167,7 @@ export default {
         },
         refreshGroup(){
             if(this.inRvproxy){return;}
-            return k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group).then(res=>{
+            return k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group).then(res=>{
                 this.groupData = res?.data;
                 this.appList = filterAppGroupWorkloadItems(res.data?.status?.items || []).map(i=>{
                     return {
@@ -1255,6 +1262,7 @@ export default {
                 dataList: this.dataList,
                 domainList: this.list,
                 namespace: this.namespaceActive,
+                enablePassthrough: true,
             });
         },
         openYaml(name){
@@ -1332,7 +1340,7 @@ export default {
         },
         getList(callback){
 
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups',{loading:true}).then(async res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups',{loading:true}).then(async res=>{
                 let allGroup = [];
                 let allAppList = {};
                 let list = res?.data?.items || [];
@@ -1434,6 +1442,7 @@ export default {
             })?.map(i=>{
                 
                 let is_auto_ssl = isAutoSslIssuer(i?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
+                let is_passthrough = i?.metadata?.annotations?.[TLS_ROUTE] === 'passthrough';
                 let redirect = i?.metadata?.annotations?.['w7.cc/ssl-redirect'] == 'true';
                 
                 let {domain, whiteDomain} = this.matchWhiteDomain(i?.spec?.rules?.[0]?.host);
@@ -1489,7 +1498,7 @@ export default {
                     port: p?.backend?.service?.port?.number || '',
                     path: p.path,
                     
-                    fullDomain: (is_auto_ssl?'https://':'http://') + i?.spec?.rules?.[0]?.host + p.path,
+                    fullDomain: (is_auto_ssl || is_passthrough?'https://':'http://') + i?.spec?.rules?.[0]?.host + p.path,
 
                     path_type: p.pathType=='Prefix'? (i.metadata.annotations?.['higress.io/use-regex']=='true'?'ImplementationSpecific':'Prefix') : p.pathType,
                     ingressclass: i.metadata.annotations?.['kubernetes.io/ingress.class'],
@@ -1529,12 +1538,13 @@ export default {
                     children: children,
 
                     host: i?.spec?.rules?.[0]?.host,
-                    fullDomain: (is_auto_ssl?'https://':'http://') + i?.spec?.rules?.[0]?.host,
+                    fullDomain: (is_auto_ssl || is_passthrough?'https://':'http://') + i?.spec?.rules?.[0]?.host,
                     port: i?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.port?.number || '',
                     ingressclass: i.metadata.annotations?.['kubernetes.io/ingress.class'],
                     destination: i?.metadata?.annotations?.['higress.io/destination'],
                     rh: i?.metadata?.annotations?.['higress.io/upstream-vhost'],
                     is_auto_ssl: is_auto_ssl,
+                    is_passthrough: is_passthrough,
                     secretName: i?.spec?.tls?.[0]?.secretName || '',
                     redirect: redirect,
                     part: part,
@@ -1611,7 +1621,7 @@ export default {
                     path: p.path,
                     port: p?.backend?.service?.port?.number || '',
                     
-                    fullDomain: (is_auto_ssl?'https://':'http://') + i?.spec?.rules?.[0]?.host + p.path,
+                    fullDomain: (is_auto_ssl || i?.metadata?.annotations?.[TLS_ROUTE]==='passthrough'?'https://':'http://') + i?.spec?.rules?.[0]?.host + p.path,
 
                     // path_type: p.pathType,
                     path_type: p.pathType=='Prefix'? (i.metadata.annotations?.['higress.io/use-regex']=='true'?'ImplementationSpecific':'Prefix') : p.pathType,
@@ -1718,7 +1728,7 @@ export default {
                 return;
             }
             
-            k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
+            k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
                 metadata: { annotations: {'w7.cc/domains': arr} }
             }, {
                 headers: {'Content-Type': 'application/merge-patch+json'}
@@ -1833,13 +1843,15 @@ export default {
                 if(this.domainForm.name){
                     let data = this.dataList.find(i=>i?.metadata?.name==this.domainForm.name)
                     if(!data || !data.spec){return}
+                    const originalIngress = data;
                     data = JSON.parse(JSON.stringify(data))
 
                     if(!data.spec.rules){return}
 
                     data.spec.rules[0].host = fullDomain;
+                    if(data.metadata.annotations?.[TLS_ROUTE]==='passthrough') updateSavedTLSHost(data, fullDomain);
                     data.metadata.annotations = data.metadata.annotations || {};
-                    if(this.domainForm.forceSSL || data.metadata.annotations[REQUIRE_HTTPS_ANNOTATION]==='true'){
+                    if(data.metadata.annotations[TLS_ROUTE]!=='passthrough' && (this.domainForm.forceSSL || data.metadata.annotations[REQUIRE_HTTPS_ANNOTATION]==='true')){
                         this.domainForm.auto_ssl = true;
                         data.metadata.annotations['w7.cc/ssl-redirect'] = 'true';
                         data.metadata.annotations['higress.io/ssl-redirect'] = 'true';
@@ -1857,7 +1869,7 @@ export default {
                     if(this.domainForm.path && data?.spec?.rules?.[0]?.http?.paths?.[0]){
                         data.spec.rules[0].http.paths[0].path = '/' + this.domainForm.path.replace(/^\//,'');
                     }
-                    if(this.domainForm.auto_ssl){
+                    if(this.domainForm.auto_ssl && data.metadata.annotations[TLS_ROUTE]!=='passthrough'){
                         data.metadata.annotations['cert-manager.io/cluster-issuer'] = 'w7-letsencrypt-prod';
                         data.metadata.annotations['cert-manager.io/renew-before'] = '30m';
                         data.spec.tls = [{
@@ -1884,7 +1896,7 @@ export default {
                     if(this.domainForm.is_default){
                         let domain = (this.domainForm.auto_ssl?'https://':'http://') + fullDomain;
                         try{
-                            await k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
+                            await k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
                                 metadata: {
                                     annotations: { 'w7.cc/default-domain': domain }
                                 }
@@ -1896,8 +1908,20 @@ export default {
                             await this.patchFirstAppStartParamsDomainUrl(domain);
                         }catch{}
                     }
-                    await applyWildcardSsl(data, this.domainForm.dnsProfileId);
-                    return k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true}).then(async res=>{
+                    if(data.metadata.annotations[TLS_ROUTE]!=='passthrough') await applyWildcardSsl(data, this.domainForm.dnsProfileId);
+                    let routeChange = null;
+                    let updatedIngress;
+                    try {
+                        if(data.metadata.annotations[TLS_ROUTE]==='passthrough' && data.spec.rules[0].host !== originalIngress.spec.rules?.[0]?.host){
+                            routeChange = await createTLSRoute({...data, metadata:{...data.metadata, uid:originalIngress.metadata.uid}});
+                            await waitForTLSRoute(data, routeChange);
+                        }
+                        updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});
+                    } catch(error) {
+                        if(routeChange) await rollbackTLSRoute(data, routeChange).catch(()=>{});
+                        throw error;
+                    }
+                    return Promise.resolve(updatedIngress).then(async res=>{
                         // 修改子目录 域名 ssl
                         let list = this.dataList.filter(i=>i?.metadata?.labels?.parents==res.data.metadata.name)
                         if(list.length){
@@ -1907,6 +1931,7 @@ export default {
                                 if(!data || !data.spec || !data.spec.rules){return}
                                 
                                 data.spec.rules[0].host = fullDomain;
+                                updateSavedTLSHost(data, fullDomain);
                                 delete data.metadata.creationTimestamp;
     
                                 if(this.domainForm.auto_ssl){
@@ -1942,7 +1967,7 @@ export default {
                             find.host = fullDomain;
                             find.auto_ssl = this.domainForm.auto_ssl;
                             
-                            k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
+                            k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
                                 {metadata: { annotations: {'w7.cc/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                                 {headers: {'Content-Type': 'application/merge-patch+json'}},
                             ).then(res=>{
@@ -2205,6 +2230,9 @@ export default {
                     data = this.dataList.find(i=>i?.metadata?.name==this.domain.parent)
                     if(!data || !data.spec || !data.spec.rules){return}
                     data = JSON.parse(JSON.stringify(data))
+                    delete data.metadata.annotations[TLS_ROUTE];
+                    delete data.metadata.annotations[TLS_SERVICE];
+                    delete data.metadata.annotations[TLS_PORT];
 
                     // 正则匹配也是Prefix 并且 higress.io/use-regex == true
                     data.metadata.annotations['higress.io/use-regex'] = String(this.domain.path_type=='ImplementationSpecific')
@@ -2436,7 +2464,7 @@ export default {
 
                 this.ingressDomains.splice(this.ingressDomains.findIndex(i=>i.ing_name==row.name),1);
 
-                return k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
+                return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
                     {metadata:{annotations: {'w7.cc/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}}
                 ).then(res=>{

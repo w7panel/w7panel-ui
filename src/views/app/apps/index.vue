@@ -335,7 +335,7 @@ export default {
             this.$router.push({ name: this.appMarketRouteName });
         },
         submitEditTitle(){
-            k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.editTitle.appgroup,[{
+            k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.editTitle.appgroup,[{
                 op: 'replace',
                 path: '/spec/title',
                 value: this.editTitle.title
@@ -348,7 +348,7 @@ export default {
             })
         },
         getZpk(){
-            // k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps?labelSelector=w7.cc/identifie=w7-zpkv2',{noAlert:true}).then(res=>{
+            // k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps?labelSelector=w7.cc/identifie=w7-zpkv2',{noAlert:true}).then(res=>{
             //     if(res?.data?.items?.length){ this.zpk.show = true; }
             // })
             panelApi.get('/microapp/w7-zpkv2-root/info',{noAlert:true}).then(res=>{
@@ -476,7 +476,7 @@ export default {
         // },
         refreshList(){
             const routeName = this.$route.name;
-            return k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups', {
+            return k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups', {
                 params: {
                     labelSelector: this.appGroupLabelSelector,
                 },
@@ -538,7 +538,7 @@ export default {
 			if(!appIdentify || this.uninstallTarget){return}
 			try{
 				const response = await k8sproxy.get(
-					'/apis/w7panel.w7.com/v1alpha1/namespaces/'
+					'/apis/w7panel.com/v1alpha1/namespaces/'
 					+ encodeURIComponent(this.namespaceActive)
 					+ '/appgroups/'
 					+ encodeURIComponent(appIdentify),

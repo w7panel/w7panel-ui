@@ -191,7 +191,7 @@ export default {
         },
         getAllAgent(){
 
-            const groupsPromise = k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups').then(async res=>{
+            const groupsPromise = k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups').then(async res=>{
                 let allGroup = [];
                 let allAppList = {};
                 let list = res?.data?.items || [];

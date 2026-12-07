@@ -68,7 +68,7 @@ async function loadAppGroupMicroAppContext(
       reverseDependentApps: [] as ReverseDependentAppItem[],
     };
   }
-  const microAppApi = `/apis/w7panel.w7.com/v1alpha1/namespaces/${encodeURIComponent(resolvedNamespace)}/microapps`;
+  const microAppApi = `/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(resolvedNamespace)}/microapps`;
   const selector = `${APPGROUP_DEPENDENCY_LABEL_PREFIX}${appGroupName}=true`;
   const [ownResources, dependentResponse] = await Promise.all([
     loadResourcesByGroupNames(k8sClient, microAppApi, [appGroupName], true),

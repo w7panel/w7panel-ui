@@ -100,7 +100,7 @@ export function filterAppGroupWorkloadItems(items: any[] = []) {
 }
 
 function getAppGroupApi(namespace: string) {
-    return `/apis/w7panel.w7.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/appgroups`;
+    return `/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/appgroups`;
 }
 
 function getErrorStatus(error: any) {

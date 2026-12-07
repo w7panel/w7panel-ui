@@ -458,7 +458,7 @@ export default {
             });
         },
         getGroups(){
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups').then(res=>{
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups').then(res=>{
                 let items = res?.data?.items;
                 this.groupList =items?.map(i=>{
                     return {

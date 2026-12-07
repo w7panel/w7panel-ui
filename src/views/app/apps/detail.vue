@@ -1562,7 +1562,7 @@ export default {
                 .catch(()=>null);
             const resolvedGroupName = selected?.metadata?.labels?.[RESOURCE_GROUP_LABEL]
                 || String(selected?.metadata?.name || groupName).replace(/-root$/, '');
-            const microAppApi = `/apis/w7panel.w7.com/v1alpha1/namespaces/${encodeURIComponent(this.namespaceActive)}/microapps`;
+            const microAppApi = `/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(this.namespaceActive)}/microapps`;
             const groupedMicroApps = await loadResourcesByGroupNames(
                 k8sproxy,
                 microAppApi,
@@ -1915,7 +1915,7 @@ export default {
             // console.log('watch', status)
             if(status==1){return;}
             this.watchInterval = setInterval(()=>{
-                k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group).then(async res=>{
+                k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group).then(async res=>{
                     let items = filterAppGroupWorkloadItems(res?.data?.status?.items || []);
                     let status = 1;
                     for(let i in items){
@@ -2079,7 +2079,7 @@ export default {
                 this.getFront(microApps);
                 return true;
             }).catch(()=>false);
-            await k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
+            await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
             }).then(async res=>{
                 this.appManifestType = getAppGroupApplicationType(res?.data);
                 this.groupTitle = res?.data?.spec?.title

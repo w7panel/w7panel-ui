@@ -1,6 +1,6 @@
 import { k8sproxy } from '@/utils/api';
 
-const GROUP = 'w7panel.w7.com';
+const GROUP = 'w7panel.com';
 const VERSION = 'v1alpha1';
 const RESOURCE = 'privatedns';
 const API_BASE = `/apis/${GROUP}/${VERSION}/${RESOURCE}`;

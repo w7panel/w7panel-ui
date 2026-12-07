@@ -1,0 +1,791 @@
+<template>
+  <div class="padding-20">
+    <route-breadcrumb />
+    <div class="layout bg-white">
+      <aside>
+        <div class="heading"
+          ><strong>任务分组</strong
+          ><a-button
+            v-if="permission.includes('app/jobgroups/add')"
+            size="small"
+            type="primary"
+            @click="editGroup()"
+            >新增</a-button
+          ></div
+        >
+        <a-spin :loading="loading">
+          <div
+            v-for="group in groups"
+            :key="group.metadata.name"
+            class="group"
+            :class="{ active: selectedName === group.metadata.name }"
+          >
+            <button type="button" class="group-name" @click="openGroup(group.metadata.name)">{{ group.metadata.name }}</button>
+            <span v-if="group.metadata.name !== 'image-build'" class="actions">
+              <a-link
+                v-if="permission.includes('app/jobgroups/edit')"
+                @click.stop="editGroup(group)"
+                ><icon-edit
+              /></a-link>
+              <a-popconfirm
+                v-if="permission.includes('app/jobgroups/delete')"
+                content="删除前请先移除关联任务。确定删除分组吗？"
+                @ok="deleteGroup(group)"
+                ><a-link status="danger" @click.stop><icon-delete /></a-link
+              ></a-popconfirm>
+            </span>
+          </div>
+          <a-empty
+            v-if="!groups.length && !loading"
+            description="暂无任务分组"
+          />
+        </a-spin>
+      </aside>
+      <main>
+        <template v-if="currentGroup">
+          <div class="heading"
+            ><strong>{{ selectedName }}</strong
+            ><div
+              ><a-link @click="openYaml(selectedName)">查看 YAML</a-link
+              ><a-link class="ml-10" @click="getGroups">刷新</a-link></div
+            ></div
+          >
+          <div class="summary">
+            <div
+              ><small>排队</small
+              >{{
+                currentGroup.spec?.queueingStrategy === 'Disabled' ? '已关闭' : '已开启'
+              }}</div
+            >
+            <div
+              ><small>放置策略</small
+              >{{ placementLabel(currentGroup.spec?.placementStrategy) }}</div
+            >
+            <div
+              ><small>资源配额（已分配 / 总额）</small
+              ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
+                >{{ item.name }}：{{ item.allocated }} / {{ item.limit }}</p
+              ><span v-if="!quotaRows(currentGroup).length">未限制</span></div
+            >
+            <div
+              ><small>节点标签</small
+              >{{ labelText(currentGroup.spec?.nodeLabels) }}</div
+            >
+            <div
+              ><small>容忍污点</small
+              >{{ currentGroup.spec?.tolerations?.length || 0 }} 条</div
+            >
+          </div>
+          <div class="heading task-heading"
+            ><strong>任务列表（{{ tasks.length }}）</strong
+            ><div
+              ><a-button
+                v-if="permission.includes('app/cronjob/add')"
+                size="small"
+                type="primary"
+                @click="editTask()"
+                >新增任务</a-button
+              ><a-link class="ml-10" @click="loadTasks">刷新</a-link></div
+            ></div
+          >
+          <a-table
+            :data="tasks"
+            :loading="tasksLoading"
+            :pagination="false"
+            :bordered="false"
+            row-key="key"
+          >
+            <template #columns>
+              <a-table-column title="任务名称"
+                ><template #cell="{ record }"
+                  ><a-link @click="showLog(record)">{{
+                    record.name
+                  }}</a-link></template
+                ></a-table-column
+              >
+              <a-table-column title="类型" data-index="kind" :width="120" />
+              <a-table-column title="状态" :width="110"
+                ><template #cell="{ record }"
+                  ><a-switch
+                    v-if="record.type === 'cronjobs'"
+                    :model-value="!record.raw.spec?.suspend"
+                    :disabled="!permission.includes('app/cronjob/edit')"
+                    @change="toggleCron(record, $event)"
+                  /><span v-else>-</span></template
+                ></a-table-column
+              >
+              <a-table-column
+                title="创建时间"
+                data-index="created"
+                :width="190"
+              />
+              <a-table-column title="操作" :width="140"
+                ><template #cell="{ record }"
+                  ><a-link
+                    v-if="permission.includes('app/cronjob/edit')"
+                    @click="editTask(record)"
+                    >编辑</a-link
+                  ><a-popconfirm
+                    v-if="permission.includes('app/cronjob/delete')"
+                    content="确定删除任务吗？"
+                    @ok="deleteTask(record)"
+                    ><a-link class="ml-10" status="danger"
+                      >删除</a-link
+                    ></a-popconfirm
+                  ></template
+                ></a-table-column
+              >
+            </template>
+          </a-table>
+        </template>
+        <a-empty v-else description="请选择左侧任务分组" />
+      </main>
+    </div>
+    <a-drawer
+      :visible="form.show"
+      :title="form.exists ? '编辑分组' : '新增分组'"
+      :width="680"
+      @ok="saveGroup"
+      @cancel="form.show = false"
+    >
+      <a-form :model="form" auto-label-width>
+        <a-form-item label="分组名称"
+          ><a-input
+            v-model="form.name"
+            :disabled="form.exists"
+            placeholder="例如 batch-cpu"
+        /></a-form-item>
+        <a-form-item label="是否排队"
+          ><div
+            ><a-switch v-model="form.queueing" /><div class="hint"
+              >开启后根据配额限制放行；不限配额时排队不生效。</div
+            ></div
+          ></a-form-item
+        >
+        <a-form-item label="放置策略"
+          ><a-select v-model="form.placementStrategy"
+            ><a-option value="binpack">集中放置（同组 Pod 放在同一节点）</a-option
+            ><a-option value="spread">打散分布（不注入亲和性）</a-option></a-select
+          ></a-form-item
+        >
+        <a-form-item label="配额限制"
+          ><div class="field-list">
+            <div
+              v-for="field in quotaFields"
+              :key="field.key"
+              class="quota-row"
+            >
+              <a-checkbox v-model="form.quotas[field.key].checked">{{
+                field.key === 'egress-bandwidth' && form.splitBandwidth ? '上行带宽' : field.label
+              }}</a-checkbox>
+              <a-input
+                v-model="form.quotas[field.key].value"
+                :disabled="!form.quotas[field.key].checked"
+                placeholder="数量"
+              />
+              <a-select
+                v-if="field.units"
+                v-model="form.quotas[field.key].unit"
+                :disabled="!form.quotas[field.key].checked"
+                ><a-option
+                  v-for="unit in field.units"
+                  :key="unit"
+                  :value="unit"
+                  >{{ unit }}</a-option
+                ></a-select
+              >
+              <span v-else>{{ field.unit }}</span>
+            </div>
+            <a-checkbox v-model="form.splitBandwidth"
+              >区分上下行带宽</a-checkbox
+            >
+            <div v-if="form.splitBandwidth" class="quota-row"
+              ><a-checkbox v-model="form.quotas['ingress-bandwidth'].checked"
+                >下行带宽</a-checkbox
+              ><a-input
+                v-model="form.quotas['ingress-bandwidth'].value"
+                :disabled="!form.quotas['ingress-bandwidth'].checked"
+                placeholder="数量"
+              /><span>Mbps</span></div
+            >
+            <span class="hint">未勾选的值保留，但不参与配额限制。</span>
+          </div></a-form-item
+        >
+        <a-form-item label="节点标签"
+          ><div class="field-list"
+            ><div
+              v-for="(label, index) in form.nodeLabels"
+              :key="index"
+              class="label-row"
+              ><a-input v-model="label.key" placeholder="标签键" /><a-input
+                v-model="label.value"
+                placeholder="标签值"
+              /><a-link
+                status="danger"
+                @click="form.nodeLabels.splice(index, 1)"
+                >删除</a-link
+              ></div
+            ><a-button @click="form.nodeLabels.push({ key: '', value: '' })"
+              >＋ 添加节点标签</a-button
+            ><span class="hint">任务仅调度到同时匹配所有标签的节点。</span></div
+          ></a-form-item
+        >
+        <a-form-item label="容忍污点"
+          ><a-checkbox v-model="form.tolerateNodes"
+            >容忍节点不可达与不可调度</a-checkbox
+          ></a-form-item
+        >
+      </a-form>
+    </a-drawer>
+    <cronjob-drawer
+      :show="taskForm.show"
+      :id="taskForm.id"
+      :type="taskForm.type"
+      :group="selectedName"
+      @close="closeTaskForm"
+    />
+    <job-log
+      :show="log.show"
+      mode="modal"
+      title="执行记录"
+      :job-list="log.jobs"
+      :job-name="log.name"
+      :show-tabs="log.tabs"
+      :namespace="namespaceActive"
+      :tail-lines="100"
+      @close="log.show = false"
+    />
+    <yaml-drawer
+      :show="yamlData.show"
+      :title="yamlData.title"
+      :data="yamlData.data"
+      :disabled="true"
+      :nofooter="true"
+      @cancel="yamlData.show = false"
+    />
+  </div>
+</template>
+
+<script>
+  import { k8sproxy } from '@/utils/api';
+  import yamlDrawer from '@/components/yaml-drawer.vue';
+  import cronjobDrawer from './cronjob-drawer.vue';
+  import jobLog from '@/components/job-log.vue';
+  import { useNamespaceStore } from '@/store';
+  import { getPermission } from '@/utils/auth';
+
+  const quotaFields = [
+    { key: 'cpu', label: 'CPU', units: ['核', 'm'] },
+    { key: 'memory', label: '内存', units: ['Gi', 'Mi'] },
+    { key: 'egress-bandwidth', label: '带宽', unit: 'Mbps' },
+    { key: 'ephemeral-storage', label: '系统盘', unit: 'Gi' },
+    { key: 'pods', label: '并发数', unit: '个' },
+  ];
+  const quotaKeys = [
+    ...quotaFields.map((item) => item.key),
+    'ingress-bandwidth',
+  ];
+  const tolerationKeys = [
+    'node.kubernetes.io/unreachable',
+    'node.kubernetes.io/unschedulable',
+  ];
+
+  export default {
+    components: { yamlDrawer, cronjobDrawer, jobLog },
+    data() {
+      return {
+        namespaceActive: '',
+        permission: [],
+        groups: [],
+        selectedName: '',
+        tasks: [],
+        loading: false,
+        tasksLoading: false,
+        quotaFields,
+        yamlData: { show: false, title: '', data: {} },
+        taskForm: { show: false, id: '', type: 'cronjob' },
+        log: { show: false, jobs: [], name: '', tabs: false },
+        form: {
+          show: false,
+          exists: false,
+          name: '',
+          queueing: true,
+          strategy: 'BestEffortFIFO',
+          placementStrategy: 'binpack',
+          quotas: Object.fromEntries(
+            quotaKeys.map((key) => [
+              key,
+              { checked: false, value: '', unit: key === 'cpu' ? '核' : 'Gi' },
+            ])
+          ),
+          splitBandwidth: false,
+          nodeLabels: [],
+          tolerateNodes: false,
+          otherTolerations: [],
+          otherQuotas: {},
+          otherCovered: [],
+        },
+      };
+    },
+    computed: {
+      currentGroup() {
+        return this.groups.find(
+          (item) => item.metadata.name === this.selectedName
+        );
+      },
+    },
+    created() {
+      this.namespaceActive = useNamespaceStore().namespace;
+      this.permission = getPermission() || [];
+      this.getGroups();
+    },
+    methods: {
+      placementLabel(value) {
+        return value === 'spread' ? '打散分布' : '集中放置';
+      },
+      labelText(labels) {
+        return (
+          Object.entries(labels || {})
+            .map(([key, value]) => key + '=' + value)
+            .join('，') || '未指定'
+        );
+      },
+      quotaRows(group) {
+        return (group?.spec?.resourceLimits || []).flatMap((rule) =>
+          (rule.coveredResources || []).map((name) => ({
+            name:
+              quotaFields.find((field) => field.key === name)?.label ||
+              (name === 'ingress-bandwidth' ? '下行带宽' : name),
+            limit: rule.resources?.[name] ?? '—',
+            allocated: group?.status?.resources?.allocated?.[name] ?? '0',
+          }))
+        );
+      },
+      async getGroups() {
+        this.loading = true;
+        try {
+          const res = await k8sproxy.get(
+            '/apis/w7panel.com/v1alpha1/namespaces/' +
+              this.namespaceActive +
+              '/jobgroups'
+          );
+          this.groups = res?.data?.items || [];
+          if (
+            !this.selectedName ||
+            !this.groups.some(
+              (item) => item.metadata.name === this.selectedName
+            )
+          )
+            this.selectedName = this.groups[0]?.metadata.name || '';
+          if (this.selectedName) await this.loadTasks();
+        } finally {
+          this.loading = false;
+        }
+      },
+      async openGroup(name) {
+        this.selectedName = name;
+        await this.loadTasks();
+      },
+      async openYaml(name) {
+        const res = await k8sproxy.get(
+          '/apis/w7panel.com/v1alpha1/namespaces/' +
+            this.namespaceActive +
+            '/jobgroups/' +
+            name
+        );
+        this.yamlData = { show: true, title: name + ' YAML', data: res.data };
+      },
+      async loadTasks() {
+        this.tasksLoading = true;
+        try {
+          const base = '/apis/batch/v1/namespaces/' + this.namespaceActive;
+          const [jobs, crons] = await Promise.all([
+            k8sproxy.get(base + '/jobs'),
+            k8sproxy.get(base + '/cronjobs'),
+          ]);
+          this.tasks = [
+            ...this.taskRows(jobs?.data?.items || [], 'jobs'),
+            ...this.taskRows(crons?.data?.items || [], 'cronjobs'),
+          ];
+        } finally {
+          this.tasksLoading = false;
+        }
+      },
+      taskRows(items, type) {
+        return items
+          .filter(
+            (item) =>
+              item.metadata?.annotations?.['w7panel.com/jobgroup'] ===
+                this.selectedName &&
+              (type !== 'jobs' || (
+                item.metadata?.labels?.['w7.cc/job-source'] !== 'cronjob' &&
+                !item.metadata?.ownerReferences?.some((ref) => ref.kind === 'CronJob')
+              ))
+          )
+          .map((item) => ({
+            key: type + '/' + item.metadata.name,
+            name: item.metadata.annotations?.title || item.metadata.name,
+            type,
+            kind: type === 'jobs' ? '单次执行' : '周期执行',
+            created: window.formatDate(item.metadata.creationTimestamp || ''),
+            raw: item,
+          }));
+      },
+      editTask(record) {
+        this.taskForm = {
+          show: true,
+          id: record?.raw?.metadata?.name || '',
+          type: record?.type === 'jobs' ? 'job' : 'cronjob',
+        };
+      },
+      closeTaskForm(saved) {
+        this.taskForm.show = false;
+        if (saved) this.loadTasks();
+      },
+      async toggleCron(record, enabled) {
+        const path =
+          '/apis/batch/v1/namespaces/' +
+          this.namespaceActive +
+          '/cronjobs/' +
+          record.raw.metadata.name;
+        const data = JSON.parse(JSON.stringify(record.raw));
+        data.spec.suspend = !enabled;
+        await k8sproxy.put(path, data);
+        this.loadTasks();
+      },
+      async deleteTask(record) {
+        await k8sproxy.delete(
+          '/apis/batch/v1/namespaces/' +
+            this.namespaceActive +
+            '/' +
+            record.type +
+            '/' +
+            record.raw.metadata.name
+        );
+        this.loadTasks();
+      },
+      async showLog(record) {
+        if (record.type === 'jobs') {
+          this.log = {
+            show: true,
+            jobs: [],
+            name: record.raw.metadata.name,
+            tabs: false,
+          };
+          return;
+        }
+        const res = await k8sproxy.get(
+          '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs'
+        );
+        const jobs = (res?.data?.items || [])
+          .filter((job) =>
+            job.metadata?.ownerReferences?.some(
+              (ref) =>
+                ref.kind === 'CronJob' && ref.name === record.raw.metadata.name
+            )
+          )
+          .map((job) => ({
+            name: job.metadata.name,
+            title: job.metadata.annotations?.title || job.metadata.name,
+            startTime: window.formatDate(job.status?.startTime || ''),
+            stimes: job.status?.startTime ? new Date(job.status.startTime).getTime() : 0,
+            duration: job.status?.completionTime && job.status?.startTime
+              ? Math.floor((new Date(job.status.completionTime) - new Date(job.status.startTime)) / 1000) + '秒'
+              : '',
+            status_text: job.status?.succeeded
+              ? '成功'
+              : job.status?.failed
+              ? '失败'
+              : '运行中',
+            dataItem: job,
+            type: 'jobs',
+          })).sort((a,b)=>b.stimes-a.stimes);
+        this.log = { show: true, jobs, name: '', tabs: true };
+      },
+      editGroup(group) {
+        if (group?.spec?.resourceLimits?.length > 1) {
+          this.$message.error('仅支持一条配额规则，请先处理现有多规则配置');
+          return;
+        }
+        const rule = group?.spec?.resourceLimits?.[0];
+        const values = { ...(rule?.resources || {}) };
+        const covered = rule?.coveredResources || [];
+        const quotas = {};
+        for (const key of quotaKeys) {
+          const raw = String(values[key] ?? '');
+          const unit =
+            key === 'cpu'
+              ? raw.endsWith('m')
+                ? 'm'
+                : '核'
+              : key === 'memory'
+              ? raw.endsWith('Mi')
+                ? 'Mi'
+                : 'Gi'
+              : '';
+          quotas[key] = {
+            checked: covered.includes(key),
+            value: raw.replace(/(Gi|Mi|m|M)$/, '') || '',
+            unit,
+          };
+        }
+        const splitBandwidth =
+          values['ingress-bandwidth'] !== undefined &&
+          (values['ingress-bandwidth'] !== values['egress-bandwidth'] ||
+            covered.includes('ingress-bandwidth') !== covered.includes('egress-bandwidth'));
+        const existingTolerations = group?.spec?.tolerations || [];
+        const tolerateNodes = tolerationKeys.every((key,index) =>
+          existingTolerations.some((item) => item.key === key && item.operator === 'Exists' && item.effect === (index === 0 ? 'NoExecute' : 'NoSchedule'))
+        );
+        this.form = {
+          show: true,
+          exists: Boolean(group),
+          name: group?.metadata?.name || '',
+          queueing: group?.spec?.queueingStrategy !== 'Disabled',
+          strategy: group?.spec?.queueingStrategy || 'BestEffortFIFO',
+          placementStrategy: group?.spec?.placementStrategy || 'binpack',
+          quotas,
+          originalQuotas: values,
+          splitBandwidth,
+          nodeLabels: Object.entries(group?.spec?.nodeLabels || {}).map(
+            ([key, value]) => ({ key, value })
+          ),
+          tolerateNodes,
+          otherTolerations: tolerateNodes
+            ? existingTolerations.filter((item) => !(
+                (item.key === tolerationKeys[0] && item.operator === 'Exists' && item.effect === 'NoExecute') ||
+                (item.key === tolerationKeys[1] && item.operator === 'Exists' && item.effect === 'NoSchedule')
+              ))
+            : existingTolerations,
+          otherQuotas: Object.fromEntries(
+            Object.entries(values).filter(([key]) => !quotaKeys.includes(key))
+          ),
+          otherCovered: covered.filter((key) => !quotaKeys.includes(key)),
+        };
+      },
+      async saveGroup() {
+        const name = this.form.name;
+        if (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name) || name.length > 63) {
+          this.$message.error('请填写有效的分组名称');
+          return;
+        }
+        const values = { ...this.form.otherQuotas };
+        const covered = [...this.form.otherCovered];
+        for (const key of quotaKeys) {
+          const row = this.form.quotas[key];
+          if (key === 'ingress-bandwidth' && !this.form.splitBandwidth)
+            continue;
+          if (!row.checked && this.form.originalQuotas?.[key] !== undefined) {
+            values[key] = this.form.originalQuotas[key];
+            continue;
+          }
+          if (!row.value && !row.checked) continue;
+          if (!/^\d+(\.\d+)?$/.test(row.value) || Number(row.value) <= 0) {
+            this.$message.error('请填写大于 0 的配额值');
+            return;
+          }
+          values[key] =
+            row.value +
+            (key === 'cpu'
+              ? row.unit === 'm'
+                ? 'm'
+                : ''
+              : key === 'memory'
+              ? row.unit
+              : key === 'ephemeral-storage'
+              ? 'Gi'
+              : key.includes('bandwidth')
+              ? 'M'
+              : '');
+          if (row.checked) covered.push(key);
+        }
+        if (!this.form.splitBandwidth && values['egress-bandwidth']) {
+          values['ingress-bandwidth'] = values['egress-bandwidth'];
+          if (covered.includes('egress-bandwidth'))
+            covered.push('ingress-bandwidth');
+        }
+        const nodeLabels = Object.fromEntries(
+          this.form.nodeLabels.map((item) => [
+            item.key.trim(),
+            item.value.trim(),
+          ])
+        );
+        if (
+          this.form.nodeLabels.some((item) => !item.key.trim()) ||
+          Object.keys(nodeLabels).length !== this.form.nodeLabels.length
+        ) {
+          this.$message.error('节点标签键不能为空或重复');
+          return;
+        }
+        const tolerations = this.form.tolerateNodes
+          ? this.form.otherTolerations.filter((item) => !(
+              (item.key === tolerationKeys[0] && item.operator === 'Exists' && item.effect === 'NoExecute') ||
+              (item.key === tolerationKeys[1] && item.operator === 'Exists' && item.effect === 'NoSchedule')
+            ))
+          : [...this.form.otherTolerations];
+        if (this.form.tolerateNodes)
+          tolerations.push(
+            { key: tolerationKeys[0], operator: 'Exists', effect: 'NoExecute' },
+            { key: tolerationKeys[1], operator: 'Exists', effect: 'NoSchedule' }
+          );
+        const path =
+          '/apis/w7panel.com/v1alpha1/namespaces/' +
+          this.namespaceActive +
+          '/jobgroups';
+        const old = this.groups.find((item) => item.metadata.name === name);
+        const group = old
+          ? JSON.parse(JSON.stringify(old))
+          : {
+              apiVersion: 'w7panel.com/v1alpha1',
+              kind: 'JobGroup',
+              metadata: { name, namespace: this.namespaceActive },
+              spec: {},
+            };
+        group.spec = {
+          ...group.spec,
+          queueingStrategy: this.form.queueing
+            ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
+            : 'Disabled',
+          placementStrategy: this.form.placementStrategy,
+          resourceLimits: [
+            ...(Object.keys(values).length
+              ? [{ resources: values, coveredResources: covered }]
+              : []),
+          ],
+          nodeLabels,
+          tolerations,
+        };
+        delete group.spec.queueingEnabled;
+        await (old
+          ? k8sproxy.put(path + '/' + name, group)
+          : k8sproxy.post(path, group));
+        this.form.show = false;
+        this.selectedName = name;
+        await this.getGroups();
+      },
+      async deleteGroup(group) {
+        await k8sproxy.delete(
+          '/apis/w7panel.com/v1alpha1/namespaces/' +
+            this.namespaceActive +
+            '/jobgroups/' +
+            group.metadata.name
+        );
+        await this.getGroups();
+      },
+    },
+  };
+</script>
+
+<style scoped>
+  .layout {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    min-height: 500px;
+  }
+  .layout aside {
+    padding: 20px 12px;
+    border-right: 1px solid var(--color-border-2);
+  }
+  .layout main {
+    padding: 20px;
+    min-width: 0;
+  }
+  .heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+    font-size: 16px;
+  }
+  .group {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    cursor: pointer;
+    border-radius: 6px;
+  }
+  .group:hover,
+  .group.active {
+    background: var(--color-fill-2);
+  }
+  .group-name {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .actions {
+    display: none;
+    gap: 10px;
+    flex: none;
+  }
+  .group:hover .actions,
+  .group:focus-within .actions {
+    display: flex;
+  }
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .summary > div {
+    padding: 14px;
+    background: var(--color-fill-2);
+    border-radius: 6px;
+    line-height: 1.8;
+    overflow-wrap: anywhere;
+  }
+  .summary small {
+    display: block;
+    color: var(--color-text-3);
+  }
+  .summary p {
+    margin: 0;
+  }
+  .task-heading {
+    margin-top: 28px;
+  }
+  .hint {
+    font-size: 12px;
+    color: var(--color-text-3);
+  }
+  .field-list {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .quota-row {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr) 90px;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .label-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 8px;
+    width: 100%;
+  }
+  @media (max-width: 800px) {
+    .layout {
+      grid-template-columns: 1fr;
+    }
+    .layout aside {
+      border-right: 0;
+      border-bottom: 1px solid var(--color-border-2);
+    }
+    .summary {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

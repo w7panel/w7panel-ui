@@ -200,7 +200,7 @@ import { loadPermissionApiCatalog } from '@/utils/permission-api-catalog';
 
 const dataTemplate = {
     "kind": "Permission",
-    "apiVersion": "w7panel.w7.com/v1alpha1",
+    "apiVersion": "w7panel.com/v1alpha1",
     "metadata": {
         "name": "permission",
         "labels": {
@@ -420,7 +420,7 @@ export default {
             return menuDataCopy;
         },
         getList(){
-            k8sproxy.get("/apis/w7panel.w7.com/v1alpha1/permissions",{noAlert:true}).then(res=>{
+            k8sproxy.get("/apis/w7panel.com/v1alpha1/permissions",{noAlert:true}).then(res=>{
                 let list = res?.data?.items;
                 list = list.filter(i=>i?.metadata?.name !== 'api').map(i=>{
                     let permission = toTreeKeys(i?.spec?.menuRules || []);
@@ -510,7 +510,7 @@ export default {
             this.applyFormConstraints();
         },
         del(row){
-            k8sproxy.delete("/apis/w7panel.w7.com/v1alpha1/permissions/" + row.name).then(res=>{
+            k8sproxy.delete("/apis/w7panel.com/v1alpha1/permissions/" + row.name).then(res=>{
                 this.$message.success('操作成功');
                 this.getList();
             });
@@ -562,7 +562,7 @@ export default {
                         fileeditor: this.form.fileeditor,
                     };
                     
-                    k8sproxy.post("/apis/w7panel.w7.com/v1alpha1/permissions",data).then(res=>{
+                    k8sproxy.post("/apis/w7panel.com/v1alpha1/permissions",data).then(res=>{
                         this.$message.success('操作成功');
                         this.form.show = false;
                         this.getList();
@@ -582,7 +582,7 @@ export default {
                         webshell: this.form.webshell,
                         fileeditor: this.form.fileeditor,
                     };
-                    k8sproxy.put("/apis/w7panel.w7.com/v1alpha1/permissions/"+this.form.name, data).then(res=>{
+                    k8sproxy.put("/apis/w7panel.com/v1alpha1/permissions/"+this.form.name, data).then(res=>{
                         this.$message.success('操作成功');
                         this.form.show = false;
                         this.getList();
@@ -602,7 +602,7 @@ export default {
             delete data.metadata.annotations['kubectl.kubernetes.io/last-applied-configuration'];
         },
         openYaml(name){
-            k8sproxy.get("/apis/w7panel.w7.com/v1alpha1/permissions/" + name, {loading:true}).then(res=>{
+            k8sproxy.get("/apis/w7panel.com/v1alpha1/permissions/" + name, {loading:true}).then(res=>{
                 if(!res?.data){return}
                 this.yamlData = {
                     show: true,
@@ -610,7 +610,7 @@ export default {
                     title: res?.data?.spec?.title || res?.data?.metadata?.annotations?.title || res?.data?.metadata?.name,
                     submit: async (data)=>{
                         delete data.metadata.namespace;
-                        return k8sproxy.put("/apis/w7panel.w7.com/v1alpha1/permissions/" + data?.metadata?.name, data).then(res=>{
+                        return k8sproxy.put("/apis/w7panel.com/v1alpha1/permissions/" + data?.metadata?.name, data).then(res=>{
                             this.$message.success("修改成功");
                             this.yamlData = {...this.yamlData, show:false,};
                             this.getList();

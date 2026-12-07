@@ -1,13 +1,7 @@
 <template>
     <div>
         
-        <a-button v-if="showCreateBtn" type="primary" @click="openForm">
-            <template v-if="runningTask.exist">
-                <icon-loading />
-                <span class="ml-4">任务执行中</span>
-            </template>
-            <span v-else>构建镜像</span>
-        </a-button>
+        <a-button v-if="showCreateBtn" type="primary" @click="openForm">构建镜像</a-button>
 
         <a-table v-if="!hideList" :data="list" class="cptable" :pagination="false" :bordered="false">
             <template #columns>
@@ -23,7 +17,7 @@
                         <span v-if="record.maxRetries" class="fs-12 c-99 ml-6">{{record.retryCount}}/{{record.maxRetries}}</span>
                     </template>
                 </a-table-column>
-                <a-table-column title="完成时间" :width="180">
+                <a-table-column title="创建时间" :width="180">
                     <template #cell="{ record }">{{record.completedAt || '-'}}</template>
                 </a-table-column>
                 <a-table-column title="原因" :width="200">
@@ -31,14 +25,8 @@
                 </a-table-column>
                 <a-table-column title="操作" :width="140">
                     <template #cell="{ record }">
-                        <a-tooltip v-if="debug" content="yaml">
-                            <i class="opt-icon" @click="toYaml(record)"><icon-code /></i>
-                        </a-tooltip>
                         <a-tooltip v-if="record.jobName" content="日志">
                             <i class="opt-icon" @click="showLog(record)"><icon-file /></i>
-                        </a-tooltip>
-                        <a-tooltip content="编辑">
-                            <i class="opt-icon" @click="openEdit(record)"><icon-edit /></i>
                         </a-tooltip>
                         <a-popconfirm :content="'确认要删除吗'" @ok="delItem(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                             <a-tooltip content="删除">
@@ -55,10 +43,9 @@
             :data="biModal.data"
             :nodeName="nodeName"
             :nodeIp="nodeIp"
-            @close="v=>{biModal.show=false;v&&getList();v&&testIsBuilding();}"
+            @close="v=>{biModal.show=false;v&&getList();}"
         ></build-image-drawer>
 
-        <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
 
         <job-log
             :show="logModal.show"
@@ -87,7 +74,6 @@
 <script>
 import { useNamespaceStore } from '@/store'
 import buildImageDrawer from '@/components/build-image-drawer.vue'
-import yamlDrawer from '@/components/yaml-drawer.vue'
 import jobLog from '@/components/job-log.vue'
 import { k8sproxy } from '@/utils/api'
 import { getPermission, getUserInfo } from '@/utils/auth'
@@ -115,13 +101,6 @@ export default{
                 jobName: '',
             },
 
-            runningTask: {
-                exist: false,
-                name: '',
-                log: ()=>{},
-                delete: ()=>{},
-            },
-
             setInterval: null,
         }
     },
@@ -132,13 +111,9 @@ export default{
         if(!this.hideList){
             this.getList();
         }
-        if(this.showCreateBtn || !this.hideList){
-            this.testIsBuilding();
+        if(!this.hideList){
             this.setInterval = setInterval(()=>{
-                this.testIsBuilding();
-                if(!this.hideList){
-                    this.getList();
-                }
+                this.getList();
             },5000)
         }
     },
@@ -149,56 +124,21 @@ export default{
     },
     components: {
         buildImageDrawer,
-        yamlDrawer,
         jobLog,
     },
     methods: {
         getList(){
-            k8sproxy.get(`/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/buildimages`).then(res=>{
-                let list = res.data?.items || [];
-                this.list = list.map(i=>{
-                    return {
-                        name: i.metadata?.name || '',
-                        dockerfilePath: i.spec?.source?.dockerfilePath || '',
-                        downloadUrl: i.spec?.source?.downloadUrl || '',
-                        address: i.spec?.targetImage?.address || '',
-                        username: i.spec?.targetImage?.auth?.username || '',
-                        password: i.spec?.targetImage?.auth?.password || '',
-                        status: i?.status?.status || '',
-                        reason: i?.status?.reason || '',
-                        reasonTxt: {
-                            '': '-',
-                            'JobPending': '等待构建任务开始',
-                            'JobRunning': '正在构建镜像',
-                            'JobRetrying': '构建失败，正在重试',
-                            'JobCompleted': '构建完成',
-                            'JobSucceeded': '构建完成',
-                            'BackoffLimitExceeded': '重试次数已达上限',
-                            'DeadlineExceeded': '构建超时',
-                        }[i?.status?.reason] || '构建失败',
-                        retryCount: i?.status?.retryCount || 0,
-                        maxRetries: i?.status?.maxRetries || 0,
-                        completedAt: i?.status?.completedAt ? String(i.status.completedAt).replace('T', ' ').replace(/\.\d+Z$/, '') : '',
-                        statusTxt: {
-                            '': '未开始',
-                            'Pending': '初始化中',
-                            'Running': '进行中',
-                            'Building': '构建中',
-                            'Succeeded': '成功',
-                            'Failed': '失败',
-                        }[i?.status?.status],
-                        statusClass: {
-                            '': 'c-99',
-                            'Pending': 'c-99',
-                            'Running': 'c-blue',
-                            'Building': 'c-blue',
-                            'Succeeded': 'c-green',
-                            'Failed': 'c-red',
-                        }[i?.status?.status] || 'c-99',
-                        jobName: i?.status?.jobName,
-                        data: i,
-                    }
-                })
+            k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/workloads`).then(res=>{
+                this.list = (res?.data?.items || []).filter(i=>i?.metadata?.annotations?.['w7panel.com/jobgroup']==='image-build').map(i=>({
+                    name: i.metadata.name,
+                    address: i.metadata?.annotations?.['w7panel.com/target-image'] || '',
+                    statusTxt: {Queued:'排队中',Admitted:'执行中',Succeeded:'成功',Failed:'失败',Inactive:'已停止'}[i.status?.phase] || '排队中',
+                    statusClass: {Admitted:'c-blue',Succeeded:'c-green',Failed:'c-red'}[i.status?.phase] || 'c-99',
+                    reasonTxt: i.status?.reason || '-',
+                    completedAt: window.formatDate(i.metadata?.creationTimestamp || ''),
+                    jobName: i.metadata.name,
+                    data: i,
+                }))
             })
         },
         showLog(record){
@@ -206,54 +146,16 @@ export default{
             this.logModal.jobName = record.jobName;
         },
         openForm(){
-            if(this.runningTask.exist){
-                this.runningTask.log();
-            }else{
-                this.biModal.show = true;
-                this.biModal.data = null;
-            }
-        },
-        testIsBuilding(){
-            k8sproxy.get(`/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/buildimages?labelSelector=w7.cc/build-finish=false,w7.cc/build-from=image-manager`).then(res=>{
-                this.runningTask.exist = (res?.data?.items || [])?.length>0;
-                if(this.runningTask.exist){
-                    let jobName = res.data.items[0]?.status?.jobName || '';
-                    this.runningTask.log = () => {
-                        this.showLog({jobName});
-                    }
-                }else{
-                    this.runningTask.log = () => {};
-                }
-            })
-        },
-        openEdit(record){
             this.biModal.show = true;
-            this.biModal.data = record.data;
+            this.biModal.data = null;
         },
         delItem(record){
-            k8sproxy.delete(`/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/buildimages/${record.name}`).then(()=>{
+            k8sproxy.delete(`/apis/batch/v1/namespaces/${this.namespaceActive}/jobs/${record.name}`,{noAlert:true}).catch(err=>{
+                if(err?.response?.status !== 404){throw err}
+            }).then(()=>k8sproxy.delete(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/workloads/${record.name}`)).then(()=>{
                 this.$message.success('删除成功');
                 this.getList();
-            });
-        },
-        toYaml(record){
-            let resourceVersion = record.data?.metadata?.resourceVersion;
-            k8sproxy.get(`/apis/w7panel.w7.com/v1alpha1/namespaces/${this.namespaceActive}/buildimages/${record.name}`).then(res=>{
-                let data = res?.data || {};
-                this.yamlData = {
-                    show: true,
-                    data: data,
-                    title: data?.metadata?.name,
-                    submit: (data)=>{
-                        data.metadata.resourceVersion = resourceVersion || data.metadata.resourceVersion;
-                        return k8sproxy.put('/apis/w7panel.w7.com/v1alpha1/namespaces/'+this.namespaceActive+'/buildimages/'+data?.metadata?.name, data).then(()=>{
-                            this.$message.success('修改成功');
-                            this.yamlData = {...this.yamlData, show:false};
-                            this.getList();
-                        });
-                    }
-                }
-            });
+            }).catch(()=>this.$message.error('删除失败'));
         },
     }
 }

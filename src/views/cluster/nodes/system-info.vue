@@ -76,7 +76,7 @@ export default {
     },
     methods: {
         getConfig() {
-            k8sproxy.get('/apis/w7panel.w7.com/v1alpha1/k3sconfigs/config').then(res => {
+            k8sproxy.get('/apis/w7panel.com/v1alpha1/settings/k3sconfigs-config').then(res => {
                 const data = res?.data?.spec?.data || {};
                 if (data['k3s.cluster-init'] === 'true') this.config.type = this.config.editType = 2;
                 else if (data['k3s.datastore-endpoint']) this.config.type = this.config.editType = 3;
@@ -113,7 +113,7 @@ export default {
             });
         },
         patchConfig(data) {
-            return k8sproxy.patch('/apis/w7panel.w7.com/v1alpha1/k3sconfigs/config', {
+            return k8sproxy.patch('/apis/w7panel.com/v1alpha1/settings/k3sconfigs-config', {
                 metadata: { labels: { 'data-hash': String(Date.now()) } }, spec: { data },
             }, { headers: { 'Content-Type': 'application/merge-patch+json' } }).then(res => {
                 this.$message.success(this.isSubCluster ? '配置已提交，等待 K3s 重启' : '操作成功');
