@@ -341,7 +341,6 @@
           tolerateNodes: false,
           otherTolerations: [],
           otherQuotas: {},
-          otherCovered: [],
         },
       };
     },
@@ -408,17 +407,15 @@
         );
       },
       quotaRows(group) {
-        return (group?.spec?.resourceLimits || []).flatMap((rule) =>
-          (rule.coveredResources || []).map((name) => ({
-            name:
-              quotaFields.find((field) => field.key === name)?.label ||
-              (name === 'ingress-bandwidth' ? '下行带宽' : name),
-            limit: rule.resources?.[name] ?? '—',
-            allocated: group?.status?.resources?.allocated?.[name] ?? '0',
-            remaining: group?.status?.resources?.remaining?.[name] ?? '—',
-            pending: group?.status?.resources?.pending?.[name] ?? '0',
-          }))
-        );
+        return Object.entries(group?.spec?.resourceLimits || {}).map(([name, limit]) => ({
+          name:
+            quotaFields.find((field) => field.key === name)?.label ||
+            (name === 'ingress-bandwidth' ? '下行带宽' : name),
+          limit,
+          allocated: group?.status?.resources?.allocated?.[name] ?? '0',
+          remaining: group?.status?.resources?.remaining?.[name] ?? '—',
+          pending: group?.status?.resources?.pending?.[name] ?? '0',
+        }));
       },
       async getGroups() {
         this.loading = true;
@@ -562,13 +559,7 @@
         this.log = { show: true, jobs, name: '', tabs: true };
       },
       editGroup(group) {
-        if (group?.spec?.resourceLimits?.length > 1) {
-          this.$message.error('仅支持一条配额规则，请先处理现有多规则配置');
-          return;
-        }
-        const rule = group?.spec?.resourceLimits?.[0];
-        const values = { ...(rule?.resources || {}) };
-        const covered = rule?.coveredResources || [];
+        const values = { ...(group?.spec?.resourceLimits || {}) };
         const quotas = {};
         for (const key of quotaKeys) {
           const raw = String(values[key] ?? '');
@@ -583,15 +574,14 @@
                 : 'Gi'
               : '';
           quotas[key] = {
-            checked: covered.includes(key),
+            checked: values[key] !== undefined,
             value: raw.replace(/(Gi|Mi|m|M)$/, '') || '',
             unit,
           };
         }
         const splitBandwidth =
           values['ingress-bandwidth'] !== undefined &&
-          (values['ingress-bandwidth'] !== values['egress-bandwidth'] ||
-            covered.includes('ingress-bandwidth') !== covered.includes('egress-bandwidth'));
+          values['ingress-bandwidth'] !== values['egress-bandwidth'];
         const existingTolerations = group?.spec?.tolerations || [];
         const tolerateNodes = tolerationKeys.every((key,index) =>
           existingTolerations.some((item) => item.key === key && item.operator === 'Exists' && item.effect === (index === 0 ? 'NoExecute' : 'NoSchedule'))
@@ -604,7 +594,6 @@
           strategy: group?.spec?.queueingStrategy || 'BestEffortFIFO',
           placementStrategy: group?.spec?.placementStrategy || 'binpack',
           quotas,
-          originalQuotas: values,
           splitBandwidth,
           nodeLabels: Object.entries(group?.spec?.nodeLabels || {}).map(
             ([key, value]) => ({ key, value })
@@ -619,7 +608,6 @@
           otherQuotas: Object.fromEntries(
             Object.entries(values).filter(([key]) => !quotaKeys.includes(key))
           ),
-          otherCovered: covered.filter((key) => !quotaKeys.includes(key)),
         };
       },
       async saveGroup() {
@@ -629,16 +617,11 @@
           return;
         }
         const values = { ...this.form.otherQuotas };
-        const covered = [...this.form.otherCovered];
         for (const key of quotaKeys) {
           const row = this.form.quotas[key];
           if (key === 'ingress-bandwidth' && !this.form.splitBandwidth)
             continue;
-          if (!row.checked && this.form.originalQuotas?.[key] !== undefined) {
-            values[key] = this.form.originalQuotas[key];
-            continue;
-          }
-          if (!row.value && !row.checked) continue;
+          if (!row.checked) continue;
           if (!/^\d+(\.\d+)?$/.test(row.value) || Number(row.value) <= 0) {
             this.$message.error('请填写大于 0 的配额值');
             return;
@@ -656,12 +639,9 @@
               : key.includes('bandwidth')
               ? 'M'
               : '');
-          if (row.checked) covered.push(key);
         }
         if (!this.form.splitBandwidth && values['egress-bandwidth']) {
           values['ingress-bandwidth'] = values['egress-bandwidth'];
-          if (covered.includes('egress-bandwidth'))
-            covered.push('ingress-bandwidth');
         }
         const nodeLabels = Object.fromEntries(
           this.form.nodeLabels.map((item) => [
@@ -706,11 +686,7 @@
             ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
             : 'Disabled',
           placementStrategy: this.form.placementStrategy,
-          resourceLimits: [
-            ...(Object.keys(values).length
-              ? [{ resources: values, coveredResources: covered }]
-              : []),
-          ],
+          resourceLimits: values,
           nodeLabels,
           tolerations,
         };
