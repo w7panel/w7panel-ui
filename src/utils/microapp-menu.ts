@@ -17,9 +17,14 @@ export function getMicroAppRouteFromQuery(query: Record<string, unknown> = {}) {
 // Keep the complete reference in `do`; only resolve it at the runtime boundary.
 export function parseAppMenuDo(value: string) {
   if (!isAppMenuDo(value)) return null;
-  const match = /^app:([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)#(\/[^\r\n]*)$/i.exec(value);
-  if (!match) throw new Error('借用菜单地址格式错误，请使用 app:应用标识#/路由');
-  return { appRef: match[1], route: `#${match[2]}` };
+  const match = /^app:([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?:\?([^#\r\n]*))?#(\/[^\r\n]*)$/i.exec(value);
+  const query = new URLSearchParams(match?.[2] || '');
+  const namespace = query.get('namespace') || '';
+  if (!match || query.getAll('namespace').length > 1
+    || (namespace && (namespace.length > 63 || !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(namespace)))) {
+    throw new Error('借用菜单地址格式错误，请使用 app:应用标识?namespace=命名空间#/路由；namespace 可省略');
+  }
+  return { namespace, appRef: match[1], route: `#${match[3]}` };
 }
 
 // Query parameters do not change menu ownership. Require a path boundary so
@@ -34,11 +39,12 @@ export function getMenuRouteMatchScore(entry: string, route: string) {
     : -1;
 }
 
-export function getAppMenuMatchScore(entry: string, value: string) {
+export function getAppMenuMatchScore(entry: string, value: string, namespace = '') {
   try {
     const target = parseAppMenuDo(value);
     const source = parseAppMenuDo(entry);
-    if (!target || !source || source.appRef !== target.appRef) return -1;
+    if (!target || !source || source.appRef !== target.appRef
+      || (source.namespace || namespace) !== (target.namespace || namespace)) return -1;
     return getMenuRouteMatchScore(source.route, target.route);
   } catch {
     return -1;

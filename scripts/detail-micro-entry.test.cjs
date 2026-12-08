@@ -32,7 +32,7 @@ function microApp() {
 
 function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
   resource = microApp(), targets = {}, role = 'founder', panelGet, k8sGet, reactiveRoute = false, namespace = 'default' } = {}) {
-  const requests = [], starts = [], destroys = [], navigations = [], events = [], messages = [];
+  const requests = [], starts = [], destroys = [], navigations = [], events = [], messages = [], licenseScopes = [];
   const auth = { role, token: 'test-panel-token' };
   const appStore = { topApps: [], hideMenu: false, menu: true, topMenu: false, device: 'desktop' };
   const loadingStore = { loading: false };
@@ -104,7 +104,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
     '@/utils/running-first-pod': { runningFirstPod() {} },
     '@/utils/pod-shell': { podShell() {} },
     '@/utils/app-install-license-info': {
-      createAppLicenseInfoGetter: emptyFactory,
+      createAppLicenseInfoGetter: options => { licenseScopes.push(options); return emptyFactory(); },
       createAppValidator: emptyFactory,
       checkAppAvailability() {},
     },
@@ -177,7 +177,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
     stopWatchers = () => scope.stop();
   }
   ctx.hideAppMenu = ctx.isHideMenu();
-  return { ctx, component, requests, starts, destroys, loadingStore, load, navigations, events, messages, auth, stopWatchers };
+  return { ctx, component, requests, starts, destroys, loadingStore, load, navigations, events, messages, auth, licenseScopes, stopWatchers };
 }
 
 function elements(template, predicate) {
@@ -461,6 +461,7 @@ test('app menu parser preserves route encoding and rejects malformed references'
   const encoded = `${borrowedDo}?filter=a%2Fb%26c%3D1`;
   const parsed = parseAppMenuDo(encoded);
   assert.equal(parsed.appRef, 'w7panel-ckm');
+  assert.equal(parsed.namespace, '');
   assert.equal(parsed.route, '#/upgrade-versions?filter=a%2Fb%26c%3D1');
   assert.equal(parseAppMenuDo('#/versions'), null);
   assert.equal(parseAppMenuDo('https://example.test/#/versions'), null);
@@ -470,6 +471,144 @@ test('app menu parser preserves route encoding and rejects malformed references'
   assert(getAppMenuMatchScore(borrowedDo, `${borrowedDo}/v1/edit`) > 0);
   assert.equal(getAppMenuMatchScore(borrowedDo, 'app:w7panel-ckm#/upgrade-versions-old'), -1);
   assert.equal(getAppMenuMatchScore(borrowedDo, 'app:another#/upgrade-versions'), -1);
+  const qualified = parseAppMenuDo('app:w7panel-seller?namespace=default#/artifact-config?artifactURL=https%3A%2F%2Fexample.test%2Finfo&title=sellerdemo');
+  assert.equal(qualified.appRef, 'w7panel-seller');
+  assert.equal(qualified.namespace, 'default');
+  assert.equal(qualified.route, '#/artifact-config?artifactURL=https%3A%2F%2Fexample.test%2Finfo&title=sellerdemo');
+  assert.equal(parseAppMenuDo('app:w7panel-seller#/config?namespace=page-value').namespace, '');
+  for (const namespace of ['../default', 'Default', 'a/b', 'a'.repeat(64), 'default&namespace=other']) {
+    assert.throws(() => parseAppMenuDo(`app:w7panel-seller?namespace=${namespace}#/config`), /格式错误/);
+  }
+  assert.equal(getAppMenuMatchScore('app:ckm?namespace=default#/home', 'app:ckm?namespace=other#/home'), -1);
+  assert(getAppMenuMatchScore('app:ckm#/home', 'app:ckm?namespace=default#/home/child', 'default') > 0);
+});
+
+test('borrowed menus use an explicit namespace for runtime requests and retain source routing', async () => {
+  const route = '#/artifact-config?artifactURL=https%3A%2F%2Fzpk.fan.b2.sz.w7.com%2Fzpk%2Frespo%2Finfo%2Fseller-demo&title=sellerdemo';
+  const reference = `app:w7panel-seller?namespace=default${route}`;
+  const resource = borrowedSource({ onlyBorrowed: true });
+  resource.metadata.namespace = 'tenant-a';
+  resource.spec.bindings[0].menu[0].do = reference;
+  const seller = ckmMicroApp();
+  seller.metadata.name = 'w7panel-seller-root';
+  seller.metadata.labels['w7.cc/group-name'] = 'w7panel-seller';
+  seller.spec.frontendUrl = '/assets/seller/';
+  seller.spec.backendUrl = '/panel-api/v1/microapp/w7panel-seller-root/proxy';
+  const scoped = [], dependencies = [];
+  const { ctx, starts, licenseScopes, navigations } = harness({
+    namespace: 'tenant-a', resource, query: { namespace: 'tenant-a' },
+    targets: { 'w7panel-seller': seller },
+    panelGet: (url, options) => {
+      scoped.push({ url, namespace: options?.params?.namespace });
+    },
+    k8sGet: url => {
+      if (url.includes('/namespaces/default/')) {
+        dependencies.push(url);
+        return { data: { items: [] } };
+      }
+    },
+  });
+  await ctx.getData();
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].url, `/assets/seller/${route}`);
+  assert.equal(starts[0].props.url, seller.spec.backendUrl);
+  assert.equal(ctx.namespaceActive, 'tenant-a');
+  assert.equal(ctx.microAppNamespace, 'default');
+  assert.equal(ctx.$route.query.namespace, 'tenant-a');
+  assert.equal(ctx.$route.query.do, reference);
+  for (const url of ['/microapp/w7panel-seller/info', '/microapp/w7panel-seller-root/frontprops', '/static/ckm/status']) {
+    assert(scoped.some(request => request.url === url && request.namespace === 'default'), `${url} must use the target namespace`);
+  }
+  assert.equal(licenseScopes.at(-1).namespace, 'default');
+  assert(dependencies.some(url => decodeURIComponent(url).includes('w7.cc/depends-w7panel-seller=true')));
+  await childNavigation(starts[0])('#/artifact-config/details?filter=a%2Fb%26c');
+  assert.equal(ctx.$route.query.do, 'app:w7panel-seller?namespace=default#/artifact-config/details?filter=a%2Fb%26c');
+  assert.equal(ctx.$route.query.namespace, 'tenant-a');
+  assert.equal(ctx.selectMenu[0], `w7-php:${reference}`);
+  await starts[0].props.openAppMenu('other-app');
+  assert.equal(navigations.at(-1).query.namespace, 'default');
+});
+
+test('same-name providers in different namespaces keep caches and runtimes separate', async () => {
+  const reference = namespace => `app:w7panel-ckm?namespace=${namespace}#/upgrade-versions`;
+  const resource = borrowedSource({ onlyBorrowed: true });
+  resource.metadata.namespace = 'tenant-a';
+  resource.spec.bindings[0].menu = [
+    { title: 'Default', do: reference('default'), is_default: 1 },
+    { title: 'Tenant', do: reference('tenant-b') },
+  ];
+  const lookups = [];
+  const { ctx, starts, licenseScopes } = harness({
+    namespace: 'tenant-a', resource,
+    panelGet: (url, options) => {
+      if (url !== '/microapp/w7panel-ckm/info') return;
+      const namespace = options?.params?.namespace;
+      lookups.push(namespace);
+      const target = ckmMicroApp();
+      target.metadata.namespace = namespace;
+      target.spec.backendUrl = '/panel-api/v1/microapp/w7panel-ckm-root/proxy';
+      return { data: target };
+    },
+    k8sGet: url => {
+      if (!url.includes('/namespaces/tenant-a/')) return { data: { items: [] } };
+    },
+  });
+  await ctx.getData();
+  const previousChild = childNavigation(starts[0]);
+  await ctx.handelMicroMenu(`w7-php:${reference('tenant-b')}`);
+  assert.equal(starts.length, 2, 'different namespaces must recreate a same-name provider');
+  assert.equal(starts[1].props.url, '/panel-api/v1/namespaces/tenant-b/microapp/w7panel-ckm-root/proxy');
+  assert.equal(licenseScopes.at(-1).namespace, 'tenant-b');
+  assert.equal(ctx.selectMenu[0], `w7-php:${reference('tenant-b')}`);
+  await previousChild('#/stale');
+  assert.equal(ctx.$route.query.do, reference('tenant-b'));
+  await ctx.handelMicroMenu(`w7-php:${reference('default')}`);
+  assert.equal(starts.length, 3);
+  assert.deepEqual(lookups, ['default', 'tenant-b']);
+  assert.equal(licenseScopes.at(-1).namespace, 'default');
+  assert.equal(ctx.namespaceActive, 'tenant-a');
+});
+
+test('unqualified borrowed menus keep using the source namespace', async () => {
+  const resource = borrowedSource({ onlyBorrowed: true });
+  resource.metadata.namespace = 'tenant-a';
+  const lookups = [];
+  const { ctx, starts } = harness({
+    namespace: 'tenant-a', resource,
+    panelGet: (url, options) => {
+      if (url !== '/microapp/w7panel-ckm/info') return;
+      lookups.push(options?.params?.namespace);
+      const target = ckmMicroApp();
+      target.metadata.namespace = 'tenant-a';
+      return { data: target };
+    },
+  });
+  await ctx.getData();
+  assert.deepEqual(lookups, ['tenant-a']);
+  assert.equal(ctx.microAppNamespace, 'tenant-a');
+  assert.equal(starts.length, 1);
+});
+
+test('explicit namespace lookup failures never retry against the source namespace', async () => {
+  for (const message of ['目标应用不存在', '目标信息接口拒绝访问']) {
+    const reference = 'app:w7panel-ckm?namespace=default#/upgrade-versions';
+    const resource = borrowedSource({ onlyBorrowed: true });
+    resource.metadata.namespace = 'tenant-a';
+    resource.spec.bindings[0].menu[0].do = reference;
+    const lookups = [];
+    const { ctx, starts } = harness({
+      namespace: 'tenant-a', resource, targets: { 'w7panel-ckm': ckmMicroApp() },
+      panelGet: (url, options) => {
+        if (url !== '/microapp/w7panel-ckm/info') return;
+        lookups.push(options?.params?.namespace);
+        throw new Error(message);
+      },
+    });
+    await ctx.getData();
+    assert.deepEqual(lookups, ['default']);
+    assert.equal(ctx.microError, message);
+    assert.equal(starts.length, 0);
+  }
 });
 
 test('a default borrowed menu starts only the provider and stores the entire target in do', async () => {
