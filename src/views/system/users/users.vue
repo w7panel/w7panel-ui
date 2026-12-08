@@ -28,7 +28,6 @@
                         </template>
                     </a-table-column>
 
-                    <a-table-column title="命名空间" data-index="namespace" />
                     <a-table-column title="权限" >
                         <template #cell="{record}">
                             <span
