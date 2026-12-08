@@ -1230,7 +1230,7 @@ export default {
                             if(!this.hasOwn(envs,param)) return group;
                             const value = String(envs[param] ?? '');
                             const autoSSL = envs['domainGroups.'+group.param+'.autoSSL'];
-                            return {...group, host: domainHost(value), hostLocked: true, inheritDefault: false, autoSSL: group.forceSSL || (autoSSL != null ? String(autoSSL) === 'true' : /^https:\/\//i.test(value)), dnsProfileId: envs['domainGroups.'+group.param+'.dnsProfileId'] || group.dnsProfileId};
+                            return {...group, host: domainHost(value), hostLocked: true, inheritDefault: false, autoSSL: !group.sslPassthrough && (group.forceSSL || (autoSSL != null ? String(autoSSL) === 'true' : /^https:\/\//i.test(value))), dnsProfileId: envs['domainGroups.'+group.param+'.dnsProfileId'] || group.dnsProfileId};
                         });
     
                         if(data.preSubPath){ f.preSubPath = data.preSubPath; }
@@ -1610,7 +1610,7 @@ export default {
         syncConsoleDomainGroup(){
             const root = this.form.forms?.[0];
             if(!this.configConsole.isConsole || !this.configConsole.isSelect || !this.form.fullDomain || !root?.domainGroups?.length) return;
-            root.domainGroups[0] = {...root.domainGroups[0],host:domainHost(this.form.ingressHost),autoSSL:root.domainGroups[0].forceSSL || this.form.auto_ssl,dnsProfileId:this.form.dnsProfileId || root.domainGroups[0].dnsProfileId,autoResolve:!!this.form.autoResolve};
+            root.domainGroups[0] = {...root.domainGroups[0],host:domainHost(this.form.ingressHost),autoSSL:!root.domainGroups[0].sslPassthrough && (root.domainGroups[0].forceSSL || this.form.auto_ssl),dnsProfileId:this.form.dnsProfileId || root.domainGroups[0].dnsProfileId,autoResolve:!!this.form.autoResolve};
         },
         syncInheritedDomainGroups(){
             this.syncConsoleDomainGroup();

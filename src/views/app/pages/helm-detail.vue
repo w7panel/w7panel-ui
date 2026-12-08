@@ -259,18 +259,21 @@ export default {
         toApp(row){
             this.$router.push({
                 name: 'app-detail-detail',
+                query: {namespace:this.namespaceActive},
                 params:{...this.$route.params, id:row.name, kind:row.kind.toLowerCase()+'s'}
             });
         },
         toFile(row){
             this.$router.push({
                 name: 'app-detail-files',
+                query: {namespace:this.namespaceActive},
                 params:{...this.$route.params, id:row.name, kind:row.kind.toLowerCase()+'s'}
             });
         },
         toDomain(row){
             this.$router.push({
                 name: 'app-detail-domain',
+                query: {namespace:this.namespaceActive},
                 params:{...this.$route.params, id:row.name, kind:row.kind.toLowerCase()+'s'}
             });
         },

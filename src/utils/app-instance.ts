@@ -6,11 +6,11 @@ export function applicationDialogURL(data: any, token = '') {
  return `/dialog/appgroup/${encodeURIComponent(data.appgroup)}/micro?${query}`;
 }
 
-// Keep the namespace when navigating between pages of the same installed application.
-export function applicationRouteNamespace(to: any, from: any) {
+// Application URLs without an explicit namespace always address the default space.
+export function applicationRouteNamespace(to: any) {
  const group = to?.params?.group;
  if (!group) return '';
- const value = to.query?.namespace ?? (group === from?.params?.group ? from?.query?.namespace : '');
+ const value = to.query?.namespace === undefined ? 'default' : to.query.namespace;
  return typeof value === 'string' && /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(value) && value.length <= 63 ? value : '';
 }
 

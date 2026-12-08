@@ -12,7 +12,8 @@ export function createDomainGroups(ingress = [], values = {}, saved = [], _white
     const definitions = named.length ? named.map((group, index) => ({
         param: group.domainParam, valueParam: group.domainParam,
         title: group.name || '域名', required: typeof group.required === 'boolean' ? group.required : index === 0,
-        forceSSL: !!group.autoSSL,
+        sslPassthrough: !!group.sslPassthrough,
+        forceSSL: !group.sslPassthrough && !!group.autoSSL,
     })) : app.requireDomain ? [{
         param: 'default', valueParam: legacyParam?.name || 'DOMAIN_URL', title: '默认域名',
         required: !!app.requireDomainForce, forceSSL: !!app.requireDomainHttps,
@@ -32,7 +33,7 @@ export function createDomainGroups(ingress = [], values = {}, saved = [], _white
         return {
             ...definition,
             host,
-            autoSSL: definition.forceSSL || (prior ? !!prior.autoSSL : savedSSL != null ? String(savedSSL) === 'true' : /^https:\/\//i.test(value)),
+            autoSSL: !definition.sslPassthrough && (definition.forceSSL || (prior ? !!prior.autoSSL : savedSSL != null ? String(savedSSL) === 'true' : /^https:\/\//i.test(value))),
             dnsProfileId: prior?.dnsProfileId || '',
             autoResolve: !!prior?.autoResolve,
             inheritDefault,
@@ -50,7 +51,7 @@ export function syncDefaultDomainGroups(forms = []) {
     for (const form of forms.slice(1)) {
         for (const group of form.domainGroups || []) {
             if (group.param !== 'default' || !group.inheritDefault) continue;
-            Object.assign(group, { host: source.host, autoSSL: group.forceSSL || source.autoSSL, dnsProfileId: source.dnsProfileId, autoResolve: source.autoResolve });
+            Object.assign(group, { host: source.host, autoSSL: !group.sslPassthrough && (group.forceSSL || source.autoSSL), dnsProfileId: source.dnsProfileId, autoResolve: source.autoResolve });
         }
     }
 }
@@ -61,8 +62,8 @@ export function domainGroupError(group) {
     const labels = group.host.replace(/^\*\./, '').split('.');
     if (group.host.length > 253 || labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return '域名格式不正确';
     if (group.allowedZones?.length && !group.allowedZones.some(zone => group.host.toLowerCase().endsWith(`.${zone}`) || group.host.toLowerCase() === zone)) return '域名不在允许的域名列表中';
-    if (group.forceSSL && group.autoSSL === false) return '此域名必须启用自动 SSL';
-    if ((group.autoSSL || group.forceSSL) && group.host.startsWith('*.') && !group.dnsProfileId) return '请选择 DNS 配置';
+    if (!group.sslPassthrough && group.forceSSL && group.autoSSL === false) return '此域名必须启用自动 SSL';
+    if (!group.sslPassthrough && (group.autoSSL || group.forceSSL) && group.host.startsWith('*.') && !group.dnsProfileId) return '请选择 DNS 配置';
     return '';
 }
 
@@ -73,5 +74,5 @@ export function domainGroupEnvs(groups = []) {
 
 export function domainBindings(groups = []) {
     groups = groups ?? [];
-    return groups.map(group => ({ param: group.param, host: group.host, autoSSL: !!(group.autoSSL || group.forceSSL), dnsProfileId: group.dnsProfileId || '' }));
+    return groups.map(group => ({ param: group.param, host: group.host, autoSSL: !group.sslPassthrough && !!(group.autoSSL || group.forceSSL), dnsProfileId: group.sslPassthrough ? '' : group.dnsProfileId || '' }));
 }

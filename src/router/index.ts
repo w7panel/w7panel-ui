@@ -162,7 +162,7 @@ router.beforeEach(async (to, from, next) => {
     }
   }
 
-  const applicationNamespace = applicationRouteNamespace(to, from);
+  const applicationNamespace = applicationRouteNamespace(to);
   if (to.params.group && to.query.namespace !== undefined && !applicationNamespace) {
     next(false);
     return;

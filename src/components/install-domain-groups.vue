@@ -14,8 +14,11 @@
                     </a-tab-pane>
                 </a-tabs>
                 <div v-if="selectedGroup" class="df ai-c" style="width:100%">
-                    <a-input v-model="selectedGroup.host" :disabled="domainLocked" placeholder="请输入完整域名" @change="changed" />
-                    <wildcard-auto-ssl class="ml-10" style="white-space: nowrap;" v-model="selectedGroup.autoSSL" v-model:profile-id="selectedGroup.dnsProfileId" v-model:auto-resolve="selectedGroup.autoResolve" :disabled="domainLocked" :required="selectedGroup.forceSSL" :host="selectedGroup.host" :namespace="namespace" @update:model-value="changed" />
+                    <a-input v-model="selectedGroup.host" :disabled="domainLocked" placeholder="请输入完整域名" @change="changed">
+                        <template #prepend>{{ domainScheme }}</template>
+                    </a-input>
+                    <a-checkbox v-if="selectedGroup.sslPassthrough" class="ml-10" style="white-space: nowrap;" :model-value="true" disabled>SSL透传</a-checkbox>
+                    <wildcard-auto-ssl class="ml-10" style="white-space: nowrap;" v-model="selectedGroup.autoSSL" v-model:profile-id="selectedGroup.dnsProfileId" v-model:auto-resolve="selectedGroup.autoResolve" :disabled="domainLocked || selectedGroup.sslPassthrough" :required="selectedGroup.forceSSL && !selectedGroup.sslPassthrough" :host="selectedGroup.host" :namespace="namespace" @update:model-value="changed" />
                 </div>
                 <a-alert v-if="error" class="domain-group-error" type="error">{{ error }}</a-alert>
             </div>
@@ -34,6 +37,7 @@ const error = ref('');
 const groups = computed(() => props.modelValue ?? []);
 const activeGroup = ref('');
 const selectedGroup = computed(() => groups.value.find(group => group.param === activeGroup.value) || groups.value[0]);
+const domainScheme = computed(() => selectedGroup.value?.sslPassthrough || selectedGroup.value?.autoSSL || selectedGroup.value?.forceSSL ? 'https://' : 'http://');
 const domainLocked = computed(() => !!selectedGroup.value && (selectedGroup.value.hostLocked || (props.primaryLocked && selectedGroup.value.param === 'default') || selectedGroup.value.inheritDefault));
 watch(() => groups.value.map(group => group.param), params => {
     if (!params.includes(activeGroup.value)) activeGroup.value = params[0] || '';

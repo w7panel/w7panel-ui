@@ -654,6 +654,7 @@ export default {
                 return {
                     name: 'group-helm-detail',
                     params: {group},
+                    query: {namespace:this.namespaceActive},
                 };
             }
             const currentApp = this.applist.find(item=>
@@ -664,6 +665,7 @@ export default {
                 return {
                     name: 'app-detail-detail',
                     params: {group, kind:app.kind, id:app.name},
+                    query: {namespace:this.namespaceActive},
                 };
             }
             return {name:getAppGroupListRouteName(this.appManifestType)};
@@ -1491,7 +1493,7 @@ export default {
                 this.$router.push({
                     name: this.isMicroEntry ? 'topapp-micro' : 'group-micro',
                     params: {...this.$route.params, group:this.getNavigationGroup()},
-                    query,
+                    query: {...query, namespace:this.namespaceActive},
                 });
             }
         },
@@ -1683,13 +1685,13 @@ export default {
             if(!this.isMicroPage){return}
             if(this.isMicroEntry){return}
             if(this.isHelmApp){
-                this.$router.push({path:'/app/appgroup/'+ this.$route.params.group+'/helm/detail'}).then(()=>{
+                this.$router.push({path:'/app/appgroup/'+ this.$route.params.group+'/helm/detail', query:{namespace:this.namespaceActive}}).then(()=>{
                     this.selectMenu = [this.$route.meta.routekey]
                 });
                 return;
             }
             let app = this.applist.find(i=>!i.isHelm)
-            this.$router.push({name:'app-detail',params:{group:this.$route.params.group, id:app?.name, kind:app?.kind}}).then(()=>{
+            this.$router.push({name:'app-detail',params:{group:this.$route.params.group, id:app?.name, kind:app?.kind}, query:{namespace:this.namespaceActive}}).then(()=>{
                 this.selectMenu = [this.$route.meta.routekey]
             });
         },
@@ -1769,6 +1771,7 @@ export default {
             if(this.isHelmPage){
                 this.$router.push({
                     name: 'group-helm',
+                    query: {namespace:this.namespaceActive},
                     params: {
                         ...this.$route.params,
                         group: applistItem.groupName,
@@ -1781,6 +1784,7 @@ export default {
                 let item = this.applist.find(i=>i.key==v);
                 this.$router.push({
                     name: 'app-detail-detail',
+                    query: {namespace:this.namespaceActive},
                     params:{
                         ...this.$route.params,
                         group: item.groupName,
@@ -1814,6 +1818,7 @@ export default {
                     if(this.appname=='helm-'+item.groupName){
                         await this.$router.push({
                             name: 'group-helm',
+                            query: {namespace:this.namespaceActive},
                             params: {
                                 ...this.$route.params,
                                 group: this.applist[0].groupName,
@@ -1845,6 +1850,7 @@ export default {
                             if(this.$route.params.id==item.name && this.$route.params.kind==item.kind){
                                 this.appname = '';
                                 this.$router.push({
+                                    query: {namespace:this.namespaceActive},
                                     params:{
                                         kind: '',
                                         id: '',
@@ -2114,7 +2120,7 @@ export default {
                     if(!this.isMicroPage && !this.isAppDirectPage && !this.appname && (!this.$route.params.kind || !this.$route.params.id)){
                         let app = this.applist.find(i=>i.kind&&i.name);
                         this.appname = app.kind + app.name;
-                        this.$router.push({params:{
+                        this.$router.push({query:{namespace:this.namespaceActive}, params:{
                             kind: app.kind,
                             id: app.name,
                         }}).then(()=>{
@@ -2169,7 +2175,7 @@ export default {
                     id: app?.name,
                 };
             }
-            this.$router.push({name:val, params});
+            this.$router.push({name:val, params, query:{namespace:this.namespaceActive}});
         },
         toCopy(){
             if(!this.copying){
