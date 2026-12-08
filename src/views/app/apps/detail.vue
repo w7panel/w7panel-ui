@@ -437,6 +437,9 @@ export default {
         await this.getData();
     },
     computed:{
+        microAppNamespace(){
+            return this.microApp?.metadata?.namespace || this.namespaceActive;
+        },
         isSiteFilesPage(){
             return !!getSiteFilesMenu(this.$route, this.getFlatMicroMenus());
         },
@@ -792,7 +795,7 @@ export default {
             let bestScore = -1;
             for(const menu of this.getFlatMicroMenus()){
                 if(microAppName && menu.microAppName !== microAppName){ continue; }
-                const score = getAppMenuMatchScore(menu.do, value);
+                const score = getAppMenuMatchScore(menu.do, value, this.namespaceActive);
                 if(score > bestScore){ best = menu; bestScore = score; }
             }
             return best;
@@ -808,7 +811,11 @@ export default {
             // example via a breadcrumb). `do` still identifies its provider.
             const target = parseAppMenuDo(value);
             return this.getFlatMicroMenus().find(menu=>{
-                try { return parseAppMenuDo(menu.do)?.appRef === target?.appRef; }
+                try {
+                    const source = parseAppMenuDo(menu.do);
+                    return source && target && source.appRef === target.appRef
+                        && (source.namespace || this.namespaceActive) === (target.namespace || this.namespaceActive);
+                }
                 catch { return false; }
             });
         },
@@ -817,12 +824,12 @@ export default {
             const target = parseAppMenuDo(this.menuActive);
             if(/^https?:\/\//i.test(route)){ return ''; }
             const childRoute = route.startsWith('#/') ? route : `#/${route.replace(/^[#/]+/, '')}`;
-            return `app:${target.appRef}${childRoute}`;
+            return `app:${target.appRef}${target.namespace ? `?namespace=${encodeURIComponent(target.namespace)}` : ''}${childRoute}`;
         },
-        getMicroAppScope(){
-            return [this.namespaceActive, this.entryGroup, getK8sinfo()?.['w7.cc/role'], getToken()].join('\n');
+        getMicroAppScope(namespace = this.namespaceActive){
+            return [namespace, this.entryGroup, getK8sinfo()?.['w7.cc/role'], getToken()].join('\n');
         },
-        loadBorrowedMicroApp(appRef){
+        loadBorrowedMicroApp(appRef, namespace = this.namespaceActive){
             const scope = this.getMicroAppScope();
             if(scope !== this.borrowedMicroAppScope){
                 this.borrowedMicroAppScope = scope;
@@ -831,17 +838,18 @@ export default {
             }
             const cache = this.borrowedMicroAppCache;
             const requests = this.borrowedMicroAppRequests;
-            if(Object.prototype.hasOwnProperty.call(cache, appRef)){ return Promise.resolve(cache[appRef]); }
-            if(Object.prototype.hasOwnProperty.call(requests, appRef)){ return requests[appRef]; }
-            requests[appRef] = panelApi.get(`/microapp/${encodeURIComponent(appRef)}/info`, {noAlert:true,params:{namespace:this.namespaceActive}}).then(res=>{
+            const key = `${namespace}/${appRef}`;
+            if(Object.prototype.hasOwnProperty.call(cache, key)){ return Promise.resolve(cache[key]); }
+            if(Object.prototype.hasOwnProperty.call(requests, key)){ return requests[key]; }
+            requests[key] = panelApi.get(`/microapp/${encodeURIComponent(appRef)}/info`, {noAlert:true,params:{namespace}}).then(res=>{
                 const item = res?.data;
                 if(!item?.metadata?.name || item.metadata.deletionTimestamp || !item?.spec?.frontendUrl){
                     throw new Error('目标应用不可用或未配置前端入口');
                 }
-                cache[appRef] = item;
+                cache[key] = item;
                 return item;
-            }).finally(()=>{ delete requests[appRef]; });
-            return requests[appRef];
+            }).finally(()=>{ delete requests[key]; });
+            return requests[key];
         },
         async activateBorrowedMenu(value, {initial = false, push = false, navigate = true, fromRoute = false} = {}){
             const navigationId = navigate ? ++this.microNavigationId : this.microNavigationId;
@@ -863,7 +871,7 @@ export default {
                 const sourceBinding = menu
                     ? this.roles.find(role=>role.menus?.some(item=>this.findMenuInTree(item, menu.key)))?.name || ''
                     : '';
-                const item = await this.loadBorrowedMicroApp(target.appRef);
+                const item = await this.loadBorrowedMicroApp(target.appRef, target.namespace || this.namespaceActive);
                 if(this.microDisposed || navigationId !== this.microNavigationId){ return; }
                 const binding = resolveAppMenuBinding(item, getK8sinfo()?.['w7.cc/role'] || '', sourceBinding);
                 // Once the provider configuration is applied, retaining the old
@@ -887,7 +895,7 @@ export default {
                 if(this.microDisposed || navigationId !== this.microNavigationId || !navigate){ return; }
                 const shouldReinitialize = initial || !this.microRuntimeStarted || this.wujieInitPromise
                     || previousMicroAppName !== this.activeMicroAppName || previousBinding !== binding
-                    || this.microRuntimeScope !== this.getMicroAppScope()
+                    || this.microRuntimeScope !== this.getMicroAppScope(this.microAppNamespace)
                     || previousBaseUrl !== this.getMicroAppBaseUrl() || previousLoadMode !== this.info.load_mode
                     || this.isExternalMenuRoute(previousMenu);
                 if(shouldReinitialize){
@@ -1167,6 +1175,7 @@ export default {
             const signature = [
                 navigationId,
                 this.activeMicroAppName,
+                this.microAppNamespace,
                 this.getMenuBindingName(this.selectMenu?.[0] || this.menuActive),
                 this.menuActive || '',
                 this.getMicroAppBaseUrl(),
@@ -1235,12 +1244,13 @@ export default {
         async _wujieInit(){
             if(this.microDisposed){ return; }
             const navigationId = this.microNavigationId;
+            const namespace = this.microAppNamespace;
             const isCurrent = () => !this.microDisposed && navigationId === this.microNavigationId;
             
             const {data} = await panelApi.get("/static/"+ this.extra.identifie +"/status",{params:{
                 version: this.extra.version,
                 releaseName: this.extra.releaseName,
-                namespace: this.namespaceActive,
+                namespace,
             }}).then(res=>{
                 if(isCurrent()){ this.downOk = res.data?.status !== 'no_download'; }
                 return res;
@@ -1270,17 +1280,17 @@ export default {
             if(!isCurrent()){ return; }
             const frontProps = await loadWujieSystemProps(panelApi, {
                 name: this.activeMicroAppName,
-                namespace: this.namespaceActive,
+                namespace,
                 appgroup: this.appGroupName,
             });
             if(!isCurrent()){ return; }
             const microappName = this.activeMicroAppName;
             const appGroupName = this.appGroupName;
-            const reverseDependentApps = await this.loadReverseDependentApps(appGroupName).catch(()=>[]);
+            const reverseDependentApps = await this.loadReverseDependentApps(appGroupName, namespace).catch(()=>[]);
             if(!isCurrent()){ return; }
             const getAppLicenseInfo = createAppLicenseInfoGetter({
                 currentAppgroup: appGroupName,
-                namespace: this.namespaceActive,
+                namespace,
             });
             const validateApp = createAppValidator(getAppLicenseInfo);
             const bindings = this.microApp?.spec?.bindings || [];
@@ -1298,8 +1308,8 @@ export default {
                     noAlert: true,
                 }).then(res=>res.data);
             };
-            const proxyBackendUrl = getWujieProxyBackendUrl(namespaceMicroAppBackend(this.info.backendUrl, this.namespaceActive));
-            const runtimeScope = this.getMicroAppScope();
+            const proxyBackendUrl = getWujieProxyBackendUrl(namespaceMicroAppBackend(this.info.backendUrl, namespace));
+            const runtimeScope = this.getMicroAppScope(namespace);
             const props = createWujieProps(frontProps, {
                 url: proxyBackendUrl,
                 Authorization: 'Basic '+ btoa(this.info.username+':'+this.info.password),
@@ -1312,7 +1322,7 @@ export default {
                     ? { getSitePanelUrl: (view) => {
                         if(this.microDisposed || runtimeGeneration !== this.microRuntimeGeneration
                             || microappName !== this.activeMicroAppName) throw new Error('站点上下文已变化，请刷新后重试');
-                        return sitePanelUrl(window.location.href, appGroupName, this.namespaceActive, view, getToken());
+                        return sitePanelUrl(window.location.href, appGroupName, namespace, view, getToken());
                     } } : {}),
                 microappName,
                 registerSiteFileLeaveGuard: (handler) => {
@@ -1333,13 +1343,13 @@ export default {
                 panelProxy: createPanelProxy(),
                 openAppMenu: (groupName) => {
                     if(!/^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$/.test(groupName)) throw new Error('应用名称不合法');
-                    return this.$router.push({ name: 'topapp-micro', params: { group: groupName } });
+                    return this.$router.push({ name: 'topapp-micro', params: { group: groupName }, query: {namespace} });
                 },
                 navigateMicro: (payload) => this.navigateMicro(payload),
                 restartMicroApp: (payload) => this.navigateMicro(payload),
             }, {
                 overrides: ['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie)
-                    ? { namespace: this.namespaceActive } : {},
+                    ? { namespace } : {},
             });
             appendWujieModalHandles(props, () => this.$refs.wujieModals, {
                 getAppLicenseInfo,
@@ -1540,7 +1550,7 @@ export default {
         },
         loadMicroApps(groupName){
             return loadVisibleAppGroupContext(k8sproxy, this.namespaceActive, groupName).then(context=>{
-                this.reverseDependentAppCache[groupName] = context?.reverseDependentApps || [];
+                this.reverseDependentAppCache[`${this.namespaceActive}/${groupName}`] = context?.reverseDependentApps || [];
                 const resources = context?.microApps || [];
                 const result = [];
                 const names = new Set();
@@ -1592,26 +1602,27 @@ export default {
         loadMicroApp(groupName){
             return this.loadMicroApps(groupName).then(items=>items[0] || null);
         },
-        loadReverseDependentApps(appGroupName){
+        loadReverseDependentApps(appGroupName, namespace = this.namespaceActive){
             if(!appGroupName){return Promise.resolve([])}
-            if(Object.prototype.hasOwnProperty.call(this.reverseDependentAppCache, appGroupName)){
-                return Promise.resolve(this.reverseDependentAppCache[appGroupName]);
+            const key = `${namespace}/${appGroupName}`;
+            if(Object.prototype.hasOwnProperty.call(this.reverseDependentAppCache, key)){
+                return Promise.resolve(this.reverseDependentAppCache[key]);
             }
-            if(this.reverseDependentAppRequests[appGroupName]){
-                return this.reverseDependentAppRequests[appGroupName];
+            if(this.reverseDependentAppRequests[key]){
+                return this.reverseDependentAppRequests[key];
             }
             const request = loadMicroAppReverseDependentApps(
                 k8sproxy,
-                this.namespaceActive,
+                namespace,
                 appGroupName,
             ).then(items=>{
                 const reverseDependentApps = items || [];
-                this.reverseDependentAppCache[appGroupName] = reverseDependentApps;
+                this.reverseDependentAppCache[key] = reverseDependentApps;
                 return reverseDependentApps;
             }).finally(()=>{
-                delete this.reverseDependentAppRequests[appGroupName];
+                delete this.reverseDependentAppRequests[key];
             });
-            this.reverseDependentAppRequests[appGroupName] = request;
+            this.reverseDependentAppRequests[key] = request;
             return request;
         },
         getMenu(microApps){

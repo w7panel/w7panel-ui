@@ -2,6 +2,8 @@
 
 基于 Vue 3 + TypeScript + Arco Design 的 Kubernetes 云原生应用管理平台前端。
 
+MicroApp 的 `app:` 借用菜单支持 `app:应用标识?namespace=目标空间#/路由`，未指定 namespace 时沿用来源应用空间。目标信息、frontprops、静态资源、后端代理和运行缓存按目标空间定位，宿主页面仍保留来源应用上下文，`#` 后的页面参数保持原样。接入示例见[微应用接入](../docs/src/development/frontend/microapps.md)。
+
 制品安装进度和日志按 AppGroup 部署记录中每个 Job 的实际 namespace 查询 Job、Pod、事件与日志；应用和 AppGroup 使用应用目标 namespace，两者可以不同。
 
 应用管理按 AppGroup 的 `metadata.labels["w7.cc/manifest-type"]` 分页展示：普通“应用列表”排除 `tradition`、`system-image` 和 `cloud-desktop`，`tradition` 在“传统应用”管理，`system-image` 在“轻量虚拟机”管理，`cloud-desktop` 在“轻云桌面”管理；没有类型标签或尚未独立管理的其他类型仍由普通应用列表兜底展示。专用制品市场、制品安装完成后的“返回列表”，以及安装页和应用详情面包屑都会按入口或当前应用类型返回对应列表。网关插件 AppGroup（`gateway-plugin`）只在网关插件页面管理，不在顶部菜单、应用直达和普通应用列表中展示；应用插件 AppGroup（`app-plugin`）的功能会聚合到所依赖的传统应用中，同样不在应用列表中单独展示。
