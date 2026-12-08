@@ -61,7 +61,7 @@ import dayjs from 'dayjs';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer, isWildcardHost } from '@/utils/wildcard-ssl';
 import { REQUIRE_HTTPS_ANNOTATION } from '@/utils/w7panel-resource';
-import { TLS_ROUTE, TLS_SERVICE, TLS_PORT, TLS_RESTORE, saveTLSCertificate, clearIngressCertificate, restoreIngressCertificate, createTLSRoute, waitForTLSRoute, rollbackTLSRoute, deleteTLSRoute } from '@/utils/tls-route';
+import { TLS_ROUTE } from '@/utils/tls-route';
 
 const AUTO_SSL_ISSUER = 'w7-letsencrypt-prod';
 const AUTO_SSL_RENEW_BEFORE = '30m';
@@ -627,95 +627,29 @@ export default {
         async submitPassthrough(selected, ingress){
             if(!ingress?.metadata?.uid){ this.$message.error('未找到已同步的域名 Ingress'); return; }
             const namespace = this.namespaceActive;
-            const isChild = !!selected.parent;
-            const parent = isChild ? await this.fetchIngress(selected.parent).catch(()=>null) : null;
-            const children = isChild ? this.parseChildren(parent) : [];
-            const child = isChild ? children.find(item=>`${selected.parent}-${item.name}`===selected.name) : null;
-            if(isChild && (!parent || !child)){ this.$message.error('未找到子域名配置'); return; }
-            if(isChild && ingress.spec.rules?.[0]?.host!==child.host){ this.$message.error('子域名 Ingress 尚未同步完成，请稍后重试'); return; }
-            let routeChange;
-            let priorChildIngress;
-            let priorRootIngress;
-            let parentUpdated = false;
-            try {
-                if(this.tlsForm.passthrough){
-                    routeChange = await createTLSRoute(ingress);
-                    await waitForTLSRoute(ingress, routeChange);
-                    if(isChild){
-                        child.tlsRestore = child.tlsRestore || JSON.stringify({
-                            ...JSON.parse(saveTLSCertificate(ingress)), autoSsl: child.autoSsl,
-                            dnsProfileId: child.dnsProfileId, dnsGrant: child.dnsGrant,
-                        });
-                        child.tlsRoute = 'passthrough';
-                        delete child.tlsService;
-                        delete child.tlsPort;
-                        child.autoSsl = false;
-                    }else{
-                        const update = JSON.parse(JSON.stringify(ingress));
-                        update.metadata.annotations ||= {};
-                        update.metadata.annotations[TLS_RESTORE] ||= saveTLSCertificate(ingress);
-                        update.metadata.annotations[TLS_ROUTE] = 'passthrough';
-                        delete update.metadata.annotations[TLS_SERVICE];
-                        delete update.metadata.annotations[TLS_PORT];
-                        clearIngressCertificate(update);
-                        await k8sproxy.put(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${ingress.metadata.name}`, update);
-                    }
-                }else if(isChild){
-                    const restored = child.tlsRestore ? JSON.parse(child.tlsRestore) : {};
-                    priorChildIngress = JSON.parse(JSON.stringify(ingress));
-                    const updated = JSON.parse(JSON.stringify(ingress));
-                    restoreIngressCertificate(updated, child.tlsRestore);
-                    updated.metadata.annotations[TLS_ROUTE] = 'termination';
-                    delete updated.metadata.annotations[TLS_SERVICE];
-                    delete updated.metadata.annotations[TLS_PORT];
-                    delete updated.metadata.annotations[TLS_RESTORE];
-                    await k8sproxy.put(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${ingress.metadata.name}`, updated);
-                    child.tlsRoute = 'termination';
-                    child.autoSsl = restored.autoSsl || false;
-                    child.dnsProfileId = restored.dnsProfileId || '';
-                    child.dnsGrant = restored.dnsGrant || '';
-                    delete child.tlsService;
-                    delete child.tlsPort;
-                }else{
-                    priorRootIngress = JSON.parse(JSON.stringify(ingress));
-                    const update = JSON.parse(JSON.stringify(ingress));
-                    restoreIngressCertificate(update, update.metadata.annotations?.[TLS_RESTORE]);
-                    update.metadata.annotations[TLS_ROUTE] = 'termination';
-                    delete update.metadata.annotations[TLS_SERVICE];
-                    delete update.metadata.annotations[TLS_PORT];
-                    delete update.metadata.annotations[TLS_RESTORE];
-                    await k8sproxy.put(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${ingress.metadata.name}`, update);
-                }
-                if(isChild){
-                    await k8sproxy.patch(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${selected.parent}`, {
+            const mode = this.tlsForm.passthrough ? 'passthrough' : 'termination';
+            try{
+                if(selected.parent){
+                    const parent = await this.fetchIngress(selected.parent);
+                    const children = this.parseChildren(parent);
+                    const child = children.find(item=>`${selected.parent}-${item.name}`===selected.name);
+                    if(!child){ throw new Error('未找到子域名配置'); }
+                    if(ingress.spec.rules?.[0]?.host!==child.host){ throw new Error('子域名 Ingress 尚未同步完成，请稍后重试'); }
+                    child.tlsRoute = mode;
+                    const {data} = await k8sproxy.patch(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${selected.parent}`, {
                         metadata: { annotations: { 'w7.cc/child-hosts': JSON.stringify(children) } },
                     }, { headers: { 'Content-Type': 'application/merge-patch+json' } });
-                    parentUpdated = true;
-                    this.updateLocalChildren(selected.parent, children);
+                    this.updateLocalChildren(selected.parent, this.parseChildren(data));
+                }else{
+                    await k8sproxy.patch(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${ingress.metadata.name}`, {
+                        metadata: { annotations: { [TLS_ROUTE]: mode } },
+                    }, { headers: { 'Content-Type': 'application/merge-patch+json' } });
                 }
-                if(!this.tlsForm.passthrough){ await deleteTLSRoute(ingress); }
                 this.$message.success('操作成功');
                 this.tlsForm.show = false;
                 this.$emit('success');
                 this.externalOnSuccess?.();
             }catch(error){
-                if(routeChange) await rollbackTLSRoute(ingress, routeChange).catch(()=>{});
-                if(priorChildIngress && !parentUpdated){
-                    const latest = await this.fetchIngress(ingress.metadata.name).catch(()=>null);
-                    if(latest){
-                        latest.spec = priorChildIngress.spec;
-                        latest.metadata.annotations = priorChildIngress.metadata.annotations;
-                        await k8sproxy.put(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${ingress.metadata.name}`, latest).catch(()=>{});
-                    }
-                }
-                if(priorRootIngress){
-                    const latest = await this.fetchIngress(ingress.metadata.name).catch(()=>null);
-                    if(latest){
-                        latest.spec = priorRootIngress.spec;
-                        latest.metadata.annotations = priorRootIngress.metadata.annotations;
-                        await k8sproxy.put(`/apis/networking.k8s.io/v1/namespaces/${namespace}/ingresses/${ingress.metadata.name}`, latest).catch(()=>{});
-                    }
-                }
                 this.$message.error(error?.response?.data?.message || error?.message || 'SSL 透传保存失败');
             }
         },

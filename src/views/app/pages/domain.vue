@@ -628,7 +628,7 @@ import CryptoJS  from 'crypto-js';
 import shortuuid from 'short-uuid';
 import domainParseAlert from '@/components/domain-parse-alert.vue';
 import domainCert from '@/components/domain-cert.vue';
-import { TLS_ROUTE, TLS_SERVICE, TLS_PORT, createTLSRoute, waitForTLSRoute, rollbackTLSRoute, updateSavedTLSHost } from '@/utils/tls-route';
+import { TLS_ROUTE, TLS_SERVICE, TLS_PORT } from '@/utils/tls-route';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
 import { filterAppGroupWorkloadItems } from '@/utils/appgroup';
@@ -1843,13 +1843,11 @@ export default {
                 if(this.domainForm.name){
                     let data = this.dataList.find(i=>i?.metadata?.name==this.domainForm.name)
                     if(!data || !data.spec){return}
-                    const originalIngress = data;
                     data = JSON.parse(JSON.stringify(data))
 
                     if(!data.spec.rules){return}
 
                     data.spec.rules[0].host = fullDomain;
-                    if(data.metadata.annotations?.[TLS_ROUTE]==='passthrough') updateSavedTLSHost(data, fullDomain);
                     data.metadata.annotations = data.metadata.annotations || {};
                     if(data.metadata.annotations[TLS_ROUTE]!=='passthrough' && (this.domainForm.forceSSL || data.metadata.annotations[REQUIRE_HTTPS_ANNOTATION]==='true')){
                         this.domainForm.auto_ssl = true;
@@ -1909,18 +1907,7 @@ export default {
                         }catch{}
                     }
                     if(data.metadata.annotations[TLS_ROUTE]!=='passthrough') await applyWildcardSsl(data, this.domainForm.dnsProfileId);
-                    let routeChange = null;
-                    let updatedIngress;
-                    try {
-                        if(data.metadata.annotations[TLS_ROUTE]==='passthrough' && data.spec.rules[0].host !== originalIngress.spec.rules?.[0]?.host){
-                            routeChange = await createTLSRoute({...data, metadata:{...data.metadata, uid:originalIngress.metadata.uid}});
-                            await waitForTLSRoute(data, routeChange);
-                        }
-                        updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});
-                    } catch(error) {
-                        if(routeChange) await rollbackTLSRoute(data, routeChange).catch(()=>{});
-                        throw error;
-                    }
+                    const updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});
                     return Promise.resolve(updatedIngress).then(async res=>{
                         // 修改子目录 域名 ssl
                         let list = this.dataList.filter(i=>i?.metadata?.labels?.parents==res.data.metadata.name)
