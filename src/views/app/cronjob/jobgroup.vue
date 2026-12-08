@@ -218,7 +218,7 @@
                 placeholder="数量"
               /><span>Mbps</span></div
             >
-            <span class="hint">仅勾选的资源会保存并参与配额限制。</span>
+            <span class="hint">仅勾选的资源参与配额限制；未勾选的已有配额值会保留。</span>
           </div></a-form-item
         >
         <a-form-item label="节点标签"
