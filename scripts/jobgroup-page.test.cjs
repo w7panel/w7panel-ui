@@ -117,3 +117,12 @@ test('task list excludes CronJob execution Jobs but retains logical tasks', () =
   assert.deepEqual(model.taskRows([own, child, manualRun], 'jobs').map((item) => item.name), ['own']);
   assert.deepEqual(model.taskRows([{ metadata: { ...annotated, name: 'cron' } }], 'cronjobs').map((item) => item.name), ['cron']);
 });
+
+test('group page shows measured usage and opens observed Pod YAML', () => {
+  const { model } = pageModel();
+  const current = group({ resourceLimits: { coveredResources: ['cpu'], resources: { cpu: '1' } } });
+  current.status = { resources: { allocated: { cpu: '500m' }, used: { cpu: '250m' }, remaining: { cpu: '500m' } } };
+  assert.equal(model.quotaRows(current)[0].used, '250m');
+  assert.equal(model.resourcePath({ kind: 'Pod', name: 'helm-pod' }), '/api/v1/namespaces/default/pods/helm-pod');
+  assert.match(page, /\['Job', 'CronJob', 'Pod'\]\.includes\(record\.kind\)/);
+});

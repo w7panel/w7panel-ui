@@ -62,9 +62,9 @@
               >{{ placementLabel(currentGroup.spec?.placementStrategy) }}</div
             >
             <div
-              ><small>资源配额（已分配 / 总额 / 剩余 / 待准入）</small
+              ><small>资源配额（已分配 / 实际使用 / 总额 / 剩余 / 待准入）</small
               ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
-                >{{ item.name }}：{{ item.allocated }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}</p
+                >{{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}</p
               ><span v-if="!quotaRows(currentGroup).length">未限制</span></div
             >
             <div
@@ -132,11 +132,11 @@
                       >删除</a-link
                     ></a-popconfirm
                   ><a-link
-                    v-if="!['Job', 'CronJob'].includes(record.kind) && permission.includes('app/jobgroups/edit')"
+                    v-if="!['Job', 'CronJob', 'Pod'].includes(record.kind) && permission.includes('app/jobgroups/edit')"
                     @click="openResourceYaml(record, true)"
                     >编辑</a-link
                   ><a-popconfirm
-                    v-if="!['Job', 'CronJob'].includes(record.kind) && permission.includes('app/jobgroups/delete')"
+                    v-if="!['Job', 'CronJob', 'Pod'].includes(record.kind) && permission.includes('app/jobgroups/delete')"
                     content="确定删除该关联资源吗？"
                     @ok="deleteResource(record)"
                     ><a-link class="ml-10" status="danger">删除</a-link></a-popconfirm
@@ -302,6 +302,7 @@
   ];
 
   const resourcePaths = {
+    Pod: '/api/v1',
     Job: '/apis/batch/v1',
     CronJob: '/apis/batch/v1',
     Deployment: '/apis/apps/v1',
@@ -454,6 +455,7 @@
             (name === 'ingress-bandwidth' ? '下行带宽' : name),
           limit: limits.resources?.[name] ?? '—',
           allocated: group?.status?.resources?.allocated?.[name] ?? '0',
+          used: group?.status?.resources?.used?.[name] ?? '—',
           remaining: group?.status?.resources?.remaining?.[name] ?? '—',
           pending: group?.status?.resources?.pending?.[name] ?? '0',
         }));
