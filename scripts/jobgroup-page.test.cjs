@@ -7,7 +7,14 @@ const script = page.match(/<script>([\s\S]*?)<\/script>/)[1]
   .replace(/^\s*import .*;\s*$/gm, '')
   .replace('export default', 'return');
 let saved;
-const api = { post: async (_path, group) => { saved = group; }, put: async (_path, group) => { saved = group; } };
+let requestPath;
+let deleteOptions;
+const api = {
+  post: async (_path, group) => { saved = group; },
+  put: async (path, group) => { requestPath = path; saved = group; },
+  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/jobgroup': 'batch' } }, spec: { replicas: 1 } } }),
+  delete: async (path, options) => { requestPath = path; deleteOptions = options; },
+};
 const component = new Function('k8sproxy', 'yamlDrawer', 'cronjobDrawer', 'jobLog', 'useNamespaceStore', 'getPermission', script)(api, {}, {}, {}, () => ({}), () => []);
 
 function pageModel(group) {
@@ -45,29 +52,57 @@ test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit
   assert.equal(saved.spec.queueingStrategy, 'BestEffortFIFO');
 });
 
-test('unchecking the last quota keeps its value in one resourceLimits rule', async () => {
-  const existing = group({ queueingStrategy: 'BestEffortFIFO', resourceLimits: [{ coveredResources: ['pods'], resources: { pods: '2', cpu: '1' } }] });
+test('unchecking a quota removes it from resourceLimits', async () => {
+  const existing = group({ queueingStrategy: 'BestEffortFIFO', resourceLimits: { pods: '2', cpu: '1' } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   model.form.quotas.pods.checked = false;
   await model.saveGroup();
-  assert.deepEqual(saved.spec.resourceLimits, [{ coveredResources: [], resources: { cpu: '1', pods: '2' } }]);
+  assert.deepEqual(saved.spec.resourceLimits, { cpu: '1' });
 });
 
-test('bandwidth split mirrors upstream when disabled and rejects editing multiple rules', async () => {
-  const existing = group({ resourceLimits: [{ coveredResources: ['egress-bandwidth', 'ingress-bandwidth'], resources: { 'egress-bandwidth': '5M', 'ingress-bandwidth': '3M' } }] });
-  const { model, errors } = pageModel(existing);
+test('bandwidth split mirrors upstream when disabled', async () => {
+  const existing = group({ resourceLimits: { 'egress-bandwidth': '5M', 'ingress-bandwidth': '3M' } });
+  const { model } = pageModel(existing);
   model.editGroup(existing);
   assert.equal(model.form.splitBandwidth, true);
   model.form.splitBandwidth = false;
   await model.saveGroup();
-  assert.equal(saved.spec.resourceLimits[0].resources['ingress-bandwidth'], '5M');
+  assert.equal(saved.spec.resourceLimits['ingress-bandwidth'], '5M');
   assert.equal(page.includes('上行带宽'), true);
+});
 
-  model.form.show = false;
-  model.editGroup(group({ resourceLimits: [existing.spec.resourceLimits[0], existing.spec.resourceLimits[0]] }));
-  assert.equal(model.form.show, false);
-  assert.match(errors[0], /仅支持一条/);
+test('associated resources can be edited and deleted in the group page', async () => {
+  const { model, errors } = pageModel();
+  model.selectedName = 'batch';
+  const record = { kind: 'Deployment', name: 'web', uid: 'uid-1' };
+  await model.openResourceYaml(record, true);
+  assert.equal(model.yamlData.editable, true);
+  const changed = structuredClone(model.yamlData.data);
+  changed.spec.replicas = 2;
+  delete changed.metadata.resourceVersion;
+  await model.saveResourceYaml(changed);
+  assert.equal(requestPath, '/apis/apps/v1/namespaces/default/deployments/web');
+  assert.equal(saved.metadata.resourceVersion, '42');
+  assert.equal(saved.spec.replicas, 2);
+  assert.equal(model.yamlData.show, false);
+
+  await model.openResourceYaml(record, true);
+  const moved = structuredClone(model.yamlData.data);
+  moved.metadata.annotations['w7panel.com/jobgroup'] = 'other';
+  requestPath = '';
+  await model.saveResourceYaml(moved);
+  assert.equal(requestPath, '');
+  assert.match(errors[0], /不能修改/);
+
+  await model.deleteResource(record);
+  assert.equal(requestPath, '/apis/apps/v1/namespaces/default/deployments/web');
+  assert.equal(deleteOptions.data.preconditions.uid, 'uid-1');
+  requestPath = '';
+  await model.deleteResource({ ...record, uid: 'stale' });
+  assert.equal(requestPath, '');
+  assert.match(errors[1], /资源已变化/);
+  assert.match(page, /permission\.includes\('app\/jobgroups\/delete'\)/);
 });
 
 test('task list excludes CronJob execution Jobs but retains logical tasks', () => {

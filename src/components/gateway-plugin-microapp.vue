@@ -212,6 +212,6 @@ export default {
 
 <style scoped>
 .gateway-plugin-microapp{position:relative;height:100%;min-height:480px;}
-.gateway-plugin-microapp__container{height:100%;transform:translate(0,0);}
+.gateway-plugin-microapp__container{height:100%;}
 .gateway-plugin-microapp__loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--color-bg-2);z-index:2;}
 </style>
