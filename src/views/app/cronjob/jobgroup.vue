@@ -131,6 +131,15 @@
                     ><a-link class="ml-10" status="danger"
                       >删除</a-link
                     ></a-popconfirm
+                  ><a-link
+                    v-if="!['Job', 'CronJob'].includes(record.kind) && permission.includes('app/jobgroups/edit')"
+                    @click="openResourceYaml(record, true)"
+                    >编辑</a-link
+                  ><a-popconfirm
+                    v-if="!['Job', 'CronJob'].includes(record.kind) && permission.includes('app/jobgroups/delete')"
+                    content="确定删除该关联资源吗？"
+                    @ok="deleteResource(record)"
+                    ><a-link class="ml-10" status="danger">删除</a-link></a-popconfirm
                   ><a-link class="ml-10" @click="openResourceYaml(record)">YAML</a-link
                   ><a-link class="ml-10" @click="openResourceBrowser(record)">管理</a-link
                   ></span></template
@@ -260,8 +269,9 @@
       :show="yamlData.show"
       :title="yamlData.title"
       :data="yamlData.data"
-      :disabled="true"
-      :nofooter="true"
+      :disabled="!yamlData.editable"
+      :nofooter="!yamlData.editable"
+      @submit="saveResourceYaml"
       @cancel="yamlData.show = false"
     />
   </div>
@@ -320,7 +330,7 @@
         loading: false,
         tasksLoading: false,
         quotaFields,
-        yamlData: { show: false, title: '', data: {} },
+        yamlData: { show: false, title: '', data: {}, editable: false },
         taskForm: { show: false, id: '', type: 'cronjob' },
         log: { show: false, jobs: [], name: '', tabs: false },
         form: {
@@ -389,12 +399,41 @@
         }
         this.$router.push({ name: 'cluster-resource', query });
       },
-      async openResourceYaml(record) {
+      resourcePath(record) {
         const base = resourcePaths[record.kind];
-        if (!base) return;
+        if (!base) return '';
         const plural = resourcePlural[record.kind] || record.kind.toLowerCase() + 's';
-        const res = await k8sproxy.get(base + '/namespaces/' + this.namespaceActive + '/' + plural + '/' + record.name);
-        this.yamlData = { show: true, title: record.kind + '/' + record.name + ' YAML', data: res.data };
+        return base + '/namespaces/' + this.namespaceActive + '/' + plural + '/' + record.name;
+      },
+      async openResourceYaml(record, editable = false) {
+        const path = this.resourcePath(record);
+        if (!path) return;
+        const res = await k8sproxy.get(path);
+        this.yamlData = { show: true, title: record.kind + '/' + record.name + ' YAML', data: res.data, editable, path };
+      },
+      async saveResourceYaml(data) {
+        const original = this.yamlData.data;
+        if (!this.yamlData.editable || data?.kind !== original.kind || data?.apiVersion !== original.apiVersion ||
+            data?.metadata?.name !== original.metadata.name || data?.metadata?.namespace !== original.metadata.namespace ||
+            data?.metadata?.annotations?.['w7panel.com/jobgroup'] !== this.selectedName) {
+          this.$message.error('不能修改资源身份或所属分组');
+          return;
+        }
+        data.metadata.resourceVersion = original.metadata.resourceVersion;
+        await k8sproxy.put(this.yamlData.path, data);
+        this.yamlData.show = false;
+        await this.getGroups();
+      },
+      async deleteResource(record) {
+        const path = this.resourcePath(record);
+        if (!path) return;
+        const current = (await k8sproxy.get(path)).data;
+        if (current.metadata?.uid !== record.uid || current.metadata?.annotations?.['w7panel.com/jobgroup'] !== this.selectedName) {
+          this.$message.error('关联资源已变化，请刷新后重试');
+          return;
+        }
+        await k8sproxy.delete(path, { data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: record.uid } } });
+        await this.getGroups();
       },
       placementLabel(value) {
         return value === 'spread' ? '打散分布' : '集中放置';
