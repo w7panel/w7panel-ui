@@ -194,6 +194,7 @@ export default {
                     d.name,
                     d.id.replace('-'+d.label,''),
                 ]
+                this.getList();
             })
         });
     },

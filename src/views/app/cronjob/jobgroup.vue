@@ -4,7 +4,7 @@
     <div class="layout bg-white">
       <aside>
         <div class="heading"
-          ><strong>任务分组</strong
+            ><strong>资源分组</strong
           ><a-button
             v-if="permission.includes('app/jobgroups/add')"
             size="small"
@@ -29,7 +29,7 @@
               /></a-link>
               <a-popconfirm
                 v-if="permission.includes('app/jobgroups/delete')"
-                content="删除前请先移除关联任务。确定删除分组吗？"
+                content="删除分组会一并删除所有关联资源。确定继续吗？"
                 @ok="deleteGroup(group)"
                 ><a-link status="danger" @click.stop><icon-delete /></a-link
               ></a-popconfirm>
@@ -37,7 +37,7 @@
           </div>
           <a-empty
             v-if="!groups.length && !loading"
-            description="暂无任务分组"
+            description="暂无资源分组"
           />
         </a-spin>
       </aside>
@@ -62,9 +62,9 @@
               >{{ placementLabel(currentGroup.spec?.placementStrategy) }}</div
             >
             <div
-              ><small>资源配额（已分配 / 总额）</small
+              ><small>资源配额（已分配 / 总额 / 剩余 / 待准入）</small
               ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
-                >{{ item.name }}：{{ item.allocated }} / {{ item.limit }}</p
+                >{{ item.name }}：{{ item.allocated }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}</p
               ><span v-if="!quotaRows(currentGroup).length">未限制</span></div
             >
             <div
@@ -77,68 +77,67 @@
             >
           </div>
           <div class="heading task-heading"
-            ><strong>任务列表（{{ tasks.length }}）</strong
+            ><strong>关联资源（{{ resources.length }}）</strong
             ><div
+              ><a-link @click="openResourceBrowser()">资源对象浏览器</a-link
               ><a-button
+                class="ml-10"
                 v-if="permission.includes('app/cronjob/add')"
                 size="small"
                 type="primary"
                 @click="editTask()"
                 >新增任务</a-button
-              ><a-link class="ml-10" @click="loadTasks">刷新</a-link></div
+              ><a-link class="ml-10" @click="getGroups">刷新</a-link></div
             ></div
           >
           <a-table
-            :data="tasks"
+            :data="resources"
             :loading="tasksLoading"
             :pagination="false"
             :bordered="false"
             row-key="key"
           >
             <template #columns>
-              <a-table-column title="任务名称"
+              <a-table-column title="资源名称"
                 ><template #cell="{ record }"
-                  ><a-link @click="showLog(record)">{{
+                  ><a-link @click="record.raw && (record.kind === 'Job' || record.kind === 'CronJob') ? showLog(record) : openResourceYaml(record)">{{
                     record.name
                   }}</a-link></template
                 ></a-table-column
               >
               <a-table-column title="类型" data-index="kind" :width="120" />
-              <a-table-column title="状态" :width="110"
+              <a-table-column title="准入状态" :width="120"
                 ><template #cell="{ record }"
-                  ><a-switch
-                    v-if="record.type === 'cronjobs'"
-                    :model-value="!record.raw.spec?.suspend"
-                    :disabled="!permission.includes('app/cronjob/edit')"
-                    @change="toggleCron(record, $event)"
-                  /><span v-else>-</span></template
+                  >{{ phaseLabel(record.phase) }}</template
                 ></a-table-column
               >
-              <a-table-column
-                title="创建时间"
-                data-index="created"
-                :width="190"
-              />
-              <a-table-column title="操作" :width="140"
+              <a-table-column title="副本（准入 / 期望）" :width="170"
+                ><template #cell="{ record }"
+                  >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? (record.admittedReplicas ?? 0) + ' / ' + (record.desiredReplicas ?? 0) : '—' }}</template
+                ></a-table-column
+              >
+              <a-table-column title="操作" :width="210"
                 ><template #cell="{ record }"
                   ><a-link
-                    v-if="permission.includes('app/cronjob/edit')"
+                    v-if="record.raw && permission.includes('app/cronjob/edit')"
                     @click="editTask(record)"
                     >编辑</a-link
                   ><a-popconfirm
-                    v-if="permission.includes('app/cronjob/delete')"
+                    v-if="record.raw && permission.includes('app/cronjob/delete')"
                     content="确定删除任务吗？"
                     @ok="deleteTask(record)"
                     ><a-link class="ml-10" status="danger"
                       >删除</a-link
                     ></a-popconfirm
+                  ><a-link class="ml-10" @click="openResourceYaml(record)">YAML</a-link
+                  ><a-link class="ml-10" @click="openResourceBrowser(record)">管理</a-link
                   ></template
                 ></a-table-column
               >
             </template>
           </a-table>
         </template>
-        <a-empty v-else description="请选择左侧任务分组" />
+        <a-empty v-else description="请选择左侧资源分组" />
       </main>
     </div>
     <a-drawer
@@ -290,6 +289,23 @@
     'node.kubernetes.io/unschedulable',
   ];
 
+  const resourcePaths = {
+    Job: '/apis/batch/v1',
+    CronJob: '/apis/batch/v1',
+    Deployment: '/apis/apps/v1',
+    StatefulSet: '/apis/apps/v1',
+    DaemonSet: '/apis/apps/v1',
+    Service: '/api/v1',
+    Ingress: '/apis/networking.k8s.io/v1',
+    ConfigMap: '/api/v1',
+    Secret: '/api/v1',
+    PersistentVolumeClaim: '/api/v1',
+  };
+  const resourcePlural = {
+    Ingress: 'ingresses',
+    PersistentVolumeClaim: 'persistentvolumeclaims',
+  };
+
   export default {
     components: { yamlDrawer, cronjobDrawer, jobLog },
     data() {
@@ -333,6 +349,20 @@
           (item) => item.metadata.name === this.selectedName
         );
       },
+      resources() {
+        const tasks = Object.fromEntries(
+          this.tasks.map((task) => [
+            (task.type === 'jobs' ? 'Job' : 'CronJob') + '/' + task.raw.metadata.name,
+            task,
+          ])
+        );
+        return (this.currentGroup?.status?.items || []).map((item) => ({
+          ...item,
+          key: item.kind + '/' + item.name,
+          raw: tasks[item.kind + '/' + item.name]?.raw,
+          type: tasks[item.kind + '/' + item.name]?.type,
+        }));
+      },
     },
     created() {
       this.namespaceActive = useNamespaceStore().namespace;
@@ -340,6 +370,31 @@
       this.getGroups();
     },
     methods: {
+      phaseLabel(phase) {
+        return ({ Queued: '排队中', Admitted: '已准入', Suspended: '已暂停', Finished: '已完成', Associated: '已关联' })[phase] || '待同步';
+      },
+      openResourceBrowser(record) {
+        const query = { namespace: this.namespaceActive };
+        if (record) {
+          const [name, version] = record.apiVersion === 'v1' ? ['core', 'v1'] : record.apiVersion.split('/');
+          const plural = resourcePlural[record.kind] || record.kind.toLowerCase() + 's';
+          query.target = encodeURIComponent(JSON.stringify({
+            id: name + '-' + version + '-' + plural,
+            label: plural,
+            name,
+            version,
+            scope: 'Namespaced',
+          }));
+        }
+        this.$router.push({ name: 'cluster-resource', query });
+      },
+      async openResourceYaml(record) {
+        const base = resourcePaths[record.kind];
+        if (!base) return;
+        const plural = resourcePlural[record.kind] || record.kind.toLowerCase() + 's';
+        const res = await k8sproxy.get(base + '/namespaces/' + this.namespaceActive + '/' + plural + '/' + record.name);
+        this.yamlData = { show: true, title: record.kind + '/' + record.name + ' YAML', data: res.data };
+      },
       placementLabel(value) {
         return value === 'spread' ? '打散分布' : '集中放置';
       },
@@ -358,6 +413,8 @@
               (name === 'ingress-bandwidth' ? '下行带宽' : name),
             limit: rule.resources?.[name] ?? '—',
             allocated: group?.status?.resources?.allocated?.[name] ?? '0',
+            remaining: group?.status?.resources?.remaining?.[name] ?? '—',
+            pending: group?.status?.resources?.pending?.[name] ?? '0',
           }))
         );
       },

@@ -123,6 +123,7 @@ import imageformDrawer from '@/views/config/sercet/imageform-drawer.vue';
 import appFormVolumes from './app-form-volumes.vue';
 import appFormContainer from '@/components/app-form-container.vue';
 import { applyTemplateAppEdit } from '@/utils/template-app-edit.mjs';
+import { updateAppWorkload } from '@/utils/app-workload-save.mjs';
 
 
 const dataTemplate = {
@@ -549,15 +550,10 @@ export default {
                     throw new Error('应用编辑器尚未初始化，请稍后重试');
                 }
                 const edited = this.buildFormData();
-                let data = this.editBaseline
-                    ? applyTemplateAppEdit(this.data, this.editBaseline, edited)
-                    : edited;
 
-                this.validateWorkloadReferences(data);
                 if(this.id){
-                    // 不修改volumeClaimTemplates
-                    data.spec.volumeClaimTemplates = this.data?.spec?.volumeClaimTemplates;
-                    return k8sproxy.put("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.kind +"/"+ this.id, data,{loading:false}).then(async res=>{
+                    const path = "/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.kind +"/"+ this.id;
+                    return updateAppWorkload(k8sproxy, path, this.editBaseline, edited, data=>this.validateWorkloadReferences(data)).then(async res=>{
                         if(!res.data){return;}
                         try {
                             await panelApi.post(`/namespaces/${encodeURIComponent(this.namespaceActive)}/workloads/${this.kind}/${encodeURIComponent(this.id)}/panel-service`);
@@ -572,6 +568,10 @@ export default {
                         });
                     })
                 }else{
+                    const data = this.editBaseline
+                        ? applyTemplateAppEdit(this.data, this.editBaseline, edited)
+                        : edited;
+                    this.validateWorkloadReferences(data);
                     data.spec.template.spec.enableServiceLinks = false;
                     // 创建子应用
                     if(this.parent){ data.metadata.labels.parent = this.parent; }
