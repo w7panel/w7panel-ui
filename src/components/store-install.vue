@@ -268,10 +268,12 @@
                     <div class="df df-c ai-c">
                         <icon-check-circle-fill v-if="complete.status==1" style="font-size:80px;color:rgb(var(--green-6));" />
                         <icon-close-circle-fill v-else-if="complete.status==2" class="c-red" style="font-size:80px;" />
+                        <IconQuestionCircle v-else-if="complete.status==4" style="font-size:80px;color:rgb(var(--orange-6));" />
                         <img v-else src="@/assets/image/loading.png" style="width:60px; height:auto;" class="loader" alt="" />
                         <div class="fs-18 mt-16 c-99">
                             <div v-if="complete.status==1">任务部署成功</div>
                             <div v-else-if="complete.status==2">任务部署失败</div>
+                            <div v-else-if="complete.status==4">任务结果无法确认</div>
                             <div v-else>任务执行中</div>
                         </div>
                     </div>
@@ -307,6 +309,7 @@
                                         <span v-if="diItem.status==2 && diItem.kind=='Ingress'" class="ml-6">检测失败</span>
                                         <icon-loading v-if="diItem.status==3" />
                                         <span v-if="diItem.status==3" class="ml-6">执行中...</span>
+                                        <span v-if="diItem.status==4" class="ml-6">结果未知</span>
                                     </div>
                                 </div>
                             </div>
@@ -315,7 +318,7 @@
                     <div class="mt-20 df ai-c jc-c">
                         <a-button type="outline" @click="$router.push('/app/appgroup/'+appGroup+(isHelm?'/helm/detail':''))">管理应用</a-button>
                         <a-button type="primary" class="ml-20" @click="goBackList" >返回列表</a-button>
-                        <a-button v-if="complete.status==2" class="ml-20" type="primary" @click="rebuild">重新部署</a-button>
+                        <a-button v-if="complete.status==2 || complete.status==4" class="ml-20" type="primary" @click="rebuild">重新部署</a-button>
                     </div>
                 </div>
             </div>
@@ -1861,7 +1864,7 @@ export default {
                 let deployInfo = res?.data?.status?.deployInfo || [];
                 let deployStatus = res?.data?.status?.deployStatus;
 
-                this.complete.status = deployStatus=='deployed'? 1 : (deployStatus=='failed'?2:3);
+                this.complete.status = deployStatus=='deployed'? 1 : (deployStatus=='failed'?2:(deployStatus=='unknown'?4:3));
                 
                 if(this.is_component && this.complete.status==1){
                     this.$emit('installedStatusSuccess', this.identifie);
@@ -1889,11 +1892,11 @@ export default {
                     this.domain = domain;
                 }
                 // return this.complete.items;
-            }).then(data=>{
-                this.getStatusApp();
+            }).then(()=>{
+                return this.getStatusApp();
             }).then(()=>{
                 this.interval && clearInterval(this.interval);
-                if(this.complete.status==1){return}
+                if(this.complete.status==1 || this.complete.status==4){return}
                 this.interval = setTimeout(()=>{
                     this.getStatus(name)
                     if(this.is_component){
@@ -1903,6 +1906,7 @@ export default {
             })
         },
         async getStatusApp(){
+            const jobChecks = [];
             let getDomain = async (item,i,j)=>{
                 let { data:d } = await k8sproxy.get(`/apis/networking.k8s.io/v1/namespaces/${this.namespaceActive}/ingresses/${item.name}`).catch(()=>({}));
                 let domain = d?.spec?.rules?.[0]?.host || '';
@@ -1971,6 +1975,7 @@ export default {
                     ]);
                     const job = jobResult?.data;
                     const pod = [...(podsResult?.data?.items || [])].sort((a,b) => new Date(b.metadata?.creationTimestamp || 0) - new Date(a.metadata?.creationTimestamp || 0))[0];
+                    update({ missingJobCount: 0 });
                     update({ jobState: installJobStatus(job, pod) });
                     // 容器未启动时查询事件，补充资源不足、创建失败等具体原因。
                     const states = [...(pod?.status?.initContainerStatuses || []), ...(pod?.status?.containerStatuses || [])];
@@ -1996,7 +2001,21 @@ export default {
                         } catch { /* 当前容器日志不可用时继续尝试其他容器。 */ }
                     }
                     update({ log: '' });
-                } catch {
+                } catch (error) {
+                    if (error?.response?.status === 404) {
+                        const target = this.complete.items[i]?.resourcesList?.[j];
+                        if (target?.name !== item.name) return;
+                        target.missingJobCount = (target.missingJobCount || 0) + 1;
+                        if (target.deployStatus === 'deployed' || target.deployStatus === 'failed') {
+                            update({ jobState: { text: target.deployStatus === 'deployed' ? '已完成，任务记录已清理' : '任务失败，记录已清理', error: target.deployStatus === 'failed' }, log: '' });
+                        } else if (target.missingJobCount >= 3 || target.deployStatus === 'unknown') {
+                            update({ status: 4, jobState: { text: '任务记录已消失', error: true, reason: '安装结果无法确认，请检查应用后重新部署' }, log: '' });
+                            if (this.complete.status === 3) this.complete.status = 4;
+                        } else {
+                            update({ jobState: { text: '正在确认任务状态', error: false }, log: '' });
+                        }
+                        return;
+                    }
                     update({ jobState: { text: '状态获取失败', error: true, reason: '请点击任务查看详情，稍后自动重试' } });
                 }
             }
@@ -2005,7 +2024,7 @@ export default {
                 let resourcesList = this.complete.items[i]?.resourcesList || [];
                 for(let j in resourcesList){
                     let item = resourcesList[j];
-                    this.complete.items[i].resourcesList[j].status = item.deployStatus=='deployed'? 1 : (item.deployStatus=='failed'?2:3);
+                    this.complete.items[i].resourcesList[j].status = item.deployStatus=='deployed'? 1 : (item.deployStatus=='failed'?2:(item.deployStatus=='unknown'?4:3));
                     if(item.kind=='Ingress'){
                         item.deployTitle = item?.deployTitle || '域名解析';
                         try{ getDomain(item, i, j); } catch {}
@@ -2014,10 +2033,11 @@ export default {
                         try{ getApp(item, i, j); } catch {}
                     }
                     if(item.kind=='Job'){
-                        try{ getBuild(item, i, j); } catch {}
+                        jobChecks.push(getBuild(item, i, j));
                     }
                 }
             }
+            await Promise.all(jobChecks);
         },
         // 存储
         getStorage(selectedName){

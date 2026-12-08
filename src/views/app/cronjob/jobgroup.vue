@@ -95,12 +95,14 @@
             :loading="tasksLoading"
             :pagination="false"
             :bordered="false"
+            :table-layout-fixed="true"
+            :scroll="{ x: 1050 }"
             row-key="key"
           >
             <template #columns>
-              <a-table-column title="资源名称"
+              <a-table-column title="资源名称" :width="360" :ellipsis="true"
                 ><template #cell="{ record }"
-                  ><a-link @click="record.raw && (record.kind === 'Job' || record.kind === 'CronJob') ? showLog(record) : openResourceYaml(record)">{{
+                  ><a-link class="resource-name" :title="record.name" @click="record.raw && (record.kind === 'Job' || record.kind === 'CronJob') ? showLog(record) : openResourceYaml(record)">{{
                     record.name
                   }}</a-link></template
                 ></a-table-column
@@ -116,9 +118,9 @@
                   >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? (record.admittedReplicas ?? 0) + ' / ' + (record.desiredReplicas ?? 0) : '—' }}</template
                 ></a-table-column
               >
-              <a-table-column title="操作" :width="210"
+              <a-table-column title="操作" :width="260"
                 ><template #cell="{ record }"
-                  ><a-link
+                  ><span class="resource-actions"><a-link
                     v-if="record.raw && permission.includes('app/cronjob/edit')"
                     @click="editTask(record)"
                     >编辑</a-link
@@ -131,7 +133,7 @@
                     ></a-popconfirm
                   ><a-link class="ml-10" @click="openResourceYaml(record)">YAML</a-link
                   ><a-link class="ml-10" @click="openResourceBrowser(record)">管理</a-link
-                  ></template
+                  ></span></template
                 ></a-table-column
               >
             </template>
@@ -207,7 +209,7 @@
                 placeholder="数量"
               /><span>Mbps</span></div
             >
-            <span class="hint">未勾选的值保留，但不参与配额限制。</span>
+            <span class="hint">仅勾选的资源会保存并参与配额限制。</span>
           </div></a-form-item
         >
         <a-form-item label="节点标签"
@@ -339,7 +341,6 @@
           tolerateNodes: false,
           otherTolerations: [],
           otherQuotas: {},
-          otherCovered: [],
         },
       };
     },
@@ -406,17 +407,15 @@
         );
       },
       quotaRows(group) {
-        return (group?.spec?.resourceLimits || []).flatMap((rule) =>
-          (rule.coveredResources || []).map((name) => ({
-            name:
-              quotaFields.find((field) => field.key === name)?.label ||
-              (name === 'ingress-bandwidth' ? '下行带宽' : name),
-            limit: rule.resources?.[name] ?? '—',
-            allocated: group?.status?.resources?.allocated?.[name] ?? '0',
-            remaining: group?.status?.resources?.remaining?.[name] ?? '—',
-            pending: group?.status?.resources?.pending?.[name] ?? '0',
-          }))
-        );
+        return Object.entries(group?.spec?.resourceLimits || {}).map(([name, limit]) => ({
+          name:
+            quotaFields.find((field) => field.key === name)?.label ||
+            (name === 'ingress-bandwidth' ? '下行带宽' : name),
+          limit,
+          allocated: group?.status?.resources?.allocated?.[name] ?? '0',
+          remaining: group?.status?.resources?.remaining?.[name] ?? '—',
+          pending: group?.status?.resources?.pending?.[name] ?? '0',
+        }));
       },
       async getGroups() {
         this.loading = true;
@@ -560,13 +559,7 @@
         this.log = { show: true, jobs, name: '', tabs: true };
       },
       editGroup(group) {
-        if (group?.spec?.resourceLimits?.length > 1) {
-          this.$message.error('仅支持一条配额规则，请先处理现有多规则配置');
-          return;
-        }
-        const rule = group?.spec?.resourceLimits?.[0];
-        const values = { ...(rule?.resources || {}) };
-        const covered = rule?.coveredResources || [];
+        const values = { ...(group?.spec?.resourceLimits || {}) };
         const quotas = {};
         for (const key of quotaKeys) {
           const raw = String(values[key] ?? '');
@@ -581,15 +574,14 @@
                 : 'Gi'
               : '';
           quotas[key] = {
-            checked: covered.includes(key),
+            checked: values[key] !== undefined,
             value: raw.replace(/(Gi|Mi|m|M)$/, '') || '',
             unit,
           };
         }
         const splitBandwidth =
           values['ingress-bandwidth'] !== undefined &&
-          (values['ingress-bandwidth'] !== values['egress-bandwidth'] ||
-            covered.includes('ingress-bandwidth') !== covered.includes('egress-bandwidth'));
+          values['ingress-bandwidth'] !== values['egress-bandwidth'];
         const existingTolerations = group?.spec?.tolerations || [];
         const tolerateNodes = tolerationKeys.every((key,index) =>
           existingTolerations.some((item) => item.key === key && item.operator === 'Exists' && item.effect === (index === 0 ? 'NoExecute' : 'NoSchedule'))
@@ -602,7 +594,6 @@
           strategy: group?.spec?.queueingStrategy || 'BestEffortFIFO',
           placementStrategy: group?.spec?.placementStrategy || 'binpack',
           quotas,
-          originalQuotas: values,
           splitBandwidth,
           nodeLabels: Object.entries(group?.spec?.nodeLabels || {}).map(
             ([key, value]) => ({ key, value })
@@ -617,7 +608,6 @@
           otherQuotas: Object.fromEntries(
             Object.entries(values).filter(([key]) => !quotaKeys.includes(key))
           ),
-          otherCovered: covered.filter((key) => !quotaKeys.includes(key)),
         };
       },
       async saveGroup() {
@@ -627,16 +617,11 @@
           return;
         }
         const values = { ...this.form.otherQuotas };
-        const covered = [...this.form.otherCovered];
         for (const key of quotaKeys) {
           const row = this.form.quotas[key];
           if (key === 'ingress-bandwidth' && !this.form.splitBandwidth)
             continue;
-          if (!row.checked && this.form.originalQuotas?.[key] !== undefined) {
-            values[key] = this.form.originalQuotas[key];
-            continue;
-          }
-          if (!row.value && !row.checked) continue;
+          if (!row.checked) continue;
           if (!/^\d+(\.\d+)?$/.test(row.value) || Number(row.value) <= 0) {
             this.$message.error('请填写大于 0 的配额值');
             return;
@@ -654,12 +639,9 @@
               : key.includes('bandwidth')
               ? 'M'
               : '');
-          if (row.checked) covered.push(key);
         }
         if (!this.form.splitBandwidth && values['egress-bandwidth']) {
           values['ingress-bandwidth'] = values['egress-bandwidth'];
-          if (covered.includes('egress-bandwidth'))
-            covered.push('ingress-bandwidth');
         }
         const nodeLabels = Object.fromEntries(
           this.form.nodeLabels.map((item) => [
@@ -704,11 +686,7 @@
             ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
             : 'Disabled',
           placementStrategy: this.form.placementStrategy,
-          resourceLimits: [
-            ...(Object.keys(values).length
-              ? [{ resources: values, coveredResources: covered }]
-              : []),
-          ],
+          resourceLimits: values,
           nodeLabels,
           tolerations,
         };
@@ -809,6 +787,19 @@
   }
   .task-heading {
     margin-top: 28px;
+  }
+  .resource-name {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .resource-actions {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
   }
   .hint {
     font-size: 12px;
