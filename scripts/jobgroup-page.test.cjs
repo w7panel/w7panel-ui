@@ -33,7 +33,7 @@ function group(spec) {
 }
 
 test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit', async () => {
-  const existing = group({ queueingEnabled: true, queueingStrategy: 'StrictFIFO', resourceLimits: [] });
+  const existing = group({ queueingEnabled: true, queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: [], resources: {} } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   await model.saveGroup();
@@ -44,7 +44,7 @@ test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit
   assert.equal(saved.spec.queueingStrategy, 'Disabled');
   assert.equal('queueingEnabled' in saved.spec, false);
 
-  const disabled = group({ queueingStrategy: 'Disabled', resourceLimits: [] });
+  const disabled = group({ queueingStrategy: 'Disabled', resourceLimits: { coveredResources: [], resources: {} } });
   const second = pageModel(disabled).model;
   second.editGroup(disabled);
   second.form.queueing = true;
@@ -52,23 +52,24 @@ test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit
   assert.equal(saved.spec.queueingStrategy, 'BestEffortFIFO');
 });
 
-test('unchecking a quota removes it from resourceLimits', async () => {
-  const existing = group({ queueingStrategy: 'BestEffortFIFO', resourceLimits: { pods: '2', cpu: '1' } });
+test('unchecking a quota removes coverage and preserves its value', async () => {
+  const existing = group({ queueingStrategy: 'BestEffortFIFO', resourceLimits: { coveredResources: ['pods', 'cpu'], resources: { pods: '2', cpu: '1' } } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   model.form.quotas.pods.checked = false;
   await model.saveGroup();
-  assert.deepEqual(saved.spec.resourceLimits, { cpu: '1' });
+  assert.deepEqual(saved.spec.resourceLimits.coveredResources, ['cpu']);
+  assert.deepEqual(saved.spec.resourceLimits.resources, { pods: '2', cpu: '1' });
 });
 
 test('bandwidth split mirrors upstream when disabled', async () => {
-  const existing = group({ resourceLimits: { 'egress-bandwidth': '5M', 'ingress-bandwidth': '3M' } });
+  const existing = group({ resourceLimits: { coveredResources: ['egress-bandwidth', 'ingress-bandwidth'], resources: { 'egress-bandwidth': '5M', 'ingress-bandwidth': '3M' } } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   assert.equal(model.form.splitBandwidth, true);
   model.form.splitBandwidth = false;
   await model.saveGroup();
-  assert.equal(saved.spec.resourceLimits['ingress-bandwidth'], '5M');
+  assert.equal(saved.spec.resourceLimits.resources['ingress-bandwidth'], '5M');
   assert.equal(page.includes('上行带宽'), true);
 });
 

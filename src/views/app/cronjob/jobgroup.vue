@@ -351,6 +351,7 @@
           tolerateNodes: false,
           otherTolerations: [],
           otherQuotas: {},
+          coveredQuotas: [],
         },
       };
     },
@@ -446,11 +447,12 @@
         );
       },
       quotaRows(group) {
-        return Object.entries(group?.spec?.resourceLimits || {}).map(([name, limit]) => ({
+        const limits = group?.spec?.resourceLimits || {};
+        return (limits.coveredResources || []).map((name) => ({
           name:
             quotaFields.find((field) => field.key === name)?.label ||
             (name === 'ingress-bandwidth' ? '下行带宽' : name),
-          limit,
+          limit: limits.resources?.[name] ?? '—',
           allocated: group?.status?.resources?.allocated?.[name] ?? '0',
           remaining: group?.status?.resources?.remaining?.[name] ?? '—',
           pending: group?.status?.resources?.pending?.[name] ?? '0',
@@ -598,7 +600,9 @@
         this.log = { show: true, jobs, name: '', tabs: true };
       },
       editGroup(group) {
-        const values = { ...(group?.spec?.resourceLimits || {}) };
+        const limits = group?.spec?.resourceLimits || {};
+        const values = { ...(limits.resources || {}) };
+        const covered = limits.coveredResources || [];
         const quotas = {};
         for (const key of quotaKeys) {
           const raw = String(values[key] ?? '');
@@ -613,7 +617,7 @@
                 : 'Gi'
               : '';
           quotas[key] = {
-            checked: values[key] !== undefined,
+            checked: covered.includes(key),
             value: raw.replace(/(Gi|Mi|m|M)$/, '') || '',
             unit,
           };
@@ -647,6 +651,7 @@
           otherQuotas: Object.fromEntries(
             Object.entries(values).filter(([key]) => !quotaKeys.includes(key))
           ),
+          coveredQuotas: covered.filter((key) => !quotaKeys.includes(key)),
         };
       },
       async saveGroup() {
@@ -655,7 +660,9 @@
           this.$message.error('请填写有效的分组名称');
           return;
         }
-        const values = { ...this.form.otherQuotas };
+        const old = this.groups.find((item) => item.metadata.name === name);
+        const values = { ...(old?.spec?.resourceLimits?.resources || {}), ...this.form.otherQuotas };
+        const coveredResources = [...this.form.coveredQuotas];
         for (const key of quotaKeys) {
           const row = this.form.quotas[key];
           if (key === 'ingress-bandwidth' && !this.form.splitBandwidth)
@@ -678,9 +685,11 @@
               : key.includes('bandwidth')
               ? 'M'
               : '');
+          coveredResources.push(key);
         }
-        if (!this.form.splitBandwidth && values['egress-bandwidth']) {
+        if (!this.form.splitBandwidth && coveredResources.includes('egress-bandwidth')) {
           values['ingress-bandwidth'] = values['egress-bandwidth'];
+          coveredResources.push('ingress-bandwidth');
         }
         const nodeLabels = Object.fromEntries(
           this.form.nodeLabels.map((item) => [
@@ -710,7 +719,6 @@
           '/apis/w7panel.com/v1alpha1/namespaces/' +
           this.namespaceActive +
           '/jobgroups';
-        const old = this.groups.find((item) => item.metadata.name === name);
         const group = old
           ? JSON.parse(JSON.stringify(old))
           : {
@@ -725,7 +733,7 @@
             ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
             : 'Disabled',
           placementStrategy: this.form.placementStrategy,
-          resourceLimits: values,
+          resourceLimits: { coveredResources, resources: values },
           nodeLabels,
           tolerations,
         };
