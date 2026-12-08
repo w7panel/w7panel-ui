@@ -324,7 +324,7 @@
             </div>
         </div>
         <zone-drawer :show="sdShow" @close="closeSD"></zone-drawer>
-        <jobLog installation title="安装日志" :show-tabs="false" :namespace="namespaceActive" :show="logs.show" :name="logs.name" @close="logs.show=false"></jobLog>
+        <jobLog installation title="安装日志" :show-tabs="false" :namespace="logs.namespace" :show="logs.show" :name="logs.name" @close="logs.show=false"></jobLog>
         <imageform-drawer :show="imgShow" @close="closeIMG"></imageform-drawer>
     </div>
 </template>
@@ -432,6 +432,7 @@ export default {
             logs: {
                 show: false,
                 name: '',
+                namespace: '',
             },
 
             installAlert: {},
@@ -936,6 +937,7 @@ export default {
                 this.logs = {
                     show: true,
                     name: diItem.name,
+                    namespace: diItem.namespace || this.namespaceActive,
                 }
             }
         },
@@ -1960,14 +1962,17 @@ export default {
 
             const releaseName = this.appGroup;
             let getBuild = async (item,i,j)=>{
+                const namespace = item.namespace || this.namespaceActive;
                 const update = values => {
                     if (this.appGroup !== releaseName) return;
                     const target = this.complete.items[i]?.resourcesList?.[j];
                     if (target?.name === item.name) Object.assign(target, values);
                 };
                 try {
-                    const jobResult = await k8sproxy.get(`/apis/batch/v1/namespaces/${this.namespaceActive}/jobs/${item.name}`, { noAlert: true });
-                    const podsResult = await k8sproxy.get(`/api/v1/namespaces/${this.namespaceActive}/pods`, { params: { labelSelector: 'job-name='+item.name }, noAlert: true });
+                    const [jobResult, podsResult] = await Promise.all([
+                        k8sproxy.get(`/apis/batch/v1/namespaces/${namespace}/jobs/${item.name}`, { noAlert: true }),
+                        k8sproxy.get(`/api/v1/namespaces/${namespace}/pods`, { params: { labelSelector: 'job-name='+item.name }, noAlert: true }),
+                    ]);
                     const job = jobResult?.data;
                     const pod = [...(podsResult?.data?.items || [])].sort((a,b) => new Date(b.metadata?.creationTimestamp || 0) - new Date(a.metadata?.creationTimestamp || 0))[0];
                     update({ missingJobCount: 0 });
@@ -1976,7 +1981,7 @@ export default {
                     const states = [...(pod?.status?.initContainerStatuses || []), ...(pod?.status?.containerStatuses || [])];
                     if (!pod || pod.status?.phase === 'Pending' || states.some(c => c.state?.waiting)) {
                         const resources = [job, pod].filter(r => r?.metadata?.uid);
-                        const results = await Promise.all(resources.map(resource => k8sproxy.get(`/api/v1/namespaces/${this.namespaceActive}/events`, {
+                        const results = await Promise.all(resources.map(resource => k8sproxy.get(`/api/v1/namespaces/${namespace}/events`, {
                             params: { fieldSelector: `involvedObject.uid=${resource.metadata.uid}` }, noAlert: true,
                         }).catch(() => null)));
                         update({ jobState: installJobStatus(job, pod, results.flatMap(r => r?.data?.items || [])) });
@@ -1987,7 +1992,7 @@ export default {
                         const state = states.find(c => c.name === container.name)?.state;
                         if (!state?.running && !state?.terminated) continue;
                         try {
-                            const res = await k8sproxy.get(`/api/v1/namespaces/${this.namespaceActive}/pods/${pod.metadata.name}/log`, {
+                            const res = await k8sproxy.get(`/api/v1/namespaces/${namespace}/pods/${pod.metadata.name}/log`, {
                                 params: { container: container.name, tailLines: 50 }, noAlert: true,
                             });
                             const lines = String(res.data || '').split('\n').filter(line => line.trim());

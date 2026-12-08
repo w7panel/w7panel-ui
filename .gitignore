@@ -19,6 +19,7 @@ src/components/*
 !src/components/microapp-menu-items.vue
 !scripts/
 scripts/*
+!scripts/jobgroup-page.test.cjs
 !scripts/topapp-menu-identity.test.cjs
 !scripts/detail-micro-entry.test.cjs
 !scripts/appgroup-uninstall.test.mjs
