@@ -483,7 +483,7 @@ export default {
             }).then((res)=>{
                 if(this.$route.name !== routeName){return}
                 let list = res?.data?.items || [];
-                list = list.filter(i=>!isPluginAppGroup(i)).map(i=>{
+                list = list.filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch' && !isPluginAppGroup(i)).map(i=>{
                     
                     let domain_apps = [];
                     let statusItem = filterAppGroupWorkloadItems(i?.status?.items || []);
@@ -499,11 +499,11 @@ export default {
                         domain_apps = this.dedupeDomains(domain_apps);
                     }catch(e){}
                     return {
-                        title: i?.spec?.title || i.metadata.name,
+                        title: i?.spec?.info?.title || i?.spec?.addon?.title || i?.spec?.title || i.metadata.name,
                         deletionTimestamp: i?.metadata?.deletionTimestamp,
                         groupName: i.metadata.name,
                         namespace: this.namespaceActive,
-                        icon: i?.spec?.logo,
+                        icon: i?.spec?.info?.icon || i?.spec?.addon?.iconUrl || i?.spec?.logo,
                         createTime: window.formatDate(i?.metadata?.creationTimestamp),
                         creationTimestamp: new Date(i?.metadata?.creationTimestamp || 0).getTime(),
                         status: i.status?.isZeroReplicas? 0 : (i.status?.ready? 1 : 2),

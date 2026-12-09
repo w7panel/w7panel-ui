@@ -66,7 +66,7 @@ export default {
         getGroupList() {
             this.groupLoading = true;
             k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/' + this.namespaceActive + '/appgroups').then(res => {
-                let list = res?.data?.items || [];
+                let list = (res?.data?.items || []).filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
                 this.groupList = list.map(i => ({
                     title: i?.spec?.title || i.metadata.name,
                     groupName: i.metadata.name,

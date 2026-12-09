@@ -12,7 +12,7 @@ let deleteOptions;
 const api = {
   post: async (_path, group) => { saved = group; },
   put: async (path, group) => { requestPath = path; saved = group; },
-  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/jobgroup': 'batch' } }, spec: { replicas: 1 } } }),
+  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/appgroup': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
 const component = new Function('k8sproxy', 'yamlDrawer', 'cronjobDrawer', 'jobLog', 'useNamespaceStore', 'getPermission', script)(api, {}, {}, {}, () => ({}), () => []);
@@ -90,7 +90,7 @@ test('associated resources can be edited and deleted in the group page', async (
 
   await model.openResourceYaml(record, true);
   const moved = structuredClone(model.yamlData.data);
-  moved.metadata.annotations['w7panel.com/jobgroup'] = 'other';
+  moved.metadata.annotations['w7panel.com/appgroup'] = 'other';
   requestPath = '';
   await model.saveResourceYaml(moved);
   assert.equal(requestPath, '');
@@ -110,7 +110,7 @@ test('task list excludes CronJob execution Jobs but retains logical tasks', () =
   global.window = { formatDate: () => '' };
   const { model } = pageModel();
   model.selectedName = 'batch';
-  const annotated = { annotations: { 'w7panel.com/jobgroup': 'batch' } };
+  const annotated = { annotations: { 'w7panel.com/appgroup': 'batch' } };
   const own = { metadata: { ...annotated, name: 'own' } };
   const child = { metadata: { ...annotated, name: 'child', ownerReferences: [{ kind: 'CronJob', name: 'cron' }] } };
   const manualRun = { metadata: { ...annotated, name: 'manual', labels: { 'w7.cc/job-source': 'cronjob' } } };
@@ -121,7 +121,7 @@ test('task list excludes CronJob execution Jobs but retains logical tasks', () =
 test('group page shows measured usage and opens observed Pod YAML', () => {
   const { model } = pageModel();
   const current = group({ resourceLimits: { coveredResources: ['cpu'], resources: { cpu: '1' } } });
-  current.status = { resources: { allocated: { cpu: '500m' }, used: { cpu: '250m' }, remaining: { cpu: '500m' } } };
+  current.status = { scheduling: { resources: { allocated: { cpu: '500m' }, used: { cpu: '250m' }, remaining: { cpu: '500m' } } } };
   assert.equal(model.quotaRows(current)[0].used, '250m');
   assert.equal(model.resourcePath({ kind: 'Pod', name: 'helm-pod' }), '/api/v1/namespaces/default/pods/helm-pod');
   assert.match(page, /\['Job', 'CronJob', 'Pod'\]\.includes\(record\.kind\)/);

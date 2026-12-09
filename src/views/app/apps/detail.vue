@@ -1957,7 +1957,7 @@ export default {
             let items = filterAppGroupWorkloadItems(data?.status?.items || []);
             if(data?.spec?.isHelm){
                 helmTab.push({
-                    title: (data?.metadata?.annotations?.title || data?.metadata?.name || '') + '资源概览',
+                    title: (data?.spec?.addon?.title || data?.metadata?.annotations?.title || data?.metadata?.name || '') + '资源概览',
                     isHelm: true,
                     groupName: data.metadata?.name,
                     key: 'helm-' + data.metadata?.name,
@@ -2099,7 +2099,7 @@ export default {
             await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
             }).then(async res=>{
                 this.appManifestType = getAppGroupApplicationType(res?.data);
-                this.groupTitle = res?.data?.spec?.title
+                this.groupTitle = res?.data?.spec?.info?.title || res?.data?.spec?.addon?.title || res?.data?.spec?.title
                     || res?.data?.metadata?.annotations?.title
                     || this.groupTitle;
                 const {helmTab,list} = this.arrangeList(res?.data);

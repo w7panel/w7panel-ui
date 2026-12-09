@@ -369,7 +369,7 @@
             task,
           ])
         );
-        return (this.currentGroup?.status?.items || []).map((item) => ({
+        return (this.currentGroup?.status?.scheduling?.items || []).map((item) => ({
           ...item,
           key: item.kind + '/' + item.name,
           raw: tasks[item.kind + '/' + item.name]?.raw,
@@ -417,7 +417,7 @@
         const original = this.yamlData.data;
         if (!this.yamlData.editable || data?.kind !== original.kind || data?.apiVersion !== original.apiVersion ||
             data?.metadata?.name !== original.metadata.name || data?.metadata?.namespace !== original.metadata.namespace ||
-            data?.metadata?.annotations?.['w7panel.com/jobgroup'] !== this.selectedName) {
+            data?.metadata?.annotations?.['w7panel.com/appgroup'] !== this.selectedName) {
           this.$message.error('不能修改资源身份或所属分组');
           return;
         }
@@ -430,7 +430,7 @@
         const path = this.resourcePath(record);
         if (!path) return;
         const current = (await k8sproxy.get(path)).data;
-        if (current.metadata?.uid !== record.uid || current.metadata?.annotations?.['w7panel.com/jobgroup'] !== this.selectedName) {
+        if (current.metadata?.uid !== record.uid || current.metadata?.annotations?.['w7panel.com/appgroup'] !== this.selectedName) {
           this.$message.error('关联资源已变化，请刷新后重试');
           return;
         }
@@ -454,10 +454,10 @@
             quotaFields.find((field) => field.key === name)?.label ||
             (name === 'ingress-bandwidth' ? '下行带宽' : name),
           limit: limits.resources?.[name] ?? '—',
-          allocated: group?.status?.resources?.allocated?.[name] ?? '0',
-          used: group?.status?.resources?.used?.[name] ?? '—',
-          remaining: group?.status?.resources?.remaining?.[name] ?? '—',
-          pending: group?.status?.resources?.pending?.[name] ?? '0',
+          allocated: group?.status?.scheduling?.resources?.allocated?.[name] ?? '0',
+          used: group?.status?.scheduling?.resources?.used?.[name] ?? '—',
+          remaining: group?.status?.scheduling?.resources?.remaining?.[name] ?? '—',
+          pending: group?.status?.scheduling?.resources?.pending?.[name] ?? '0',
         }));
       },
       async getGroups() {
@@ -466,9 +466,10 @@
           const res = await k8sproxy.get(
             '/apis/w7panel.com/v1alpha1/namespaces/' +
               this.namespaceActive +
-              '/jobgroups'
+              '/appgroups',
+            { params: { labelSelector: 'w7panel.com/resource-type=batch' } }
           );
-          this.groups = res?.data?.items || [];
+          this.groups = (res?.data?.items || []).filter((item) => item.metadata?.labels?.['w7panel.com/resource-type'] === 'batch');
           if (
             !this.selectedName ||
             !this.groups.some(
@@ -489,7 +490,7 @@
         const res = await k8sproxy.get(
           '/apis/w7panel.com/v1alpha1/namespaces/' +
             this.namespaceActive +
-            '/jobgroups/' +
+            '/appgroups/' +
             name
         );
         this.yamlData = { show: true, title: name + ' YAML', data: res.data };
@@ -514,7 +515,7 @@
         return items
           .filter(
             (item) =>
-              item.metadata?.annotations?.['w7panel.com/jobgroup'] ===
+              item.metadata?.annotations?.['w7panel.com/appgroup'] ===
                 this.selectedName &&
               (type !== 'jobs' || (
                 item.metadata?.labels?.['w7.cc/job-source'] !== 'cronjob' &&
@@ -720,14 +721,18 @@
         const path =
           '/apis/w7panel.com/v1alpha1/namespaces/' +
           this.namespaceActive +
-          '/jobgroups';
+          '/appgroups';
         const group = old
           ? JSON.parse(JSON.stringify(old))
           : {
               apiVersion: 'w7panel.com/v1alpha1',
-              kind: 'JobGroup',
-              metadata: { name, namespace: this.namespaceActive },
-              spec: {},
+              kind: 'AppGroup',
+              metadata: { name, namespace: this.namespaceActive, labels: { 'w7panel.com/resource-type': 'batch' } },
+              spec: {
+                source: 'local', identifie: name, type: 'custom', version: '',
+                upgradingVersion: '', title: name, logo: '', description: '', suffix: '',
+                zpkUrl: '', helmConfig: { chartName: '', repository: '', version: '' }, isHelm: false,
+              },
             };
         group.spec = {
           ...group.spec,
@@ -751,7 +756,7 @@
         await k8sproxy.delete(
           '/apis/w7panel.com/v1alpha1/namespaces/' +
             this.namespaceActive +
-            '/jobgroups/' +
+            '/appgroups/' +
             group.metadata.name
         );
         await this.getGroups();
