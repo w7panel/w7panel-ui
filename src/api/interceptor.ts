@@ -19,6 +19,7 @@ interface CustomAxiosRequestConfig extends AxiosRequestConfig {
     name?: string;
     noAlert?:boolean;
     _authRetried?: boolean;
+    _conflictRetried?: boolean;
 }
 interface CustomAxiosResponse extends AxiosResponse<HttpResponse> {
     config: CustomAxiosRequestConfig;
@@ -161,6 +162,33 @@ axios.interceptors.response.use(
         try{
             pendingRequests.delete(error?.config?.name);
         }catch{}
+        const config = error?.config as CustomAxiosRequestConfig | undefined;
+        if (error?.response?.status === 409 && config?.method?.toLowerCase() === 'put'
+            && config.url?.startsWith('/k8s-proxy/') && !config._conflictRetried) {
+            let body: any;
+            try { body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data; } catch {}
+            if (body?.metadata?.resourceVersion) {
+                let latestVersion: string | undefined;
+                try {
+                    const latest = await axios.get(config.url, {
+                        params: config.params,
+                        headers: config.headers,
+                        customToken: config.customToken,
+                        noAlert: true,
+                    } as CustomAxiosRequestConfig);
+                    latestVersion = latest.data?.metadata?.resourceVersion;
+                } catch {}
+                if (latestVersion) {
+                    const retryConfig: CustomAxiosRequestConfig = {
+                        ...config,
+                        data: JSON.stringify({ ...body, metadata: { ...body.metadata, resourceVersion: latestVersion } }),
+                        signal: undefined,
+                        _conflictRetried: true,
+                    };
+                    return axios(retryConfig);
+                }
+            }
+        }
         if (error?.response?.status == 401) {
 
             try{

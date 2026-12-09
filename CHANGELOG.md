@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-09 Kubernetes PUT 资源版本冲突重试
+
+- `/k8s-proxy` 的 PUT 因 `metadata.resourceVersion` 过期返回 409 时，读取同一路径的最新版本并仅重试一次，减少资源编辑偶发失败；GET 失败或无法获取版本时保留原错误，PATCH 仍按原流程处理。影响模块：宿主 Axios 请求拦截器。验证：定向测试与前端生产构建通过；类型检查受现有 TypeScript 4.9 与 Zod 4.6 声明语法不兼容影响未通过。
+
 ## 2026-12-08 JobGroup 关联资源页面内操作
 
 - 为非 Job/CronJob 关联资源增加页面内 YAML 编辑和删除，编辑时校验资源身份及所属分组并保留 resourceVersion，删除时核对 UID 与分组注解；更新过时的配额测试。影响模块：任务分组页面。验证：JobGroup 页面定向测试、前端生产构建、差异检查通过。
