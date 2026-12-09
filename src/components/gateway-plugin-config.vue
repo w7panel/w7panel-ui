@@ -111,6 +111,7 @@ import {
     getGatewayPluginRuleContext,
     getGatewayPluginRuleMatch,
     getPluginTitle,
+    removeGatewayPluginRuleTargets,
 } from '@/utils/gateway-plugin';
 
 const ROLE_TITLE = {
@@ -193,6 +194,7 @@ export default {
                 pluginConfigEnabled: config.enabled,
                 microappRole: this.menuRoles[0]?.name || (this.scope === 'rule' ? 'normal' : 'founder'),
                 savePluginConfig: (value, enabled)=>this.saveMicroConfig(value, enabled),
+                ...(this.scope === 'rule' ? { clearPluginRuleConfig: ()=>this.clearMicroRuleConfig() } : {}),
                 refreshPluginConfig: ()=>this.refreshPluginConfig(),
             };
         },
@@ -382,6 +384,13 @@ export default {
         },
         saveMicroConfig(value, enabled){
             return this.persist(this.applyConfig(value || {}, enabled !== false));
+        },
+        clearMicroRuleConfig(){
+            const data = JSON.parse(JSON.stringify(this.localPlugin));
+            const context = getGatewayPluginRuleContext(this.ingress, this.namespaceActive);
+            if(!context.namespace || !context.ingressName){ throw new Error('缺少当前 Ingress'); }
+            if(!removeGatewayPluginRuleTargets(data, context).length){ return Promise.resolve(this.localPlugin); }
+            return this.persist(data);
         },
         submitYaml(){
             let config;
