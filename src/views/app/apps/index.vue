@@ -215,7 +215,6 @@
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import axios from 'axios';
-import { useNamespaceStore } from '@/store';
 import formDrawer from '../pages/form-drawer.vue';
 import dcformDrawer from '@/components/dcform-drawer.vue';
 import addappDrawer from '@/components/addapp-drawer.vue';
@@ -236,7 +235,7 @@ import { uninstallInstalledApp } from '@/utils/wujie-modal-handles';
 export default {
     data(){
         return {
-            namespaceActive: '',
+            namespaceActive: 'default',
             form: { show: false, id: '' },
             dcForm: { show: false },
             addForm: { show: false },
@@ -313,7 +312,6 @@ export default {
         this.usermode = getUserInfo()?.['w7.cc/user-mode'];
         this.fileeditor = getFileEditor()=='true';
         this.permission = getPermission() || [];
-        this.namespaceActive = useNamespaceStore().namespace;
         
         this.getList();
         this.getClusterInfo();
