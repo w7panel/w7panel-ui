@@ -168,13 +168,13 @@
                                             <icon-code />
                                         </span>
                                     </a-tooltip>
-                                    <a-tooltip v-if="item.ingressclass=='higress'" content="策略">
+                                    <a-tooltip v-if="part.ingressclass=='higress'" content="策略">
                                         <i class="opt-icon" @click="openStrategy(part)"><icon-settings /></i>
                                     </a-tooltip>
-                                    <a-tooltip v-if="item.ingressclass=='higress'" content="WAF">
+                                    <a-tooltip v-if="part.ingressclass=='higress'" content="WAF">
                                         <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginwaf', 'WAF')"><icon-safe /></i>
                                     </a-tooltip>
-                                    <a-tooltip v-if="item.ingressclass=='higress'" content="CC防护">
+                                    <a-tooltip v-if="part.ingressclass=='higress'" content="CC防护">
                                         <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginccdefense', 'CC防护')">
                                             <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" stroke="currentColor" class="arco-icon arco-icon-safe" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
                                                 <path d="M24 6c7 4 16 5 16 5v15s-2 12-16 16.027C10 38 8 26 8 26V11s9-1 16-5Z" />
@@ -1501,7 +1501,7 @@ export default {
                     fullDomain: (is_auto_ssl || is_passthrough?'https://':'http://') + i?.spec?.rules?.[0]?.host + p.path,
 
                     path_type: p.pathType=='Prefix'? (i.metadata.annotations?.['higress.io/use-regex']=='true'?'ImplementationSpecific':'Prefix') : p.pathType,
-                    ingressclass: i.metadata.annotations?.['kubernetes.io/ingress.class'],
+                    ingressclass: i.spec?.ingressClassName || i.metadata.annotations?.['kubernetes.io/ingress.class'],
                     rewrite: i.metadata.annotations?.['higress.io/enable-rewrite'] == 'true',
                     rewrite_path: i.metadata.annotations?.['higress.io/rewrite-target'],
                     rewrite_host: i.metadata.annotations?.['higress.io/upstream-vhost'],
@@ -1540,7 +1540,7 @@ export default {
                     host: i?.spec?.rules?.[0]?.host,
                     fullDomain: (is_auto_ssl || is_passthrough?'https://':'http://') + i?.spec?.rules?.[0]?.host,
                     port: i?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.port?.number || '',
-                    ingressclass: i.metadata.annotations?.['kubernetes.io/ingress.class'],
+                    ingressclass: i.spec?.ingressClassName || i.metadata.annotations?.['kubernetes.io/ingress.class'],
                     destination: i?.metadata?.annotations?.['higress.io/destination'],
                     rh: i?.metadata?.annotations?.['higress.io/upstream-vhost'],
                     is_auto_ssl: is_auto_ssl,
@@ -1625,7 +1625,7 @@ export default {
 
                     // path_type: p.pathType,
                     path_type: p.pathType=='Prefix'? (i.metadata.annotations?.['higress.io/use-regex']=='true'?'ImplementationSpecific':'Prefix') : p.pathType,
-                    ingressclass: partItem.metadata.annotations?.['kubernetes.io/ingress.class'],
+                    ingressclass: partItem.spec?.ingressClassName || partItem.metadata.annotations?.['kubernetes.io/ingress.class'],
                     rewrite: partItem.metadata.annotations?.['higress.io/enable-rewrite'] == 'true',
                     rewrite_path: partItem.metadata.annotations?.['higress.io/rewrite-target'],
                     rewrite_host: partItem.metadata.annotations?.['higress.io/upstream-vhost'],
