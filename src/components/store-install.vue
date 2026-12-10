@@ -471,7 +471,7 @@ export default {
         }
     },
     async created(){
-        this.namespaceActive = this.isCaptureMode && this.installInputParams.namespace
+        this.namespaceActive = this.installInputParams.namespace
             ? this.installInputParams.namespace
             : useNamespaceStore().namespace;
         this.init();
@@ -1722,6 +1722,7 @@ export default {
             let ingressHost = this.installIngressHost;
             let params = {
                 repoUrl: repoUrl || this.path,
+                manager: this.installInputParams.manager || undefined,
                 registryAuth: this.registryAuthorization || undefined,
                 namespace: this.namespaceActive,
                 releaseName: releaseName || this.releaseName || (this.pendingReleaseName ||= this.identifie.replaceAll('_','-') + '-' + this.createName()),
@@ -1782,7 +1783,7 @@ export default {
             const params = this.buildInstallParams();
 
             if(this.isCaptureMode){
-                const allowedKeys = ['repoUrl','namespace','releaseName','ingressHost','ingressForceHttps','dnsProfileId','autoResolve','ingressClass','ingressSeletorName','isTrandition','zipUrl','dependencies'];
+                const allowedKeys = ['repoUrl','namespace','releaseName','ingressHost','ingressForceHttps','dnsProfileId','autoResolve','ingressClass','ingressSeletorName','isTrandition','zipUrl','dependencies','manager'];
                 const spec = Object.fromEntries(allowedKeys.filter(key=>params[key]!==undefined).map(key=>[key,params[key]]));
                 spec.installOptions = params.installOptions.map(option=>{
                     const captured = {...option};

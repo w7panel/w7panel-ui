@@ -62,6 +62,10 @@
 
                         <template v-if="$route.name!='group-micro2' && !isMicroEntry">
                             <a-divider v-if="bottomMenus.length" class="app-detail-menu-divider" />
+                            <a-menu-item v-if="managerReady" key="application-manager" class="app-detail-native-menu-item">
+                                <template #icon><icon-launch /></template>
+                                业务管理
+                            </a-menu-item>
                             <template v-if="isHelmPage || ((isMicroPage||isAppDirectPage)&&isHelmApp)">
                                 <a-menu-item key="group-helm-detail" class="app-detail-native-menu-item">
                                     <template #icon><icon-apps /></template>
@@ -112,6 +116,7 @@
             </component>
 
             <a-layout class="app-detail-main df df-c" :class="{'app-detail-main--site-files': isSiteFilesPage}" :style="appDetailMainStyle">
+                <application-manager-notice v-if="applicationManager" :manager="applicationManager" @checked="managerReady=$event?.state==='ready'" />
                 <Breadcrumb v-if="!isMicroEntry" class="df-s0" :routes="detailBreadcrumbRoutes" />
                 <a-layout-content v-if="isAppDirectPage" class="app-detail-content app-detail-content--native df df-c">
                     <app-direct
@@ -238,6 +243,7 @@ import {
 } from '@/utils/w7panel-resource';
 import AppDirect from '@/views/topapp/app-direct.vue';
 import MicroappMenuItems from '@/components/microapp-menu-items.vue';
+import ApplicationManagerNotice from '@/components/application-manager-notice.vue';
 import { SITE_FILES_MENU_DO, getSiteFilesMenu, nativeFileRoute, resolveSiteFileTarget } from '@/utils/site-file-menu';
 import { sitePanelUrl } from '@/utils/site-panel';
 
@@ -328,6 +334,8 @@ export default {
             microRuntimeLoadMode: '',
             microRuntimeScope: '',
             microError: '',
+            groupManager: null,
+            managerReady: false,
             microRetryDo: '',
             reverseDependentAppCache: {},
             reverseDependentAppRequests: {},
@@ -437,6 +445,11 @@ export default {
         await this.getData();
     },
     computed:{
+        applicationManager(){
+            if(!this.isMicroEntry)return this.groupManager;
+            const addonUrl=this.$route.query.managerAddonUrl;
+            return typeof addonUrl==='string' && addonUrl ? {appgroup:this.entryGroup,namespace:this.namespaceActive,addonUrl} : null;
+        },
         microAppNamespace(){
             return this.microApp?.metadata?.namespace || this.namespaceActive;
         },
@@ -577,6 +590,7 @@ export default {
         },
     },
     components: {
+        ApplicationManagerNotice,
         MicroCookieGuide,
         formDrawer,
         wujieModals,
@@ -638,8 +652,15 @@ export default {
             if(!this.appStore.hideMenu || this.hideAppMenu){ return; }
             this.appMenuDrawerVisible = !this.appMenuDrawerVisible;
         },
+        enterApplicationManager(){
+            const manager=this.applicationManager;
+            if(!this.managerReady || !manager)return;
+            this.$router.push({path:`/appgroup/${encodeURIComponent(manager.appgroup)}/micro`,query:{namespace:manager.namespace||'default'}});
+        },
         handleAppMenuClick(value){
-            if(this.findMenu(value)){
+            if(value==='application-manager'){
+                this.enterApplicationManager();
+            }else if(this.findMenu(value)){
                 this.handelMicroMenu(value);
             }else{
                 this.changeKey(value);
@@ -2031,6 +2052,7 @@ export default {
             this.topAppName = topApp?.name || topAppName;
             this.groupRedirecting = false;
             if(!items.length){
+                this.microError = '当前账户暂无可用的应用菜单，请联系创始人检查应用安装及菜单权限。';
                 this.microLoading = false;
                 return;
             }
@@ -2046,6 +2068,8 @@ export default {
             this.borrowedMicroAppCache = {};
             this.borrowedMicroAppRequests = {};
             this.microError = '';
+            this.groupManager = null;
+            this.managerReady = false;
             const pageLoading = !this.isMicroPage;
             if(pageLoading){
                 useLoadingStore().loading = true;
@@ -2098,6 +2122,7 @@ export default {
             }).catch(()=>false);
             await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
             }).then(async res=>{
+                this.groupManager = res?.data?.spec?.manager || null;
                 this.appManifestType = getAppGroupApplicationType(res?.data);
                 this.groupTitle = res?.data?.spec?.title
                     || res?.data?.metadata?.annotations?.title
