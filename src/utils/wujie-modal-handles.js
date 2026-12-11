@@ -103,7 +103,7 @@ export async function uninstallInstalledApp(options = {}) {
         const canDelete = checks.every(item => item.canDelete);
         let deleteCrds = names.length > 0 && canDelete;
         const dependents = plan.dependentItems.map(item => `${item.title || item.name}（${item.name}）`);
-        const accepted = options.alreadyConfirmed && !names.length && !dependents.length ? true : await new Promise(resolve => Modal.confirm({
+        const accepted = await new Promise(resolve => Modal.confirm({
 			title: '删除提醒',
             content: h('div', {style:{fontSize:'12px'}}, [
                 dependents.length ? h('p', `以下依赖应用也会卸载：${dependents.join('、')}`) : null,
@@ -119,7 +119,7 @@ export async function uninstallInstalledApp(options = {}) {
                 ]),
                 names.length && !canDelete ? h('p', '当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。') : null,
             ]),
-            okText: options.alreadyConfirmed ? '继续卸载' : '确认卸载',
+            okText: '确认卸载',
             cancelText: '取消',
             okButtonProps: { status: 'danger' },
             onOk: () => resolve(true),

@@ -169,17 +169,13 @@
                     <a-table-column title="操作" :width="300">
                         <template #cell="{ record }">
                             <div v-if="record.deployStatus=='deploying'||record.deployStatus=='failed'">
-                                <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel' && !record.denyDelete" :content="getDeleteConfirm(record)" @ok="del(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
-                                    <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
-                                </a-popconfirm>
+                                <a-button v-if="(usermode!=='cluster'||!/^w7panel-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel' && !record.denyDelete" :id="'app-'+record.groupName" type="text" size="small" class="operation" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
                             </div>
                             <div v-else>
                                 <span class="c-blue cursor operation" @click="toAppMenu(record,'app-detail-domain')">域名管理</span>
                                  <!-- v-if="permission.includes('app-apps-files')" -->
                                 <span v-if="fileeditor" class="c-blue cursor operation ml-10" @click="toAppMenu(record,'app-detail-files')">文件管理</span>
-                                <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel\-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel-offline' && record.groupName!=='w7panel' && permission.includes('app/apps/delete') && !record.denyDelete" :content="getDeleteConfirm(record)" @ok="del(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
-                                    <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation ml-10" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
-                                </a-popconfirm>
+                                <a-button v-if="(usermode!=='cluster'||!/^w7panel\-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel-offline' && record.groupName!=='w7panel' && permission.includes('app/apps/delete') && !record.denyDelete" :id="'app-'+record.groupName" type="text" size="small" class="operation ml-10" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
                             </div>
                         </template>
                     </a-table-column>
@@ -446,7 +442,6 @@ export default {
                     silentSuccess: true,
                     silentError: true,
                     returnResult: true,
-                    alreadyConfirmed: true,
                 });
                 if(!result){return}
                 const dependentCount = result.plan.dependentItems.length;
@@ -555,10 +550,6 @@ export default {
 		},
 		isUninstallTarget(record){
 			return record.groupName===this.uninstallTarget?.groupName;
-		},
-		getDeleteConfirm(record){
-			if(!this.isUninstallTarget(record)){return `确认删除应用“${record.title || record.groupName}”吗？`}
-			return `确认卸载应用“${record.title || record.groupName}”吗？唯一标识：${record.groupName}`;
 		},
         dedupeDomains(domains){
             let set = new Set();
