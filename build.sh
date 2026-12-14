@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-git pull
+#git pull
 npm run build
 rm -rf ../w7panel-server/kodata/assets ../w7panel-server/kodata/kui.zip
 cd ./dist && zip -r ./kui.zip ./*
