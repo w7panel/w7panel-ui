@@ -275,6 +275,7 @@
                             <div v-else-if="complete.status==2">任务部署失败</div>
                             <div v-else-if="complete.status==4">任务结果无法确认</div>
                             <div v-else>任务执行中</div>
+                            <div v-if="complete.message" class="mt-12">{{complete.message}}</div>
                         </div>
                     </div>
                     <a-tabs v-model:active-key="complete.activeKey" type="card-gutter mt-20" class="zpkinstalltabs">
@@ -421,6 +422,8 @@ export default {
                 activeKey: "",
                 items: null,
             },
+            installationName: '',
+            installationReference: null,
             interval: null,
             status: 0,
             appname: '',
@@ -471,7 +474,7 @@ export default {
         }
     },
     async created(){
-        this.namespaceActive = this.isCaptureMode && this.installInputParams.namespace
+        this.namespaceActive = this.installInputParams.namespace
             ? this.installInputParams.namespace
             : useNamespaceStore().namespace;
         this.init();
@@ -743,6 +746,7 @@ export default {
                 // 跳转到安装完成
                 if(this.$route.query.completeName){
                     this.step = 3;
+                    this.installationName = this.$route.query.installationName || '';
                     this.getStatus(this.$route.query.completeName);
                     this.getInfo();
                     return;
@@ -1722,6 +1726,7 @@ export default {
             let ingressHost = this.installIngressHost;
             let params = {
                 repoUrl: repoUrl || this.path,
+                manager: this.installInputParams.manager || undefined,
                 registryAuth: this.registryAuthorization || undefined,
                 namespace: this.namespaceActive,
                 releaseName: releaseName || this.releaseName || (this.pendingReleaseName ||= this.identifie.replaceAll('_','-') + '-' + this.createName()),
@@ -1782,7 +1787,7 @@ export default {
             const params = this.buildInstallParams();
 
             if(this.isCaptureMode){
-                const allowedKeys = ['repoUrl','namespace','releaseName','ingressHost','ingressForceHttps','dnsProfileId','autoResolve','ingressClass','ingressSeletorName','isTrandition','zipUrl','dependencies'];
+                const allowedKeys = ['repoUrl','namespace','releaseName','ingressHost','ingressForceHttps','dnsProfileId','autoResolve','ingressClass','ingressSeletorName','isTrandition','zipUrl','dependencies','manager'];
                 const spec = Object.fromEntries(allowedKeys.filter(key=>params[key]!==undefined).map(key=>[key,params[key]]));
                 spec.installOptions = params.installOptions.map(option=>{
                     const captured = {...option};
@@ -1806,6 +1811,9 @@ export default {
 
             panelApi.put('/zpk/install',params,{loading:true,noAlert:true}).then(res=>{
                 if(res?.data?.dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${res.data.dnsResolveError}`);
+                this.installationReference = null;
+                this.installationName = res?.data?.installationName || '';
+                this.complete = {activeKey:'',items:[],status:3,message:'等待安装控制器处理'};
                 this.step = 3;
 
                 let { releaseName } = res?.data || {};
@@ -1817,6 +1825,7 @@ export default {
                     this.$router.push({query:{
                         ...this.$route.query,
                         completeName: releaseName,
+                        installationName: this.installationName,
                     }}).then(res=>{
                         this.getStatus(releaseName);
                     });
@@ -1841,6 +1850,9 @@ export default {
 			if(!params){return}
 			return panelApi.put('/zpk/install', {...params, reinstall:true}, {loading:true,noAlert:true}).then(res=>{
 				if(res?.data?.dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${res.data.dnsResolveError}`);
+				this.installationReference = null;
+                this.installationName = res?.data?.installationName || '';
+                this.complete = {activeKey:'',items:[],status:3,message:'等待安装控制器处理'};
 				this.step = 3;
 				let { releaseName } = res?.data || {};
 				this.releaseName = releaseName;
@@ -1848,7 +1860,7 @@ export default {
 					this.$emit('installed', this.identifie);
 					this.getStatus(releaseName);
 				}else{
-					this.$router.push({query:{...this.$route.query,completeName:releaseName}}).then(()=>this.getStatus(releaseName));
+					this.$router.push({query:{...this.$route.query,completeName:releaseName,installationName:this.installationName}}).then(()=>this.getStatus(releaseName));
 				}
 				}).catch(error=>{
 					if(this.handleRepoNotice(error, {...params, reinstall:true})){return}
@@ -1856,54 +1868,70 @@ export default {
 			});
 		},
         // 安装状态
-        getStatus(name){
-            this.appGroup = name;
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+name).then(res=>{
+        async getStatus(name){
+            clearTimeout(this.interval);
+            let installation;
+            let reference = this.installationReference || (this.installationName ? {
+                resource:'installs', namespace:this.namespaceActive, name:this.installationName,
+            } : null);
+            const readInstallation = async () => {
+                const scope = reference.resource === 'bootstrapinstalls' ? '' : `/namespaces/${encodeURIComponent(reference.namespace)}`;
+                if(!['installs','bootstrapinstalls'].includes(reference.resource) || !reference.name){throw new Error('应用的 Addon 来源记录无效')}
+                const response = await k8sproxy.get(`/apis/addon.w7panel.com/v1alpha1${scope}/${reference.resource}/${encodeURIComponent(reference.name)}`, {noAlert:true});
+                installation = response.data;
+                if(reference.uid && installation.metadata?.uid !== reference.uid){throw new Error('应用关联的安装记录已变化')}
+                const current = installation.status?.observedGeneration === installation.metadata?.generation;
+                const phase = current ? installation.status?.phase : '';
+                this.complete.status = phase === 'Ready' ? 1 : phase === 'Failed' ? 2 : 3;
+                this.complete.message = current ? (installation.status?.message || (phase === 'Ready' ? '' : '等待安装控制器处理')) : '等待安装控制器处理';
+                name = installation.status?.appGroup?.name || name;
+                this.releaseName = name;
+            };
+            try {
+                if(reference){await readInstallation()}
+                this.appGroup = name;
+                const res = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+name, {noAlert:true});
+                const source = res?.data?.metadata?.annotations?.['w7panel.com/addon-record'];
+                if(!reference && source){
+                    reference = JSON.parse(source);
+                    this.installationReference = reference;
+                    await readInstallation();
+                }
                 this.setAppManifestType(res?.data);
                 this.isHelm = res?.data?.spec?.isHelm;
-                let deployInfo = res?.data?.status?.deployInfo || [];
-                let deployStatus = res?.data?.status?.deployStatus;
-
-                this.complete.status = deployStatus=='deployed'? 1 : (deployStatus=='failed'?2:(deployStatus=='unknown'?4:3));
-                
-                if(this.is_component && this.complete.status==1){
-                    this.$emit('installedStatusSuccess', this.identifie);
+                const deployInfo = res?.data?.status?.deployInfo || [];
+                if(!reference){
+                    const deployStatus = res?.data?.status?.deployStatus;
+                    this.complete.status = deployStatus === 'deployed' ? 1 : deployStatus === 'failed' ? 2 : deployStatus === 'unknown' ? 4 : 3;
                 }
-                if(!this.complete.items?.length){
-                    this.complete.items = deployInfo;
-                }else{
-                    for(let i in this.complete.items){
-                        for(let j in this.complete.items[i].resourcesList){
-                            this.complete.items[i].resourcesList[j] = {
-                                ...this.complete.items[i].resourcesList[j],
-                                ...deployInfo[i].resourcesList[j],
-                            }
-                        }
-                    }
-                }
+                if(this.is_component && this.complete.status === 1){this.$emit('installedStatusSuccess', this.identifie)}
+                this.complete.items = deployInfo.map(item => ({...item, resourcesList: (item.resourcesList || []).map(resource => {
+                    const previous = this.complete.items?.find(entry => entry.identifie === item.identifie)?.resourcesList?.find(entry => entry.name === resource.name && entry.kind === resource.kind);
+                    return {...previous, ...resource};
+                })}));
                 this.complete.activeKey = this.complete.activeKey || deployInfo?.[0]?.identifie;
-
                 if(!this.is_component && !this.$route.query.domain){
-                    let domain_apps = [];
-                    try{
-                        JSON.parse(res?.data?.metadata?.annotations?.['w7.cc/domains'])
-                    }catch{}
-                    let domain = domain_apps?.[0] || '';
-                    this.domain = domain;
+                    let domains = [];
+                    try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7.cc/domains'] || '[]')}catch{}
+                    this.domain = domains?.[0] || '';
                 }
-                // return this.complete.items;
-            }).then(()=>{
-                return this.getStatusApp();
-            }).then(()=>{
-                this.interval && clearInterval(this.interval);
-                if(this.complete.status==1 || this.complete.status==4){return}
-                this.interval = setTimeout(()=>{
-                    this.getStatus(name)
-                    if(this.is_component){
-                        this.$emit('installed', this.identifie);
-                    }
-                },6000);
-            })
+                await this.getStatusApp();
+            } catch(error) {
+                if(reference && !installation && error?.response?.status === 404){
+                    this.complete.status = 2;
+                    this.complete.message = '安装记录已删除';
+                    return;
+                }
+                if(!reference || error?.response?.status !== 404){
+                    this.complete.message = error?.response?.data?.error || error?.message || '读取安装进度失败';
+                    this.complete.status = 3;
+                } else if(this.complete.status === 1){
+                    this.complete.status = 3;
+                    this.complete.message = '等待应用部署记录';
+                }
+            }
+            if([1,4].includes(this.complete.status)){return}
+            this.interval = setTimeout(()=>this.getStatus(name),6000);
         },
         async getStatusApp(){
             const jobChecks = [];
@@ -2010,7 +2038,7 @@ export default {
                             update({ jobState: { text: target.deployStatus === 'deployed' ? '已完成，任务记录已清理' : '任务失败，记录已清理', error: target.deployStatus === 'failed' }, log: '' });
                         } else if (target.missingJobCount >= 3 || target.deployStatus === 'unknown') {
                             update({ status: 4, jobState: { text: '任务记录已消失', error: true, reason: '安装结果无法确认，请检查应用后重新部署' }, log: '' });
-                            if (this.complete.status === 3) this.complete.status = 4;
+                            if (!this.installationName && !this.installationReference && this.complete.status === 3) this.complete.status = 4;
                         } else {
                             update({ jobState: { text: '正在确认任务状态', error: false }, log: '' });
                         }

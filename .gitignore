@@ -97,3 +97,14 @@ src/views/app/pages/*
 # User CRD format compatibility and focused regression.
 !src/utils/user-format.mjs
 !scripts/user-format.test.mjs
+
+# Platform application association and availability notice
+!src/components/application-manager-notice.vue
+!src/utils/application-manager.js
+!scripts/application-manager.test.cjs
+
+# Addon installation execution receipt and focused regression.
+!src/utils/app-install-status.js
+!scripts/app-install-status.test.cjs
+
+!scripts/app-install-addon-status.test.cjs

@@ -1332,3 +1332,55 @@
 ## 2026-12-14
 
 - 应用列表删除提醒恢复为按钮旁浮窗，保留固定勾选项，并按 CRDs 检测结果显示可取消的资源模板勾选项；浮窗内容使用 12px 字体。影响模块：应用管理、应用卸载确认。验证：卸载脚本测试与 Vite 生产构建通过。
+
+## 2026-12-10 平台应用关联与管理入口
+
+- Install、BootstrapInstall 与 AppGroup 使用对象形式的 `spec.manager`，包含 `appgroup`、可选 `namespace` 和 `addonUrl`；应用分组标签 `w7panel.com/manager` 取安装后的 AppGroup 名称。
+- 安装、更新与接管保留关联，单独变更关联不触发应用重装，不检查或安装平台应用，也不加入 dependencies。
+- 面板资源详情提供配套管理入口；入口不可用时区分未安装、未就绪、删除中和查询权限异常。创始人可用原制品地址在指定 namespace 按关联名称安装，普通用户联系创始人。Seller 管理入口携带制品地址供面板提示。
+- 验证使用本地模拟 Kubernetes/HTTP 与前端单元测试、生产构建；未部署。
+
+## 2026-12-10 管理入口位置调整
+
+- 配套应用就绪后，在左侧应用菜单显示“业务管理”，替代详情顶部独立按钮；顶部只保留未安装、未就绪和权限异常提醒。入口沿用关联 AppGroup 与 namespace，检查结果变化时同步显示状态。
+
+## 2026-12-10 安装执行结果与临时 Job 分离
+
+- 部署详情读取关联 addon 安装记录的状态及主安装 Job 回执；Job 清理后仍显示执行结果、错误摘要，并关闭不可用的日志入口。
+- 使用来源 UID、Job UID 区分同名替换；读取权限错误保持可见，应用资源仍由 AppGroup 展示。
+- 验证：安装状态与现有安装页本地回归、生产构建；未连接集群执行安装。
+
+- 2026-12-10 验证补充：安装页及关联入口 117 项本地回归通过，生产构建通过；补充新增源码与用例的 Git 忽略例外。
+
+## 2026-12-11 部署详情读取 ZPK 执行记录
+
+- 安装页直接读取 AppGroup.status.installationJob，不再查询 Addon Install / BootstrapInstall；整体安装状态继续依据 AppGroup。
+- 交互安装与 Addon 安装共享任务结果、清理提示及日志 UID 校验；定向 3 项测试和 npm run build 通过。扩大安装测试为 43 项通过、1 项因既有 @vue/compiler-sfc 模块缺失无法加载。
+
+## 2026-12-11 安装任务沿用原有 AppGroup 记录
+
+- 撤销本轮独立 installationJob 状态、ZPK execution 模块、结果 finalizer 及 WorkloadManager 的新增接入，清理对应生成文件、CRD 扩展和专属测试。
+- ZPK 沿用新版 AppGroup.status.deployInfo 记录安装 Job，由既有 JobInformer / WorkloadManager 更新状态；Addon 不跟踪任务，部署详情恢复直接读取 deployInfo。
+- 更新当前行为说明；保留原 TTL、Job 删除状态处理和来源安装记录关联，不提供独立执行回执或永久日志归档。
+
+- 验证：原有 AppGroup Job 终态、清理和缺失任务定向回归通过；相关 Go 包 vet、前端 npm run build 与差异格式检查通过。WorkloadManager、ZPK 创建 Job 的逻辑及安装页均已撤回本轮新增改动。
+
+## 2026-12-11 安装表单先保存 Addon Install
+
+- 安装入口持久化 Install 后由现有 Addon 控制器调用 ZPK；页面观察声明阶段后读取 AppGroup.deployInfo。
+- 保留 DNS 和明确确认的覆盖安装参数，私有凭据保存为 Install 所有的 Secret，复用记录时保护身份和目标。
+- 主安装 Job 固定 default，应用资源使用指定目标 namespace；卸载先删除来源声明。
+- 验证：前端新增的安装声明状态、CRD 预览与仓库登录离线回归 16 项通过；前端生产构建通过。Go 全包发现现存旧测试失败，新增及相关定向回归单独执行。
+
+2026-12-11 验证补充：新增安装声明保存/卸载、安装 Job 的 default 空间和 Install schema 定向回归通过；相关 Go 包 go vet 通过。前端 16 项离线回归与生产构建通过。较广的旧回归仍有过期 User API、installer 预加载及域名参数断言失败，未修改无关业务来适配这些用例。
+
+## 2026-12-11 安装状态与部署详情职责对齐
+
+- Addon 安装总状态不再被 AppGroup 的部署结果覆盖；Failed / Blocked 时仍读取 AppGroup.deployInfo 展示已有任务详情。
+- 从 AppGroup 部署页打开时，可按 addon-record 查找 Install / BootstrapInstall；手动创建的应用继续使用 AppGroup 部署状态。
+- 范围保持在安装页和现有应用卸载主链路，不改原生 Helm 卸载接口，不增加外围流程保护。
+- 验证：安装状态、CRD 预览与仓库登录 21 项离线回归通过，生产构建通过。
+
+## 2026-12-14
+
+- 合并 `dev-v1-k3k-crd` 时保留双方变更日志，未改动业务代码。影响模块：项目变更日志。验证：三方内容比对与 Git 差异检查通过。
