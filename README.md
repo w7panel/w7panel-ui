@@ -194,3 +194,13 @@ bash compress-ui-test.sh all
 资源详情从 AppGroup 的 `spec.manager` 读取配套管理应用；未安装时创始人可打开原有安装抽屉，在关联 namespace 使用关联 AppGroup 名称安装，普通账户提示联系创始人。查询失败不会误判为未安装，提示不阻塞业务实例运行。Seller 定位平台应用的菜单入口可附带 `managerAddonUrl`，供平台应用不存在时展示安装提示。配套应用就绪后，入口显示在左侧“业务管理”菜单，顶部只展示异常提醒。此状态检查独立于 MicroApp 菜单发现和 Wujie 初始化，二者仍只使用 MicroApp API。
 
 回归：`node --test scripts/application-manager.test.cjs scripts/detail-micro-entry.test.cjs`，以及现有 `scripts/app-install-*.test.cjs`；执行 `npm run build` 检查页面编译。
+
+### 安装任务与部署详情
+
+安装页直接读取新版 AppGroup 的 `status.deployInfo[].resourcesList[]`，按记录中的任务名称和命名空间查看 Job 状态与日志，不读取 Addon 安装声明或独立任务回执。Job 清理后依据已记录的 deployStatus 展示完成、失败或结果待确认，已清理任务没有完整日志。整体安装状态使用 AppGroup.deployStatus。
+
+构建验证：`npm run build`。
+
+### 安装表单与 Addon
+
+表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场返回的实际应用名称从 Install.status.appGroup 获取。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.deployInfo。
