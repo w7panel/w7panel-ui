@@ -232,6 +232,7 @@ test('dialog starts an unknown dynamic do route and retains paneltoken', async (
   assert.equal(ctx.$route.query.paneltoken, 'test-panel-token');
   assert.equal(starts[0].props.paneltoken, 'test-panel-token');
   assert.equal(starts[0].props.appgroup, 'w7-php');
+  assert.equal(starts[0].props.sourceApplication, undefined);
 });
 
 test('initializing dialog and embedded entries only reads MicroApp context', async () => {
@@ -488,11 +489,13 @@ test('borrowed menus use an explicit namespace for runtime requests and retain s
   const reference = `app:w7panel-seller?namespace=default${route}`;
   const resource = borrowedSource({ onlyBorrowed: true });
   resource.metadata.namespace = 'tenant-a';
+  resource.metadata.name = 'w7-php-zpk-resource-seller';
   resource.spec.bindings[0].menu[0].do = reference;
   const seller = ckmMicroApp();
   seller.metadata.name = 'w7panel-seller-root';
   seller.metadata.labels['w7.cc/group-name'] = 'w7panel-seller';
   seller.spec.frontendUrl = '/assets/seller/';
+  seller.spec.config = { props: { namespace: 'app-config', sourceApplication: { appgroup: 'invalid' } } };
   seller.spec.backendUrl = '/panel-api/v1/microapp/w7panel-seller-root/proxy';
   const scoped = [], dependencies = [];
   const { ctx, starts, licenseScopes, navigations } = harness({
@@ -512,6 +515,10 @@ test('borrowed menus use an explicit namespace for runtime requests and retain s
   assert.equal(starts.length, 1);
   assert.equal(starts[0].url, `/assets/seller/${route}`);
   assert.equal(starts[0].props.url, seller.spec.backendUrl);
+  assert.equal(starts[0].props.appgroup, 'w7panel-seller');
+  assert.equal(starts[0].props.namespace, 'app-config');
+  assert.equal(starts[0].props.sourceApplication.appgroup, 'w7-php');
+  assert.equal(starts[0].props.sourceApplication.namespace, 'tenant-a');
   assert.equal(ctx.namespaceActive, 'tenant-a');
   assert.equal(ctx.microAppNamespace, 'default');
   assert.equal(ctx.$route.query.namespace, 'tenant-a');
@@ -524,7 +531,7 @@ test('borrowed menus use an explicit namespace for runtime requests and retain s
   await childNavigation(starts[0])('#/artifact-config/details?filter=a%2Fb%26c');
   assert.equal(ctx.$route.query.do, 'app:w7panel-seller?namespace=default#/artifact-config/details?filter=a%2Fb%26c');
   assert.equal(ctx.$route.query.namespace, 'tenant-a');
-  assert.equal(ctx.selectMenu[0], `w7-php:${reference}`);
+  assert.equal(ctx.selectMenu[0], `${resource.metadata.name}:${reference}`);
   await starts[0].props.openAppMenu('other-app');
   assert.equal(navigations.at(-1).query.namespace, 'default');
 });
@@ -625,6 +632,8 @@ test('a default borrowed menu starts only the provider and stores the entire tar
   assert.equal(starts[0].props.providerOnly, 'ckm');
   assert.equal(starts[0].props.microappName, 'w7panel-ckm-root');
   assert.equal(starts[0].props.appgroup, 'w7panel-ckm');
+  assert.equal(starts[0].props.sourceApplication.appgroup, 'w7-php');
+  assert.equal(starts[0].props.sourceApplication.namespace, 'default');
   assert.equal(ctx.entryGroup, 'w7-php');
   assert.equal(ctx.microAppGroup, 'w7-php');
   assert.equal(ctx.microApps.length, 1, 'provider menus must not be merged into the source');
@@ -987,6 +996,7 @@ test('borrowed history restoration and error recovery work without visible sourc
     await nextTick();
     assert.equal(ctx.roles.length, 0);
     assert.equal(starts.length, 1);
+    assert.equal(starts[0].props.sourceApplication, undefined);
     assert.equal(ctx.microError, '');
     const oldChild = childNavigation(starts[0]);
     const restoredDo = `${borrowedDo}/v1/edit`;

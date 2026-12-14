@@ -270,11 +270,10 @@
                         <icon-close-circle-fill v-else-if="complete.status==2" class="c-red" style="font-size:80px;" />
                         <IconQuestionCircle v-else-if="complete.status==4" style="font-size:80px;color:rgb(var(--orange-6));" />
                         <img v-else src="@/assets/image/loading.png" style="width:60px; height:auto;" class="loader" alt="" />
-                        <div class="fs-18 mt-16 c-99">
+                        <div v-if="[1,2,4].includes(complete.status) || complete.message" class="fs-18 mt-16 c-99">
                             <div v-if="complete.status==1">任务部署成功</div>
                             <div v-else-if="complete.status==2">任务部署失败</div>
                             <div v-else-if="complete.status==4">任务结果无法确认</div>
-                            <div v-else>任务执行中</div>
                             <div v-if="complete.message" class="mt-12">{{complete.message}}</div>
                         </div>
                     </div>
@@ -1813,7 +1812,7 @@ export default {
                 if(res?.data?.dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${res.data.dnsResolveError}`);
                 this.installationReference = null;
                 this.installationName = res?.data?.installationName || '';
-                this.complete = {activeKey:'',items:[],status:3,message:'等待安装控制器处理'};
+                this.complete = {activeKey:'',items:[],status:3,message:''};
                 this.step = 3;
 
                 let { releaseName } = res?.data || {};
@@ -1852,7 +1851,7 @@ export default {
 				if(res?.data?.dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${res.data.dnsResolveError}`);
 				this.installationReference = null;
                 this.installationName = res?.data?.installationName || '';
-                this.complete = {activeKey:'',items:[],status:3,message:'等待安装控制器处理'};
+                this.complete = {activeKey:'',items:[],status:3,message:''};
 				this.step = 3;
 				let { releaseName } = res?.data || {};
 				this.releaseName = releaseName;
@@ -1883,7 +1882,7 @@ export default {
                 const current = installation.status?.observedGeneration === installation.metadata?.generation;
                 const phase = current ? installation.status?.phase : '';
                 this.complete.status = phase === 'Ready' ? 1 : phase === 'Failed' ? 2 : 3;
-                this.complete.message = current ? (installation.status?.message || (phase === 'Ready' ? '' : '等待安装控制器处理')) : '等待安装控制器处理';
+                this.complete.message = ['Blocked', 'Failed', 'Ready'].includes(phase) ? (installation.status?.message || '') : '';
                 name = installation.status?.appGroup?.name || name;
                 this.releaseName = name;
             };
@@ -1927,7 +1926,7 @@ export default {
                     this.complete.status = 3;
                 } else if(this.complete.status === 1){
                     this.complete.status = 3;
-                    this.complete.message = '等待应用部署记录';
+                    this.complete.message = '';
                 }
             }
             if([1,4].includes(this.complete.status)){return}
