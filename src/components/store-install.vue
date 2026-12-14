@@ -442,6 +442,7 @@ export default {
             crdPreviewTimer: null,
             crdPreviewRequest: 0,
             pendingReleaseName: '',
+            submittingInstall: false,
             dependencyReleaseBindings: {},
             appGroup: '',
             appManifestType: '',
@@ -747,6 +748,8 @@ export default {
                 if(this.$route.query.completeName){
                     this.step = 3;
                     this.installationName = this.$route.query.installationName || '';
+                    this.complete.previousId = this.$route.query.previousInstallId || '';
+                    this.complete.previousGeneration = Number(this.$route.query.previousGeneration) || 0;
                     this.getStatus(this.$route.query.completeName);
                     this.getInfo();
                     return;
@@ -1810,31 +1813,7 @@ export default {
                 return;
             }
 
-            panelApi.put('/zpk/install',params,{loading:true,noAlert:true}).then(res=>{
-                if(res?.data?.dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${res.data.dnsResolveError}`);
-                this.installationReference = null;
-                this.installationName = res?.data?.installationName || '';
-                this.complete = {activeKey:'',items:[],status:3,message:''};
-                this.step = 3;
-
-                let { releaseName } = res?.data || {};
-                this.releaseName = releaseName;
-                if(this.is_component){
-                    this.$emit('installed', this.identifie);
-                    this.getStatus(releaseName);
-                }else{
-                    this.$router.push({query:{
-                        ...this.$route.query,
-                        completeName: releaseName,
-                        installationName: this.installationName,
-                    }}).then(res=>{
-                        this.getStatus(releaseName);
-                    });
-                }
-			}).catch(error=>{
-				if(this.handleRepoNotice(error, {...params})){return}
-				this.$message.error(error?.response?.data?.error || error?.message || '安装失败');
-			});
+            return this.submitInstall(params);
         },
         handleRepoNotice(error, params = null, retryConfig = false){
             const canReinstall = !this.isCaptureMode && Boolean(params || retryConfig);
@@ -1842,32 +1821,68 @@ export default {
                 onReinstall: canReinstall ? () => this.forceReinstall(params, retryConfig) : undefined,
             });
         },
-		forceReinstall(params = null, retryConfig = false){
-			if(this.isCaptureMode){return}
-			if(retryConfig){
-				this.reinstallConfirmed = true;
-				return this.init(true);
-			}
-			if(!params){return}
-			return panelApi.put('/zpk/install', {...params, reinstall:true}, {loading:true,noAlert:true}).then(res=>{
-				if(res?.data?.dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${res.data.dnsResolveError}`);
-				this.installationReference = null;
-                this.installationName = res?.data?.installationName || '';
-                this.complete = {activeKey:'',items:[],status:3,message:''};
-				this.step = 3;
-				let { releaseName } = res?.data || {};
-				this.releaseName = releaseName;
-				if(this.is_component){
-					this.$emit('installed', this.identifie);
-					this.getStatus(releaseName);
-				}else{
-					this.$router.push({query:{...this.$route.query,completeName:releaseName,installationName:this.installationName}}).then(()=>this.getStatus(releaseName));
-				}
-				}).catch(error=>{
-					if(this.handleRepoNotice(error, {...params, reinstall:true})){return}
-				this.$message.error(error?.response?.data?.error || error?.message || '强制安装失败');
-			});
-		},
+        forceReinstall(params = null, retryConfig = false){
+            if(this.isCaptureMode){return}
+            if(retryConfig){
+                this.reinstallConfirmed = true;
+                return this.init(true);
+            }
+            if(!params){return}
+            return this.submitInstall({...params, reinstall:true});
+        },
+        async previousDeployment(params){
+            if(!params.reinstall && !this.crdNotice.upgrade && !this.form.forms.some(item=>item.isUpgrade)) return {};
+            const namespace = encodeURIComponent(params.namespace);
+            const name = params.releaseName.toLowerCase().replaceAll('_','-');
+            const group = await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${namespace}/appgroups/${encodeURIComponent(name)}`, {noAlert:true})
+                .then(res=>res.data).catch(()=>null);
+            const annotations = group?.metadata?.annotations;
+            const groupId = annotations?.['w7.cc/install-id'] || group?.metadata?.labels?.['w7.cc/install-id'];
+            let source;
+            try { source = JSON.parse(annotations?.['w7panel.com/addon-record'] || 'null'); } catch {}
+            const recordName = source?.resource === 'installs' && source.namespace === params.namespace ? source.name : name;
+            const record = await k8sproxy.get(`/apis/addon.w7panel.com/v1alpha1/namespaces/${namespace}/installs/${encodeURIComponent(recordName)}`, {noAlert:true})
+                .then(res=>res.data).catch(()=>null);
+            const previousJobs = (group?.status?.deployInfo || []).flatMap(item=>
+                (item.resourcesList || []).filter(resource=>resource.kind === 'Job').map(resource=>resource.name)
+            );
+            return {
+                previousId: record?.status?.installId || groupId,
+                previousGeneration: record?.metadata?.generation,
+                previousJobs,
+            };
+        },
+        async submitInstall(params){
+            if(this.submittingInstall) return;
+            this.submittingInstall = true;
+            try {
+                const previous = await this.previousDeployment(params);
+                const {data} = await panelApi.put('/zpk/install', params, {loading:true,noAlert:true});
+                this.showInstallProgress(data, previous);
+            } catch(error) {
+                if(this.handleRepoNotice(error, {...params})) return;
+                this.$message.error(error?.response?.data?.error || error?.message || (params.reinstall ? '强制安装失败' : '安装失败'));
+            } finally {
+                this.submittingInstall = false;
+            }
+        },
+        showInstallProgress({releaseName, installationName, dnsResolveError}, previous){
+            if(dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${dnsResolveError}`);
+            this.installationReference = null;
+            this.installationName = installationName || '';
+            this.releaseName = releaseName;
+            this.complete = {activeKey:'',items:[],status:3,message:'',...previous};
+            this.step = 3;
+            if(this.is_component){
+                this.$emit('installed', this.identifie);
+                this.getStatus(releaseName);
+            }else{
+                this.$router.push({query:{
+                    ...this.$route.query, completeName:releaseName, installationName,
+                    previousInstallId:previous.previousId, previousGeneration:previous.previousGeneration,
+                }}).then(()=>this.getStatus(releaseName));
+            }
+        },
         // 安装状态
         async getStatus(name){
             clearTimeout(this.interval);
@@ -1892,8 +1907,13 @@ export default {
                 if(!isCurrent()) return;
                 installation = response.data;
                 if(reference.uid && installation.metadata?.uid !== reference.uid){throw new Error('应用关联的安装记录已变化')}
-                const current = installation.status?.observedGeneration === installation.metadata?.generation;
+                const generation = installation.metadata?.generation;
+                const current = installation.status?.observedGeneration === generation
+                    && (!complete.previousGeneration || generation > complete.previousGeneration);
                 phase = current ? installation.status?.phase : '';
+                // 上一次执行结束时，控制器可能已确认新代次，但尚未提交新任务。
+                const previousAttempt = complete.previousId && installation.status?.installId === complete.previousId;
+                if(previousAttempt && (phase === 'Installing' || phase === 'Ready')) phase = '';
                 this.complete.status = phase === 'Ready' ? 1 : phase === 'Failed' ? 2 : 3;
                 this.complete.message = ['Blocked', 'Failed', 'Ready'].includes(phase) ? (installation.status?.message || '') : '';
                 name = installation.status?.appGroup?.name || name;
@@ -1902,6 +1922,11 @@ export default {
             try {
                 if(reference){await readInstallation()}
                 if(!isCurrent()) return;
+                if((complete.previousId || complete.previousGeneration) && reference && !phase){
+                    clearDetails();
+                    this.interval = setTimeout(()=>this.getStatus(name), 1000);
+                    return;
+                }
                 this.appGroup = name;
                 const res = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+name, {noAlert:true});
                 if(!isCurrent()) return;
@@ -1920,11 +1945,21 @@ export default {
                 // Install 先更新，AppGroup 的部署明细可能仍属于上一次执行。
                 const groupId = res.data?.metadata?.annotations?.['w7.cc/install-id'] || res.data?.metadata?.labels?.['w7.cc/install-id'];
                 const installId = installation?.status?.installId;
-                const matches = installId ? installId === groupId : phase === 'Ready' || phase === 'Failed';
+                const matches = installId
+                    ? installId === groupId && installId !== complete.previousId
+                    : !complete.previousId && !complete.previousGeneration && (phase === 'Ready' || phase === 'Failed');
                 const showDetails = !reference || (['Installing', 'Ready', 'Failed'].includes(phase) && matches);
                 const attempt = installId || groupId || '';
                 if(!showDetails || complete.installId !== attempt) clearDetails();
-                const deployInfo = showDetails ? res.data?.status?.deployInfo || [] : [];
+                let deployInfo = showDetails ? res.data?.status?.deployInfo || [] : [];
+                if(complete.previousJobs?.length){
+                    deployInfo = deployInfo.map(item=>({
+                        ...item,
+                        resourcesList:(item.resourcesList || []).filter(resource=>
+                            resource.kind !== 'Job' || !complete.previousJobs.includes(resource.name)
+                        ),
+                    })).filter(item=>item.resourcesList.length);
+                }
                 if(!reference){
                     const deployStatus = res?.data?.status?.deployStatus;
                     this.complete.status = deployStatus === 'deployed' ? 1 : deployStatus === 'failed' ? 2 : deployStatus === 'unknown' ? 4 : 3;
@@ -1962,7 +1997,8 @@ export default {
             }
             if(!isCurrent()) return;
             if([1,4].includes(this.complete.status)){return}
-            this.interval = setTimeout(()=>this.getStatus(name),6000);
+            const waitingForDetails = phase === 'Installing' && !complete.items?.length;
+            this.interval = setTimeout(()=>this.getStatus(name), waitingForDetails ? 1000 : 6000);
         },
         async getStatusApp(){
             const jobChecks = [];
