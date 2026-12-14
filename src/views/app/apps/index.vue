@@ -172,12 +172,12 @@
                                 <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel' && !record.denyDelete" :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName" position="lt" type="warning" :ok-button-props="{status:'danger'}" @ok="finishDeleteConfirm(true)" @cancel="finishDeleteConfirm(false)" @popup-visible-change="visible => !visible && finishDeleteConfirm(false)">
                                     <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
                                     <template #content><div style="font-size:12px">
-                                        <strong style="font-size:16px">删除提醒</strong>
+                                        <div class="title" style="font-size:16px">删除提醒</div>
                                         <p v-if="deleteConfirm.dependents.length">以下依赖应用也会卸载：{{ deleteConfirm.dependents.join('、') }}</p>
-                                        <div><a-checkbox :model-value="true" disabled>确认删除关联应用</a-checkbox></div>
-                                        <div><a-checkbox :model-value="true" disabled>确认删除关联域名绑定</a-checkbox></div>
-                                        <div><a-checkbox :model-value="true" disabled>确认删除关联内网地址</a-checkbox></div>
-                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
+                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联应用</span></div>
+                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联域名绑定</span></div>
+                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联内网地址</span></div>
+                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete" style="font-size:12px">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
                                         <p v-if="deleteConfirm.names.length && !deleteConfirm.canDelete">当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。</p>
                                     </div></template>
                                 </a-popconfirm>
@@ -189,12 +189,12 @@
                                 <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel\-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel-offline' && record.groupName!=='w7panel' && permission.includes('app/apps/delete') && !record.denyDelete" :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName" position="lt" type="warning" :ok-button-props="{status:'danger'}" @ok="finishDeleteConfirm(true)" @cancel="finishDeleteConfirm(false)" @popup-visible-change="visible => !visible && finishDeleteConfirm(false)">
                                     <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation ml-10" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
                                     <template #content><div style="font-size:12px">
-                                        <strong style="font-size:16px">删除提醒</strong>
+                                        <div class="title" style="font-size:16px">删除提醒</div>
                                         <p v-if="deleteConfirm.dependents.length">以下依赖应用也会卸载：{{ deleteConfirm.dependents.join('、') }}</p>
-                                        <div><a-checkbox :model-value="true" disabled>确认删除关联应用</a-checkbox></div>
-                                        <div><a-checkbox :model-value="true" disabled>确认删除关联域名绑定</a-checkbox></div>
-                                        <div><a-checkbox :model-value="true" disabled>确认删除关联内网地址</a-checkbox></div>
-                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
+                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联应用</span></div>
+                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联域名绑定</span></div>
+                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联内网地址</span></div>
+                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete" style="font-size:12px">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
                                         <p v-if="deleteConfirm.names.length && !deleteConfirm.canDelete">当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。</p>
                                     </div></template>
                                 </a-popconfirm>
