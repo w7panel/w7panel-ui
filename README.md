@@ -204,3 +204,5 @@ bash compress-ui-test.sh all
 ### 安装表单与 Addon
 
 表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场返回的实际应用名称从 Install.status.appGroup 获取。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.deployInfo。
+
+制品更新页等待本轮任务确认后再显示日志，重试时清空上一轮任务和日志。
