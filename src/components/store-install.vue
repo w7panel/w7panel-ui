@@ -266,13 +266,12 @@
             <div v-else-if="step==3">
                 <div>
                     <div class="df df-c ai-c">
-                        <icon-check-circle-fill v-if="complete.status==1" style="font-size:80px;color:rgb(var(--green-6));" />
+                        <icon-check-circle-fill v-if="complete.status==1" role="img" aria-label="安装成功" style="font-size:80px;color:rgb(var(--green-6));" />
                         <icon-close-circle-fill v-else-if="complete.status==2" class="c-red" style="font-size:80px;" />
                         <IconQuestionCircle v-else-if="complete.status==4" style="font-size:80px;color:rgb(var(--orange-6));" />
                         <img v-else src="@/assets/image/loading.png" style="width:60px; height:auto;" class="loader" alt="" />
-                        <div v-if="[1,2,4].includes(complete.status) || complete.message" class="fs-18 mt-16 c-99">
-                            <div v-if="complete.status==1">任务部署成功</div>
-                            <div v-else-if="complete.status==2">任务部署失败</div>
+                        <div v-if="complete.status !== 1 && ([2,4].includes(complete.status) || complete.message)" class="fs-18 mt-16 c-99">
+                            <div v-if="complete.status==2">任务部署失败</div>
                             <div v-else-if="complete.status==4">任务结果无法确认</div>
                             <div v-if="complete.message" class="mt-12">{{complete.message}}</div>
                         </div>
@@ -423,6 +422,7 @@ export default {
             },
             installationName: '',
             installationReference: null,
+            statusRequest: null,
             interval: null,
             status: 0,
             appname: '',
@@ -487,6 +487,7 @@ export default {
         customCheckbox,
     },
     unmounted(){
+        this.statusRequest = null;
         clearInterval(this.interval);
         clearTimeout(this.crdPreviewTimer);
     },
@@ -816,6 +817,7 @@ export default {
             catch (error) { this.$message.error('域名白名单加载失败'); throw error; }
         },
         async rebuild(){
+            this.statusRequest = null;
             clearInterval(this.interval);
             this.step = 1;
             let token = '';
@@ -1869,7 +1871,17 @@ export default {
         // 安装状态
         async getStatus(name){
             clearTimeout(this.interval);
-            let installation;
+            const request = Symbol();
+            this.statusRequest = request;
+            const complete = this.complete;
+            const isCurrent = () => this.statusRequest === request && this.complete === complete;
+            const clearDetails = () => {
+                complete.items = [];
+                complete.activeKey = '';
+                complete.installId = '';
+                if(this.logs?.show) this.logs.show = false;
+            };
+            let installation, phase;
             let reference = this.installationReference || (this.installationName ? {
                 resource:'installs', namespace:this.namespaceActive, name:this.installationName,
             } : null);
@@ -1877,10 +1889,11 @@ export default {
                 const scope = reference.resource === 'bootstrapinstalls' ? '' : `/namespaces/${encodeURIComponent(reference.namespace)}`;
                 if(!['installs','bootstrapinstalls'].includes(reference.resource) || !reference.name){throw new Error('应用的 Addon 来源记录无效')}
                 const response = await k8sproxy.get(`/apis/addon.w7panel.com/v1alpha1${scope}/${reference.resource}/${encodeURIComponent(reference.name)}`, {noAlert:true});
+                if(!isCurrent()) return;
                 installation = response.data;
                 if(reference.uid && installation.metadata?.uid !== reference.uid){throw new Error('应用关联的安装记录已变化')}
                 const current = installation.status?.observedGeneration === installation.metadata?.generation;
-                const phase = current ? installation.status?.phase : '';
+                phase = current ? installation.status?.phase : '';
                 this.complete.status = phase === 'Ready' ? 1 : phase === 'Failed' ? 2 : 3;
                 this.complete.message = ['Blocked', 'Failed', 'Ready'].includes(phase) ? (installation.status?.message || '') : '';
                 name = installation.status?.appGroup?.name || name;
@@ -1888,34 +1901,52 @@ export default {
             };
             try {
                 if(reference){await readInstallation()}
+                if(!isCurrent()) return;
                 this.appGroup = name;
                 const res = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+name, {noAlert:true});
+                if(!isCurrent()) return;
                 const source = res?.data?.metadata?.annotations?.['w7panel.com/addon-record'];
                 if(!reference && source){
                     reference = JSON.parse(source);
+                    if(!reference?.uid || (reference.resource === 'installs' ? reference.namespace !== this.namespaceActive : reference.namespace)){
+                        throw new Error('应用的 Addon 来源记录无效');
+                    }
                     this.installationReference = reference;
                     await readInstallation();
+                    if(!isCurrent()) return;
                 }
                 this.setAppManifestType(res?.data);
                 this.isHelm = res?.data?.spec?.isHelm;
-                const deployInfo = res?.data?.status?.deployInfo || [];
+                // Install 先更新，AppGroup 的部署明细可能仍属于上一次执行。
+                const groupId = res.data?.metadata?.annotations?.['w7.cc/install-id'] || res.data?.metadata?.labels?.['w7.cc/install-id'];
+                const installId = installation?.status?.installId;
+                const matches = installId ? installId === groupId : phase === 'Ready' || phase === 'Failed';
+                const showDetails = !reference || (['Installing', 'Ready', 'Failed'].includes(phase) && matches);
+                const attempt = installId || groupId || '';
+                if(!showDetails || complete.installId !== attempt) clearDetails();
+                const deployInfo = showDetails ? res.data?.status?.deployInfo || [] : [];
                 if(!reference){
                     const deployStatus = res?.data?.status?.deployStatus;
                     this.complete.status = deployStatus === 'deployed' ? 1 : deployStatus === 'failed' ? 2 : deployStatus === 'unknown' ? 4 : 3;
                 }
                 if(this.is_component && this.complete.status === 1){this.$emit('installedStatusSuccess', this.identifie)}
-                this.complete.items = deployInfo.map(item => ({...item, resourcesList: (item.resourcesList || []).map(resource => {
-                    const previous = this.complete.items?.find(entry => entry.identifie === item.identifie)?.resourcesList?.find(entry => entry.name === resource.name && entry.kind === resource.kind);
-                    return {...previous, ...resource};
-                })}));
-                this.complete.activeKey = this.complete.activeKey || deployInfo?.[0]?.identifie;
-                if(!this.is_component && !this.$route.query.domain){
-                    let domains = [];
-                    try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7.cc/domains'] || '[]')}catch{}
-                    this.domain = domains?.[0] || '';
+                if(showDetails) {
+                    complete.installId = attempt;
+                    this.complete.items = deployInfo.map(item => ({...item, resourcesList: (item.resourcesList || []).map(resource => {
+                        const previous = this.complete.items?.find(entry => entry.identifie === item.identifie)?.resourcesList?.find(entry => entry.name === resource.name && entry.kind === resource.kind);
+                        return {...previous, ...resource};
+                    })}));
+                    this.complete.activeKey = this.complete.activeKey || deployInfo?.[0]?.identifie;
+                    if(!this.is_component && !this.$route.query.domain){
+                        let domains = [];
+                        try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7.cc/domains'] || '[]')}catch{}
+                        this.domain = domains?.[0] || '';
+                    }
+                    await this.getStatusApp();
                 }
-                await this.getStatusApp();
             } catch(error) {
+                if(!isCurrent()) return;
+                clearDetails();
                 if(reference && !installation && error?.response?.status === 404){
                     this.complete.status = 2;
                     this.complete.message = '安装记录已删除';
@@ -1929,15 +1960,17 @@ export default {
                     this.complete.message = '';
                 }
             }
+            if(!isCurrent()) return;
             if([1,4].includes(this.complete.status)){return}
             this.interval = setTimeout(()=>this.getStatus(name),6000);
         },
         async getStatusApp(){
             const jobChecks = [];
+            const items = this.complete.items;
             let getDomain = async (item,i,j)=>{
                 let { data:d } = await k8sproxy.get(`/apis/networking.k8s.io/v1/namespaces/${this.namespaceActive}/ingresses/${item.name}`).catch(()=>({}));
                 let domain = d?.spec?.rules?.[0]?.host || '';
-                this.complete.items[i].resourcesList[j].domain = domain;
+                items[i].resourcesList[j].domain = domain;
 
                 let domainParse = {};
                 await panelApi.get('/domain-parse',{noAlert:true}).then(res=>{
@@ -1945,36 +1978,36 @@ export default {
                 }).catch(()=>{})
 
                 if(domainParse.type){
-                    this.complete.items[i].resourcesList[j].domainParseType = domainParse.type;
+                    items[i].resourcesList[j].domainParseType = domainParse.type;
                     if(domainParse.type=='A'){
-                        this.complete.items[i].resourcesList[j].ips = (domainParse.ips || []).join(',');
+                        items[i].resourcesList[j].ips = (domainParse.ips || []).join(',');
                     }
                     if(domainParse.type=='cname'){
-                        this.complete.items[i].resourcesList[j].cname = domainParse.cname;
+                        items[i].resourcesList[j].cname = domainParse.cname;
                     }
                 }else{
                     let { data:ipData } = await k8sproxy.get('/api/v1/nodes')
                     let ip = ipData?.items?.[0]?.metadata?.labels?.['w7.public-ip'] || '';
-                    this.complete.items[i].resourcesList[j].ip = ip;
+                    items[i].resourcesList[j].ip = ip;
                     if(!ip){
                         let { data:myip } = await panelApi.get('/myip',{params:{domain:domain},noAlert:true});
-                        this.complete.items[i].resourcesList[j].ip = myip?.ip;
+                        items[i].resourcesList[j].ip = myip?.ip;
                     }
                 }
 
                 if(domainParse?.type=='cname'){
                     let {data:checkcname} = await panelApi.get('/dns-cname',{params:{domain:domainParse.cname},noAlert:true}).catch(()=>({}))
-                    if(this.complete.items[i].resourcesList[j].cname != checkcname?.[0]){
-                        this.complete.items[i].resourcesList[j].status = 2;
+                    if(items[i].resourcesList[j].cname != checkcname?.[0]){
+                        items[i].resourcesList[j].status = 2;
                     }
                 }else{
-                    let item = this.complete.items[i].resourcesList[j];
+                    let item = items[i].resourcesList[j];
                     let { data:checkip } = await panelApi.get('/dnsip',{params:{domain:domain},noAlert:true}).catch(()=>({}));
                     if(!domainParse.type && item.ip != checkip?.[0]){
-                        this.complete.items[i].resourcesList[j].status = 2;
+                        items[i].resourcesList[j].status = 2;
                     }
                     if(domainParse.type=='A' && !item.ips.split(',').includes(checkip?.[0])){
-                        this.complete.items[i].resourcesList[j].status = 2;
+                        items[i].resourcesList[j].status = 2;
                     }
                 }
             }
@@ -1983,7 +2016,7 @@ export default {
                 let { data } = await k8sproxy.get(`/apis/apps/v1/namespaces/${this.namespaceActive}/deployments/${item.name}`);
                 let query = `involvedObject.kind=Deployment,involvedObject.uid=${data.metadata.uid},involvedObject.name=${data.metadata.name},involvedObject.namespace=${this.namespaceActive}`;
                 await k8sproxy.get(`/api/v1/namespaces/${this.namespaceActive}/events?fieldSelector=${encodeURIComponent(query)}`).then(res=>{
-                    this.complete.items[i].resourcesList[j].message = res?.data?.items?.[0]?.message || '';
+                    items[i].resourcesList[j].message = res?.data?.items?.[0]?.message || '';
                 })
             }
 
@@ -1991,8 +2024,8 @@ export default {
             let getBuild = async (item,i,j)=>{
                 const namespace = item.namespace || this.namespaceActive;
                 const update = values => {
-                    if (this.appGroup !== releaseName) return;
-                    const target = this.complete.items[i]?.resourcesList?.[j];
+                    if (this.appGroup !== releaseName || this.complete.items !== items) return;
+                    const target = items[i]?.resourcesList?.[j];
                     if (target?.name === item.name) Object.assign(target, values);
                 };
                 try {
@@ -2029,8 +2062,9 @@ export default {
                     }
                     update({ log: '' });
                 } catch (error) {
+                    if (this.complete.items !== items) return;
                     if (error?.response?.status === 404) {
-                        const target = this.complete.items[i]?.resourcesList?.[j];
+                        const target = items[i]?.resourcesList?.[j];
                         if (target?.name !== item.name) return;
                         target.missingJobCount = (target.missingJobCount || 0) + 1;
                         if (target.deployStatus === 'deployed' || target.deployStatus === 'failed') {
@@ -2047,11 +2081,11 @@ export default {
                 }
             }
 
-            for(let i in this.complete.items){
-                let resourcesList = this.complete.items[i]?.resourcesList || [];
+            for(let i in items){
+                let resourcesList = items[i]?.resourcesList || [];
                 for(let j in resourcesList){
                     let item = resourcesList[j];
-                    this.complete.items[i].resourcesList[j].status = item.deployStatus=='deployed'? 1 : (item.deployStatus=='failed'?2:(item.deployStatus=='unknown'?4:3));
+                    items[i].resourcesList[j].status = item.deployStatus=='deployed'? 1 : (item.deployStatus=='failed'?2:(item.deployStatus=='unknown'?4:3));
                     if(item.kind=='Ingress'){
                         item.deployTitle = item?.deployTitle || '域名解析';
                         try{ getDomain(item, i, j); } catch {}
