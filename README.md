@@ -2,7 +2,7 @@
 
 基于 Vue 3 + TypeScript + Arco Design 的 Kubernetes 云原生应用管理平台前端。
 
-MicroApp 的 `app:` 借用菜单支持 `app:应用标识?namespace=目标空间#/路由`，未指定 namespace 时沿用来源应用空间。目标信息、frontprops、静态资源、后端代理和运行缓存按目标空间定位，宿主页面仍保留来源应用上下文，`#` 后的页面参数保持原样。接入示例见[微应用接入](../docs/src/development/frontend/microapps.md)。
+MicroApp 的 `app:` 借用菜单支持 `app:应用标识?namespace=目标空间#/路由`，未指定 namespace 时沿用来源应用空间。目标信息、frontprops、静态资源、后端代理和运行缓存按目标空间定位，宿主页面仍保留来源应用上下文，`#` 后的页面参数保持原样。借用菜单的目标页面可从 `$wujie.props.sourceApplication` 读取提供菜单的应用实例标识和命名空间。接入示例见[微应用接入](../docs/src/development/frontend/microapps.md)。
 
 制品安装进度和日志按 AppGroup 部署记录中每个 Job 的实际 namespace 查询 Job、Pod、事件与日志；应用和 AppGroup 使用应用目标 namespace，两者可以不同。
 

@@ -453,6 +453,15 @@ export default {
         microAppNamespace(){
             return this.microApp?.metadata?.namespace || this.namespaceActive;
         },
+        borrowedSourceApplication(){
+            if(!isAppMenuDo(this.menuActive)){ return; }
+            const menu = this.findBorrowedMenu(this.menuActive);
+            if(!menu?.microAppName){ return; }
+            const source = this.microApps.find(item => item.metadata?.name === menu.microAppName);
+            const appgroup = source?.metadata?.labels?.[RESOURCE_GROUP_LABEL];
+            const namespace = source?.metadata?.namespace;
+            if(appgroup && namespace){ return { appgroup, namespace }; }
+        },
         isSiteFilesPage(){
             return !!getSiteFilesMenu(this.$route, this.getFlatMicroMenus());
         },
@@ -849,8 +858,8 @@ export default {
             const childRoute = route.startsWith('#/') ? route : `#/${route.replace(/^[#/]+/, '')}`;
             return `app:${target.appRef}${target.namespace ? `?namespace=${encodeURIComponent(target.namespace)}` : ''}${childRoute}`;
         },
-        getMicroAppScope(namespace = this.namespaceActive){
-            return [namespace, this.entryGroup, getK8sinfo()?.['w7.cc/role'], getToken()].join('\n');
+        getMicroAppScope(namespace = this.namespaceActive, source){
+            return [namespace, this.entryGroup, source?.namespace, source?.appgroup, getK8sinfo()?.['w7.cc/role'], getToken()].join('\n');
         },
         loadBorrowedMicroApp(appRef, namespace = this.namespaceActive){
             const scope = this.getMicroAppScope();
@@ -918,7 +927,7 @@ export default {
                 if(this.microDisposed || navigationId !== this.microNavigationId || !navigate){ return; }
                 const shouldReinitialize = initial || !this.microRuntimeStarted || this.wujieInitPromise
                     || previousMicroAppName !== this.activeMicroAppName || previousBinding !== binding
-                    || this.microRuntimeScope !== this.getMicroAppScope(this.microAppNamespace)
+                    || this.microRuntimeScope !== this.getMicroAppScope(this.microAppNamespace, this.borrowedSourceApplication)
                     || previousBaseUrl !== this.getMicroAppBaseUrl() || previousLoadMode !== this.info.load_mode
                     || this.isExternalMenuRoute(previousMenu);
                 if(shouldReinitialize){
@@ -1332,7 +1341,8 @@ export default {
                 }).then(res=>res.data);
             };
             const proxyBackendUrl = getWujieProxyBackendUrl(namespaceMicroAppBackend(this.info.backendUrl, namespace));
-            const runtimeScope = this.getMicroAppScope(namespace);
+            const sourceApplication = this.borrowedSourceApplication;
+            const runtimeScope = this.getMicroAppScope(namespace, sourceApplication);
             const props = createWujieProps(frontProps, {
                 url: proxyBackendUrl,
                 Authorization: 'Basic '+ btoa(this.info.username+':'+this.info.password),
@@ -1371,8 +1381,10 @@ export default {
                 navigateMicro: (payload) => this.navigateMicro(payload),
                 restartMicroApp: (payload) => this.navigateMicro(payload),
             }, {
-                overrides: ['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie)
-                    ? { namespace } : {},
+                overrides: {
+                    ...(['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie) ? { namespace } : {}),
+                    sourceApplication,
+                },
             });
             appendWujieModalHandles(props, () => this.$refs.wujieModals, {
                 getAppLicenseInfo,
