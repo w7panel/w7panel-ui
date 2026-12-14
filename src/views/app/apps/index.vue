@@ -169,13 +169,35 @@
                     <a-table-column title="操作" :width="300">
                         <template #cell="{ record }">
                             <div v-if="record.deployStatus=='deploying'||record.deployStatus=='failed'">
-                                <a-button v-if="(usermode!=='cluster'||!/^w7panel-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel' && !record.denyDelete" :id="'app-'+record.groupName" type="text" size="small" class="operation" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
+                                <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel' && !record.denyDelete" :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName" position="lt" type="warning" :ok-button-props="{status:'danger'}" @ok="finishDeleteConfirm(true)" @cancel="finishDeleteConfirm(false)" @popup-visible-change="visible => !visible && finishDeleteConfirm(false)">
+                                    <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
+                                    <template #content><div style="font-size:12px">
+                                        <strong style="font-size:16px">删除提醒</strong>
+                                        <p v-if="deleteConfirm.dependents.length">以下依赖应用也会卸载：{{ deleteConfirm.dependents.join('、') }}</p>
+                                        <div><a-checkbox :model-value="true" disabled>确认删除关联应用</a-checkbox></div>
+                                        <div><a-checkbox :model-value="true" disabled>确认删除关联域名绑定</a-checkbox></div>
+                                        <div><a-checkbox :model-value="true" disabled>确认删除关联内网地址</a-checkbox></div>
+                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
+                                        <p v-if="deleteConfirm.names.length && !deleteConfirm.canDelete">当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。</p>
+                                    </div></template>
+                                </a-popconfirm>
                             </div>
                             <div v-else>
                                 <span class="c-blue cursor operation" @click="toAppMenu(record,'app-detail-domain')">域名管理</span>
                                  <!-- v-if="permission.includes('app-apps-files')" -->
                                 <span v-if="fileeditor" class="c-blue cursor operation ml-10" @click="toAppMenu(record,'app-detail-files')">文件管理</span>
-                                <a-button v-if="(usermode!=='cluster'||!/^w7panel\-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel-offline' && record.groupName!=='w7panel' && permission.includes('app/apps/delete') && !record.denyDelete" :id="'app-'+record.groupName" type="text" size="small" class="operation ml-10" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
+                                <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel\-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel-offline' && record.groupName!=='w7panel' && permission.includes('app/apps/delete') && !record.denyDelete" :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName" position="lt" type="warning" :ok-button-props="{status:'danger'}" @ok="finishDeleteConfirm(true)" @cancel="finishDeleteConfirm(false)" @popup-visible-change="visible => !visible && finishDeleteConfirm(false)">
+                                    <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation ml-10" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
+                                    <template #content><div style="font-size:12px">
+                                        <strong style="font-size:16px">删除提醒</strong>
+                                        <p v-if="deleteConfirm.dependents.length">以下依赖应用也会卸载：{{ deleteConfirm.dependents.join('、') }}</p>
+                                        <div><a-checkbox :model-value="true" disabled>确认删除关联应用</a-checkbox></div>
+                                        <div><a-checkbox :model-value="true" disabled>确认删除关联域名绑定</a-checkbox></div>
+                                        <div><a-checkbox :model-value="true" disabled>确认删除关联内网地址</a-checkbox></div>
+                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
+                                        <p v-if="deleteConfirm.names.length && !deleteConfirm.canDelete">当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。</p>
+                                    </div></template>
+                                </a-popconfirm>
                             </div>
                         </template>
                     </a-table-column>
@@ -276,6 +298,7 @@ export default {
 
 			uninstallTarget: null,
             deletingAppGroup: '',
+            deleteConfirm: { visible: false, names: [], canDelete: false, dependents: [], deleteCrds: false, resolve: null },
         }
     },
     computed: {
@@ -325,8 +348,15 @@ export default {
     },
     unmounted(){
         this.leavePage = true;
+        this.finishDeleteConfirm(false);
     },
     methods: {
+        finishDeleteConfirm(accepted){
+            const confirm = this.deleteConfirm;
+            confirm.visible = false;
+            confirm.resolve?.(accepted ? { deleteCrds: confirm.deleteCrds } : false);
+            confirm.resolve = null;
+        },
         openTypedAppMarket(){
             this.$router.push({ name: this.appMarketRouteName });
         },
@@ -442,6 +472,9 @@ export default {
                     silentSuccess: true,
                     silentError: true,
                     returnResult: true,
+                    confirm: ({ names, canDelete, dependents, deleteCrds }) => new Promise(resolve => {
+                        this.deleteConfirm = { visible: true, names, canDelete, dependents, deleteCrds, resolve };
+                    }),
                 });
                 if(!result){return}
                 const dependentCount = result.plan.dependentItems.length;

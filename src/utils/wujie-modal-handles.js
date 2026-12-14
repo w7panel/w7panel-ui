@@ -103,7 +103,7 @@ export async function uninstallInstalledApp(options = {}) {
         const canDelete = checks.every(item => item.canDelete);
         let deleteCrds = names.length > 0 && canDelete;
         const dependents = plan.dependentItems.map(item => `${item.title || item.name}（${item.name}）`);
-        const accepted = await new Promise(resolve => Modal.confirm({
+        const accepted = options.confirm ? await options.confirm({ names, canDelete, dependents, deleteCrds }) : await new Promise(resolve => Modal.confirm({
 			title: '删除提醒',
             content: h('div', {style:{fontSize:'12px'}}, [
                 dependents.length ? h('p', `以下依赖应用也会卸载：${dependents.join('、')}`) : null,
@@ -126,6 +126,10 @@ export async function uninstallInstalledApp(options = {}) {
             onCancel: () => resolve(false),
         }));
         if(!accepted){return false}
+        if(options.confirm){
+            if(typeof accepted.deleteCrds !== 'boolean'){throw new Error('删除确认缺少 CRDs 选择结果')}
+            deleteCrds = accepted.deleteCrds && canDelete && names.length > 0;
+        }
         let forceSharedCrds = false;
         if(deleteCrds && risks.length){
             forceSharedCrds = await new Promise(resolve => Modal.confirm({
