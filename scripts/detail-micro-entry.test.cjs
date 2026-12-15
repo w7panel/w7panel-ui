@@ -18,7 +18,7 @@ function microApp() {
   return {
     metadata: {
       name: 'w7-php', namespace: 'default',
-      labels: { 'w7.cc/group-name': 'w7-php', 'w7.cc/identifie': 'w7-php', 'w7.cc/version': '1.0' },
+      labels: { 'w7panel.com/group-name': 'w7-php', 'w7panel.com/identifie': 'w7-php', 'w7panel.com/version': '1.0' },
     },
     spec: {
       title: 'PHP', frontendUrl: '/assets/php/', backendUrl: '/php-api',
@@ -65,7 +65,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
       assert(!url.includes('/appgroups'), `MicroApp initialization requested AppGroup API: ${url}`);
       assert(url.includes('/microapps'), `Unexpected K8s API: ${url}`);
       const selector = new URL(url, 'http://panel.test').searchParams.get('labelSelector') || '';
-      return { data: selector.startsWith('w7.cc/depends-') ? { items: [] } : { items: [resource] } };
+      return { data: selector.startsWith('w7panel.com/depends-') ? { items: [] } : { items: [resource] } };
     },
   };
   const emptyFactory = () => ({});
@@ -422,8 +422,8 @@ function ckmMicroApp() {
     metadata: {
       name: 'w7panel-ckm-root', namespace: 'default',
       labels: {
-        'w7.cc/group-name': 'w7panel-ckm', 'w7.cc/identifie': 'ckm',
-        'w7.cc/version': '2.0', 'microapp.w7.cc/from': 'root',
+        'w7panel.com/group-name': 'w7panel-ckm', 'w7panel.com/identifie': 'ckm',
+        'w7panel.com/version': '2.0', 'microapp.w7.cc/from': 'root',
       },
     },
     spec: {
@@ -493,7 +493,7 @@ test('borrowed menus use an explicit namespace for runtime requests and retain s
   resource.spec.bindings[0].menu[0].do = reference;
   const seller = ckmMicroApp();
   seller.metadata.name = 'w7panel-seller-root';
-  seller.metadata.labels['w7.cc/group-name'] = 'w7panel-seller';
+  seller.metadata.labels['w7panel.com/group-name'] = 'w7panel-seller';
   seller.spec.frontendUrl = '/assets/seller/';
   seller.spec.config = { props: { namespace: 'app-config', sourceApplication: { appgroup: 'invalid' } } };
   seller.spec.backendUrl = '/panel-api/v1/microapp/w7panel-seller-root/proxy';
@@ -527,7 +527,7 @@ test('borrowed menus use an explicit namespace for runtime requests and retain s
     assert(scoped.some(request => request.url === url && request.namespace === 'default'), `${url} must use the target namespace`);
   }
   assert.equal(licenseScopes.at(-1).namespace, 'default');
-  assert(dependencies.some(url => decodeURIComponent(url).includes('w7.cc/depends-w7panel-seller=true')));
+  assert(dependencies.some(url => decodeURIComponent(url).includes('w7panel.com/depends-w7panel-seller=true')));
   await childNavigation(starts[0])('#/artifact-config/details?filter=a%2Fb%26c');
   assert.equal(ctx.$route.query.do, 'app:w7panel-seller?namespace=default#/artifact-config/details?filter=a%2Fb%26c');
   assert.equal(ctx.$route.query.namespace, 'tenant-a');
@@ -1552,7 +1552,7 @@ test('the site leave guard can register again after same-runtime menu navigation
 test('site tool runtimes receive the active namespace over static and server frontend props', async () => {
   for (const identifie of ['w7-traditiontool', 'w7-phptool']) for (const namespace of ['default', 'tenant-a']) {
     const resource = microApp();
-    resource.metadata.labels['w7.cc/identifie'] = identifie;
+    resource.metadata.labels['w7panel.com/identifie'] = identifie;
     resource.metadata.namespace = namespace;
     resource.spec.config = { props: { namespace: 'stale-static-namespace' } };
     const { ctx, starts, requests } = harness({

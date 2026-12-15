@@ -224,11 +224,10 @@ import helmForm from '../pages/helm-form.vue';
 import { getPermission,getFileEditor,getUserInfo } from '@/utils/auth';
 import {
     filterAppGroupWorkloadItems,
+    getAppGroupAnnotation,
+    listAppGroupsByType,
+    hasAppGroupAttribute,
     getAppGroupListRouteName,
-    CLOUD_DESKTOP_APPLICATION_TYPE,
-    isPluginAppGroup,
-    SYSTEM_IMAGE_APPLICATION_TYPE,
-    TRADITION_APPLICATION_TYPE,
 } from '@/utils/appgroup';
 import { uninstallInstalledApp } from '@/utils/wujie-modal-handles';
 
@@ -291,12 +290,6 @@ export default {
         appMarketRouteName(){
             return String(this.$route.meta.appMarketRouteName || 'app-product-market');
         },
-        appGroupLabelSelector(){
-            if(this.appManifestType){
-                return `w7.cc/manifest-type=${this.appManifestType}`;
-            }
-            return `w7.cc/manifest-type notin (${TRADITION_APPLICATION_TYPE},${SYSTEM_IMAGE_APPLICATION_TYPE},${CLOUD_DESKTOP_APPLICATION_TYPE})`;
-        },
     },
     watch: {
         '$route.name'(routeName){
@@ -346,11 +339,11 @@ export default {
             })
         },
         getZpk(){
-            // k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps?labelSelector=w7.cc/identifie=w7-zpkv2',{noAlert:true}).then(res=>{
+            // k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps?labelSelector=w7panel.com/identifie=w7-zpkv2',{noAlert:true}).then(res=>{
             //     if(res?.data?.items?.length){ this.zpk.show = true; }
             // })
             panelApi.get('/microapp/w7-zpkv2-root/info',{noAlert:true}).then(res=>{
-                this.zpk.groupName = res.data?.metadata?.labels?.['w7.cc/identifie'];
+                this.zpk.groupName = res.data?.metadata?.labels?.['w7panel.com/identifie'];
                 this.zpk.show = true;
             })
         },
@@ -474,15 +467,9 @@ export default {
         // },
         refreshList(){
             const routeName = this.$route.name;
-            return k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups', {
-                params: {
-                    labelSelector: this.appGroupLabelSelector,
-                },
-            }).then((res)=>{
+            return listAppGroupsByType(k8sproxy, this.namespaceActive, this.appManifestType).then(groups=>{
                 if(this.$route.name !== routeName){return}
-                let list = res?.data?.items || [];
-                list = list.filter(i=>!isPluginAppGroup(i)).map(i=>{
-                    
+                let list = groups.map(i=>{
                     let domain_apps = [];
                     let statusItem = filterAppGroupWorkloadItems(i?.status?.items || []);
                     let childrenApp = statusItem.map(si=>({
@@ -493,7 +480,7 @@ export default {
                         group: i.metadata.name,
                     }));
                     try{
-                        domain_apps = JSON.parse(i?.metadata?.annotations?.['w7.cc/domains']);
+                        domain_apps = JSON.parse(getAppGroupAnnotation(i, 'domains'));
                         domain_apps = this.dedupeDomains(domain_apps);
                     }catch(e){}
                     return {
@@ -506,13 +493,13 @@ export default {
                         creationTimestamp: new Date(i?.metadata?.creationTimestamp || 0).getTime(),
                         status: i.status?.isZeroReplicas? 0 : (i.status?.ready? 1 : 2),
                         deployStatus: i.status?.deployStatus,
-                        zpkurl: i?.metadata?.annotations?.['w7.cc/zpk-url'] || '',
+                        zpkurl: i?.spec?.zpkUrl || '',
                         isHelm: i?.spec?.isHelm,
                         releaseName: '',
                         defaultDomain: '',
                         childrenApp,
                         domain_apps,
-                        denyDelete: i?.metadata?.annotations?.['w7.cc/deny-delete']==='true',
+                        denyDelete: hasAppGroupAttribute(i, 'deny-delete'),
                     }
                 })
                 list.sort((a,b)=>(b.creationTimestamp - a.creationTimestamp));

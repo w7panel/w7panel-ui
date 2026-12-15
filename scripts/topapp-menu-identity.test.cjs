@@ -24,7 +24,7 @@ const {
 const mappedRootItem = mapTopAppResourceToMenuItem({
   metadata: {
     name: 'w7panel-ckm-root',
-    labels: {'w7.cc/group-name': 'w7panel-ckm'},
+    labels: {'w7panel.com/group-name': 'w7panel-ckm'},
     annotations: {title: 'CKM'},
   },
   spec: {
@@ -45,14 +45,14 @@ assert.deepEqual(mappedRootItem, {
 assert.equal(getTopAppGroupName({
   metadata: {
     name: 'w7panel-ckm-root',
-    labels: {'w7.cc/group-name': 'w7panel-ckm'},
+    labels: {'w7panel.com/group-name': 'w7panel-ckm'},
   },
 }), 'w7panel-ckm');
 assert.equal(getTopAppGroupName({metadata: {name: 'legacy-root'}}), 'legacy');
 assert.equal(getTopAppGroupName({
   metadata: {
     name: 'resource-root',
-    labels: {'w7.cc/group-name': 'legitimate-root'},
+    labels: {'w7panel.com/group-name': 'legitimate-root'},
   },
 }), 'legitimate-root');
 assert.equal(

@@ -631,7 +631,7 @@ import domainCert from '@/components/domain-cert.vue';
 import { TLS_ROUTE, TLS_SERVICE, TLS_PORT, createTLSRoute, waitForTLSRoute, rollbackTLSRoute, updateSavedTLSHost } from '@/utils/tls-route';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
-import { filterAppGroupWorkloadItems } from '@/utils/appgroup';
+import { filterAppGroupWorkloadItems, getAppGroupAnnotation } from '@/utils/appgroup';
 import { cleanupIngressPluginRules, WASM_PLUGIN_API, resolvePluginMicroapp } from '@/utils/gateway-plugin';
 import { DENY_DELETE_ANNOTATION, MICROAPP_API, REQUIRE_HTTPS_ANNOTATION, getResourceGroupName, loadResourcesByGroupNames } from '@/utils/w7panel-resource';
 import gatewayPluginConfig from '@/components/gateway-plugin-config.vue';
@@ -775,7 +775,7 @@ export default {
             return suffix ? `${domain}.${suffix}` : domain;
         },
         appDefaultDomain(){
-            return this.groupData?.metadata?.annotations?.['w7.cc/default-domain'];
+            return getAppGroupAnnotation(this.groupData, 'default-domain');
         },
         hasAppOptions(){
             if(this.inRvproxy){
@@ -789,7 +789,7 @@ export default {
             if(current){ return current; }
             return {
                 name,
-                title: this.groupData?.metadata?.annotations?.title || this.groupData?.spec?.title || name,
+                title: this.groupData?.spec?.title || name,
             };
         },
         directAppOptions(){
@@ -862,7 +862,7 @@ export default {
                 (data?.items || []).forEach(item=>{
                     const name = item?.metadata?.name || '';
                     const frontendUrl = String(item?.spec?.frontendUrl || '').trim();
-                    const manifestType = item?.metadata?.annotations?.['w7.cc/manifest-type'];
+                    const manifestType = item?.metadata?.annotations?.['w7panel.com/manifest-type'];
                     if(!name || !frontendUrl || manifestType=='gateway-plugin'){ return; }
                     appMap.set(name, {
                         name,
@@ -1154,7 +1154,7 @@ export default {
                 }
                 
                 return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
-                    {metadata: { annotations: {'w7.cc/ingress-domains': JSON.stringify(this.ingressDomains)}}},
+                    {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}},
                 )
             }).then(res=>{
@@ -1211,7 +1211,7 @@ export default {
         async init(){
             if(this.inRvproxy){return;}
 
-            let domainCard = this.groupData?.metadata?.annotations?.['w7.cc/ingress-config'];
+            let domainCard = getAppGroupAnnotation(this.groupData, 'ingress-config');
             try{ domainCard = JSON.parse(domainCard); }catch(e){ domainCard = []; }
             domainCard = domainCard.map(i=>{
                 i.list = i.list.map(li=>{
@@ -1224,7 +1224,7 @@ export default {
             })
             this.domainCard = domainCard || [];
 
-            let ingressDomains = this.groupData?.metadata?.annotations?.['w7.cc/ingress-domains'];
+            let ingressDomains = getAppGroupAnnotation(this.groupData, 'ingress-domains');
             try{ ingressDomains = JSON.parse(ingressDomains); }catch(e){ ingressDomains = []; }
             this.ingressDomains = ingressDomains || [];
 
@@ -1443,7 +1443,7 @@ export default {
                 
                 let is_auto_ssl = isAutoSslIssuer(i?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
                 let is_passthrough = i?.metadata?.annotations?.[TLS_ROUTE] === 'passthrough';
-                let redirect = i?.metadata?.annotations?.['w7.cc/ssl-redirect'] == 'true';
+                let redirect = i?.metadata?.annotations?.['w7panel.com/ssl-redirect'] == 'true';
                 
                 let {domain, whiteDomain} = this.matchWhiteDomain(i?.spec?.rules?.[0]?.host);
 
@@ -1713,7 +1713,7 @@ export default {
             });
             return list;
         },
-        // 修改 w7.cc/domains
+        // 修改 w7panel.com/domains
         patchApp(){
             if(this.inRvproxy){return}
             let arr = [];
@@ -1723,13 +1723,13 @@ export default {
                 })
             })
             arr = JSON.stringify(arr);
-            if(this.groupData?.metadata?.annotations?.['w7.cc/domains'] == arr){
+            if(getAppGroupAnnotation(this.groupData, 'domains') == arr){
                 this.refreshGroup();
                 return;
             }
             
             k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
-                metadata: { annotations: {'w7.cc/domains': arr} }
+                metadata: { annotations: {'w7panel.com/domains': arr} }
             }, {
                 headers: {'Content-Type': 'application/merge-patch+json'}
             }).then(()=>{
@@ -1853,7 +1853,7 @@ export default {
                     data.metadata.annotations = data.metadata.annotations || {};
                     if(data.metadata.annotations[TLS_ROUTE]!=='passthrough' && (this.domainForm.forceSSL || data.metadata.annotations[REQUIRE_HTTPS_ANNOTATION]==='true')){
                         this.domainForm.auto_ssl = true;
-                        data.metadata.annotations['w7.cc/ssl-redirect'] = 'true';
+                        data.metadata.annotations['w7panel.com/ssl-redirect'] = 'true';
                         data.metadata.annotations['higress.io/ssl-redirect'] = 'true';
                     }
                     delete data.metadata.resourceVersion;
@@ -1898,7 +1898,7 @@ export default {
                         try{
                             await k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
                                 metadata: {
-                                    annotations: { 'w7.cc/default-domain': domain }
+                                    annotations: { 'w7panel.com/default-domain': domain }
                                 }
                             },{
                                 headers: {'Content-Type': 'application/merge-patch+json'}
@@ -1968,7 +1968,7 @@ export default {
                             find.auto_ssl = this.domainForm.auto_ssl;
                             
                             k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
-                                {metadata: { annotations: {'w7.cc/ingress-domains': JSON.stringify(this.ingressDomains)}}},
+                                {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                                 {headers: {'Content-Type': 'application/merge-patch+json'}},
                             ).then(res=>{
                                 this.refreshGroup();
@@ -2030,7 +2030,7 @@ export default {
                     if(this.domainForm.auto_ssl){
                         data.metadata.annotations['cert-manager.io/cluster-issuer'] = 'w7-letsencrypt-prod';
                         data.metadata.annotations['cert-manager.io/renew-before'] = '30m';
-                        data.metadata.annotations['w7.cc/ssl-redirect'] = 'false';
+                        data.metadata.annotations['w7panel.com/ssl-redirect'] = 'false';
                         data.spec.tls = [{
                             hosts: [fullDomain],
                             secretName:  this.domainToname(fullDomain) + "-tls-secret"
@@ -2455,7 +2455,7 @@ export default {
                     }catch{}
                 }
 
-                // 删除group w7.cc/ingress-domains
+                // 删除group w7panel.com/ingress-domains
                 let find = this.ingressDomains.find(i=>i.ing_name==row.name);
                 if(!find){
                     if(!opt?.noMessage){this.getList(this.patchApp);}
@@ -2465,7 +2465,7 @@ export default {
                 this.ingressDomains.splice(this.ingressDomains.findIndex(i=>i.ing_name==row.name),1);
 
                 return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
-                    {metadata:{annotations: {'w7.cc/ingress-domains': JSON.stringify(this.ingressDomains)}}},
+                    {metadata:{annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}}
                 ).then(res=>{
                     if(!opt?.noMessage){

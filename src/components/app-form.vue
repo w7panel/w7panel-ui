@@ -341,7 +341,7 @@ export default {
                 this.form.nameAfter = '-' + nameAfter;
                 this.data = dataTemplate;
                 this.data.kind = 'deployments';
-                this.data.metadata.labels['w7.cc/suffix'] = nameAfter;
+                this.data.metadata.labels['w7panel.com/suffix'] = nameAfter;
                 this.data.spec.suffix = nameAfter;
             }
         },
@@ -415,7 +415,7 @@ export default {
             let data = JSON.parse(JSON.stringify(this.data));
             data.metadata.annotations = data.metadata?.annotations || {}
             data.metadata.annotations.title = this.form.title;
-            data.metadata.annotations['w7.cc.app/title'] = this.form.title;
+            data.metadata.annotations['w7panel.com/title'] = this.form.title;
 // data.metadata.annotations['w7.cc.app/ports'] = JSON.stringify(hostPorts);
             if(this.form.kind=='statefulsets'){
                 data.metadata.annotations['w7.cc/create-headless-svc'] = String(this.form.headless);
@@ -471,7 +471,7 @@ export default {
             if(!this.id && !this.templateMode){
                 data.metadata.name = this.form.name;
                 data.metadata.labels = data.metadata.labels || {};
-                data.metadata.labels['w7.cc/group-name'] = this.groupname || this.afterName;
+                data.metadata.labels['w7panel.com/group-name'] = this.groupname || this.afterName;
                 
                 data.metadata.labels.app = this.form.name;
                 data.spec.selector.matchLabels.app = this.form.name;

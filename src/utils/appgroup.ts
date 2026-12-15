@@ -1,14 +1,13 @@
 const APP_GROUP_WORKLOAD_KINDS = ['deployment', 'statefulset', 'daemonset'];
 
-export const APP_GROUP_MANIFEST_TYPE_ANNOTATION = 'w7.cc/manifest-type';
-export const APP_GROUP_MANIFEST_TYPE_LABEL = 'w7.cc/manifest-type';
+export const APP_GROUP_ADDON_TYPE_LABEL = 'w7panel.com/addon-type';
 export const GATEWAY_PLUGIN_APPLICATION_TYPE = 'gateway-plugin';
 export const METRICS_PLUGIN_APPLICATION_TYPE = 'metrics-plugin';
 export const APP_PLUGIN_APPLICATION_TYPE = 'app-plugin';
 export const TRADITION_APPLICATION_TYPE = 'tradition';
 export const SYSTEM_IMAGE_APPLICATION_TYPE = 'system-image';
 export const CLOUD_DESKTOP_APPLICATION_TYPE = 'cloud-desktop';
-export const APPGROUP_DEPENDENCY_LABEL_PREFIX = 'w7.cc/depends-';
+export const APPGROUP_DEPENDENCY_LABEL_PREFIX = 'w7panel.com/depends-';
 
 const DEFAULT_APP_GROUP_NAMESPACE = 'default';
 const DEFAULT_UNINSTALL_POLL_INTERVAL = 1000;
@@ -43,10 +42,28 @@ export interface AppGroupUninstallResult {
     plan: AppGroupUninstallPlan;
 }
 
+export function getAppGroupIdentifie(group: any) {
+    return group?.spec?.identifie || group?.metadata?.labels?.['w7panel.com/identifie'] || '';
+}
+
+export function getAppGroupAnnotation(group: any, name: string) {
+    return group?.metadata?.annotations?.[`w7panel.com/${name}`];
+}
+
+export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete' | 'official-app') {
+    return group?.metadata?.labels?.[`w7panel.com/${name}`] === 'true';
+}
+
 export function getAppGroupApplicationType(appGroup: any) {
-    return appGroup?.metadata?.labels?.[APP_GROUP_MANIFEST_TYPE_LABEL]
-        || appGroup?.metadata?.annotations?.[APP_GROUP_MANIFEST_TYPE_ANNOTATION]
-        || '';
+    return appGroup?.metadata?.labels?.[APP_GROUP_ADDON_TYPE_LABEL] || '';
+}
+
+export async function listAppGroupsByType(client: any, namespace: string, type: string) {
+    const key = APP_GROUP_ADDON_TYPE_LABEL;
+    const dedicated = [TRADITION_APPLICATION_TYPE, SYSTEM_IMAGE_APPLICATION_TYPE, CLOUD_DESKTOP_APPLICATION_TYPE];
+    const labelSelector = type ? `${key}=${type}` : `${key} notin (${dedicated.join(',')})`;
+    const page = await client.get(getAppGroupApi(namespace), { params: { labelSelector } });
+    return (page?.data?.items || []).filter((group: any) => !isPluginAppGroup(group));
 }
 
 export function getAppGroupListRouteName(appGroupOrApplicationType: any) {
