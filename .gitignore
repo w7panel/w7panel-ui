@@ -108,3 +108,8 @@ src/views/app/pages/*
 !scripts/app-install-status.test.cjs
 
 !scripts/app-install-addon-status.test.cjs
+
+!src/api/
+src/api/*
+!src/api/rvproxy.ts
+!scripts/rvproxy.test.cjs

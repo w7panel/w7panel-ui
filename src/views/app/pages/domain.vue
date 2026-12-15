@@ -616,6 +616,7 @@
 
 <script>
 import { k8sproxy, panelApi } from '@/utils/api';
+import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 
 import axios from 'axios'
 import domainStrategy from '@/components/domain-strategy.vue'
@@ -1376,26 +1377,16 @@ export default {
                 }
             }).finally(()=>{
                 if(this.inRvproxy){
-                    k8sproxy.get('/apis/networking.higress.io/v1/namespaces/'+ this.namespaceActive +'/mcpbridges/'+this.$route.query.name,{loading:true}).then(async res=>{
+                    k8sproxy.get(rvProxyPath(this.namespaceActive, this.$route.query.name), {loading:true}).then(async res=>{
                         let sr = res?.data?.spec?.registries || [];
-                        this.agents = [];
-                        let data = [];
-                        for(let i=0; i<sr.length; i++){
-                            this.agents.push({
-                                title: sr[i].name + '.' + sr[i].type,
-                                value: sr[i].name + '.' + sr[i].type,
-                            })
-                            let labelSelector = 'destination=' + sr[i].name + '&higress.io/resource-definer=higress'
-                            await k8sproxy.get('/apis/networking.k8s.io/v1/namespaces/'+this.namespaceActive+'/ingresses?labelSelector='+labelSelector,{loading:true}).then(res=>{
-                                data = data.concat(res?.data?.items || []);
-                            })
-                        }
-                        this.getListData(data,callback);
+                        this.agents = sr.map(({name, type}) => ({title: `${name}.${type}`, value: `${name}.${type}`}));
+                        const domains = await listRvProxyIngresses(this.namespaceActive);
+                        this.getListData(domains.filter(domain => sr.some(registry => matchesRvProxyRegistry(domain, registry))), callback);
                     });
                 }else{
                     let search = 'group=' + this.$route.params?.group;
                     this.agents = [];
-                    k8sproxy.get('/apis/networking.higress.io/v1/namespaces/'+ this.namespaceActive +'/mcpbridges',{loading:true}).then(res=>{
+                    k8sproxy.get(rvProxyPath(this.namespaceActive), {loading:true}).then(res=>{
                         let list = res?.data?.items || [];
                         list.map(item=>{
                             let sr = item?.spec?.registries || [];

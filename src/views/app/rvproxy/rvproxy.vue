@@ -107,6 +107,9 @@
                                 <a-option label="HTTPS" value="HTTPS"></a-option>
                             </a-select>
                         </a-form-item>
+                        <a-form-item v-if="item.type === 'dns' && item.protocol === 'HTTPS'" label="SNI">
+                            <a-input v-model="item.sni" placeholder="默认使用目标域名；上游要求其他 TLS 主机名时填写" />
+                        </a-form-item>
                         <a-form-item :label="formtypes[item.type]" field="domains">
                             <div class="df df-c" style="flex:1;">
                                 <div v-for="(dm,index) in item.domains" :key="index" class="df ai-c" style="margin-bottom:10px;">
@@ -131,9 +134,9 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
-import axios from 'axios'
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import { useNamespaceStore,useLoadingStore } from '@/store';
 import { getPermission } from '@/utils/auth';
@@ -141,22 +144,10 @@ import { getUserInfo } from '@/utils/auth';
 import { loadDomainWhiteList } from '@/utils/domain-white-list';
 
 let dataTemplate = {
-    "apiVersion": "networking.higress.io/v1",
-    "kind": "McpBridge",
-    "metadata": {
-        "name": "default",
-        // "namespace": "higress-system",
-    },
-    "spec": {
-        "registries": [
-            {
-                "domain": "127.0.0.1:80",
-                "name": "abc",
-                "port": 80,
-                "type": "static"
-            }
-        ]
-    }
+    apiVersion: 'w7panel.com/v1alpha1',
+    kind: 'RvProxy',
+    metadata: {},
+    spec: {},
 }
 
 export default {
@@ -247,14 +238,14 @@ export default {
             }
         },
         openYaml(name){
-            k8sproxy.get('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges/'+name).then(res=>{
+            k8sproxy.get(rvProxyPath(this.namespaceActive, name)).then(res=>{
                 if(!res?.data){return}
                 this.yamlData = {
                     show: true,
                     data: res?.data,
                     title: res?.data?.metadata?.name,
                     submit: (data)=>{
-                        return k8sproxy.put('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges/' + data?.metadata?.name, data).then(res=>{
+                        return k8sproxy.put(rvProxyPath(this.namespaceActive, name), data).then(res=>{
                             this.$message.success("修改成功");
                             this.yamlData = {...this.yamlData, show:false,};
                         })
@@ -282,52 +273,22 @@ export default {
         toDomain(row){
             this.$router.push('/gateway/rvproxy-domain?name='+row.name)
         },
-        getData(){
-            k8sproxy.get('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges',{loading:true}).then(res => {
-                // if(!res?.data?.items?.length){
-                //     k8sproxy.post('/apis/networking.higress.io/v1/namespaces/higress-system/mcpbridges', dataTemplate,{loading:true}).then(res => {
-                //         this.getData();
-                //     });
-                //     return;
-                // }
-                let data = res?.data?.items || [];
-                this.data = data;
-                let list = data.filter(i=>i.metadata.name!='default').map(i=>{
-                    let sr = i.spec?.registries || {};
-                    let host = [];
-                    let labels = [];
-                    sr.map(i=>{
-                        let h = i.domain.split(',').map(i=>i?.trim()).filter(i=>i)
-                        host=host.concat(h);
-                        labels.push(i.name+'.'+i.type);
-                    });
-                    return {
-                        name: i.metadata.name,
-                        host: host,
-                        labels: labels,
-                        sr: sr,
-                    }
-                })
-                this.list = list;
-            }).then(()=>{
-                return k8sproxy.get('/apis/networking.k8s.io/v1/ingresses?labelSelector=higress.io/resource-definer=higress')
-            }).then(res=>{
-                this.domains = res?.data?.items || [];
-
-                this.list.map(i=>{
-                    i.md = this.domains.filter(d=>{
-                        let bs = d?.metadata?.annotations?.['higress.io/destination'];
-                        return i.labels.includes(bs);
-                    })?.map(i=>{
-                        let host = i?.spec?.rules?.[0]?.host;
-                        let path = i?.spec?.rules?.[0]?.http?.paths?.[0]?.path;
-                        path = path=='/'? '' : path;
-                        let ssl = isAutoSslIssuer(i?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
-                        return (ssl?'https://':'http://') + host + path;
-                    });
-                    // i.md = Array.from(new Set(i.md)) || [];
-                })
-                // console.log(this.list);
+        async getData(){
+            const [res, domains] = await Promise.all([
+                k8sproxy.get(rvProxyPath(this.namespaceActive), {loading:true}),
+                listRvProxyIngresses(this.namespaceActive),
+            ]);
+            this.data = res?.data?.items || [];
+            this.list = this.data.map(item => {
+                const sr = item.spec?.registries || [];
+                const host = sr.flatMap(registry => (registry.domain || '').split(',').map(value => value.trim()).filter(Boolean));
+                const md = domains.filter(domain => sr.some(registry => matchesRvProxyRegistry(domain, registry))).map(domain => {
+                    const rule = domain.spec?.rules?.[0];
+                    const path = rule?.http?.paths?.[0]?.path || '/';
+                    const ssl = isAutoSslIssuer(domain.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
+                    return (ssl ? 'https://' : 'http://') + rule?.host + (path === '/' ? '' : path);
+                });
+                return { name: item.metadata.name, host, sr, md };
             });
         },
         async openForm(row){
@@ -353,17 +314,18 @@ export default {
                 return;
             }else{
                 let form = row.sr.map(i=>{
-                    let domains = i.domain.split(",").map(i=>({value:i}));
+                    let domains = (i.domain || '').split(',').map(value => ({value}));
                     domains = domains.length? domains : [{value:''}];
                     let matchName = i.name?.match(/^(.+)(\-[^-]+)$/);
                     return {
                         type: i.type,
                         name: i.name,
-                        beforename: matchName?.[1] || this.createName(6),
-                        aftername: matchName?.[2] || ('-'+row.name),
-                        port: i?.port || 80,
+                        beforename: matchName?.[1] || i.name,
+                        aftername: matchName?.[2] || '',
+                        port: i?.port ?? 80,
                         // domain: .join("\n"),
                         protocol: i.protocol || 'HTTP',
+                        sni: i.sni || '',
                         domains: domains,
                         // title: i.title,
                     }
@@ -372,6 +334,7 @@ export default {
                     show: true,
                     is_create: false,
                     name: row.name,
+                    originalRegistries: row.sr,
                     edit_index: 0,
                     form: form,
                 }
@@ -379,23 +342,18 @@ export default {
         },
         async toDelete(row){
             useLoadingStore().loading = true;
-            for(let i in row.sr){
-                let old = row.sr[i];
-                let domainarr = this.domains.filter(d=>{
-                    let bs = d?.metadata?.annotations?.['destination'];
-                    return bs == old?.name;
-                })
-                for(let i=0; i<domainarr.length; i++){
-                    let d = domainarr[i];
-                    await k8sproxy.delete('/apis/networking.k8s.io/v1/namespaces/'+d.metadata.namespace+'/ingresses/'+d.metadata.name, {noAlert:true})
+            try {
+                const domains = await listRvProxyIngresses(this.namespaceActive);
+                for (const domain of domains.filter(item => row.sr.some(registry => matchesRvProxyRegistry(item, registry)))) {
+                    if (this.hasOtherProxyForDomain(domain, row.name)) continue;
+                    await k8sproxy.delete(`/apis/networking.k8s.io/v1/namespaces/${domain.metadata.namespace}/ingresses/${domain.metadata.name}`);
                 }
-            }
-            k8sproxy.delete('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges/'+row.name).then(res => {
+                await k8sproxy.delete(rvProxyPath(this.namespaceActive, row.name));
                 this.$message.success('操作成功');
-                this.getData();
-            }).finally(()=>{
+            } finally {
                 useLoadingStore().loading = false;
-            })
+                await this.getData();
+            }
         },
         toDeleteItem(index){
             this.form.form.splice(index,1)
@@ -416,39 +374,46 @@ export default {
                 })
             }
         },
-        submit(){
+        async submit(){
             let data = null;
             if(!this.form.is_create){
                 data = this.data.find(i=>i.metadata.name==this.form.name);
                 data = JSON.parse(JSON.stringify(data));
-                this.editDomainType(data);
             }else{
                 data = JSON.parse(JSON.stringify(dataTemplate));
                 data.metadata.name = this.form.name;
             }
             let sr = this.form.form.map(i=>{
+                const original = this.form.originalRegistries?.find(registry => registry.name === i.name);
                 let o = {
-                    // title: i.title ,
-                    domain: i.domains?.map(i=>i.value).join(','), //i.domain.split('\n').filter(i=>i).join(','),
+                    ...original,
+                    domain: i.domains.map(item => item.value.trim()).filter(Boolean).join(','),
                     name: i.beforename + i.aftername,
                     type: i.type,
                 }
                 if(i.type=='dns'){
                     o.protocol = i.protocol;
-                    o.port = Number(i.port) || 80;
+                    o.port = Number(i.port);
+                    if (i.sni?.trim()) o.sni = i.sni.trim();
+                    else delete o.sni;
+                } else if (original?.type === 'dns') {
+                    delete o.protocol;
+                    delete o.port;
+                    delete o.sni;
                 }
                 return o;
             })
             data.spec.registries = sr;
             
             if(!this.form.is_create){
-                k8sproxy.put('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges/'+data.metadata.name, data, {loading:true}).then(res => {
-                    this.$message.success('操作成功');
-                    this.getData();
-                    this.form.show = false;
-                });
+                const {data: saved} = await k8sproxy.put(rvProxyPath(this.namespaceActive, data.metadata.name), data, {loading:true});
+                this.data = this.data.map(item => item.metadata.name === saved.metadata.name ? saved : item);
+                await this.editDomainType(this.form.originalRegistries);
+                this.$message.success('操作成功');
+                this.form.show = false;
+                await this.getData();
             }else{
-                k8sproxy.post('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges', data, {loading:true}).then(async res => {    
+                return k8sproxy.post(rvProxyPath(this.namespaceActive), data, {loading:true}).then(async () => {
                     useLoadingStore().loading = true;
                     let domainError = null;
                     let resolveFailed = false;
@@ -471,12 +436,12 @@ export default {
                             if(!resolved) resolveFailed = true;
                         }catch(error){ domainError ||= error; }
                     }
+                    this.form.show = false;
+                    await this.getData();
                     if(domainError) throw domainError;
                     return resolveFailed;
                 }).then(res=>{
                     if(!res) this.$message.success('操作成功');
-                    this.getData();
-                    this.form.show = false;
                 }).catch(error=>this.$message.error(error.message || '创建域名失败')).finally(()=>{ useLoadingStore().loading = false; });
             }
         },
@@ -539,50 +504,32 @@ export default {
             return ensureWildcardResolution(o.domain, this.namespaceActive, o.dnsProfileId, o.autoResolve);
         },
         // 修改类型同时修改域名的类型
-        async editDomainType(data){
-            let sr = data.spec.registries || [];
-            for(let i in sr){
-                let old = sr[i];
-                let domainarr = this.domains.filter(d=>{
-                    let bs = d?.metadata?.annotations?.['destination'];
-                    return bs == old?.name;
-                })
-                
-                let o = this.form.form?.find(ff=>{
-                    return (ff.beforename + ff.aftername) == old.name;
-                });
-                if(!o){
-                    for(let i=0; i<domainarr.length; i++){
-                        let d = domainarr[i];
-                        await k8sproxy.delete('/apis/networking.k8s.io/v1/namespaces/'+d.metadata.namespace+'/ingresses/'+d.metadata.name, {noAlert:true})
+        async editDomainType(registries){
+            const domains = await listRvProxyIngresses(this.namespaceActive);
+            for (const old of registries) {
+                const entry = this.form.form.find(item => item.name === old.name);
+                const name = entry && entry.beforename + entry.aftername;
+                if (name === old.name && entry.type === old.type) continue;
+                for (const domain of domains.filter(item => matchesRvProxyRegistry(item, old))) {
+                    if (this.hasOtherProxyForDomain(domain, this.form.name)) continue;
+                    const path = `/apis/networking.k8s.io/v1/namespaces/${domain.metadata.namespace}/ingresses/${domain.metadata.name}`;
+                    if (!entry) {
+                        await k8sproxy.delete(path);
+                        continue;
                     }
-                }else{
-                    for(let i=0; i<domainarr.length; i++){
-                        let d = domainarr[i];
-                        let annotations = d.metadata.annotations;
-                        let labels = d.metadata.labels;
-                        
-                        let thisType = annotations?.['higress.io/destination']?.replace(/^[^.]*\.$/,'');
-                        if(thisType==o.type){continue}
-
-                        annotations['higress.io/destination'] = o.name + '.' + o.type;
-                        annotations['destination'] = o.name;
-                        labels['higress.io/destination'] = o.name + '.' + o.type;
-                        labels['destination'] = o.name;
-
-                        await k8sproxy.patch('/apis/networking.k8s.io/v1/namespaces/'+d.metadata.namespace+'/ingresses/'+d.metadata.name, {
-                            metadata: {
-                                annotations: annotations,
-                                labels: labels,
-                            }
-                        },{
-                            headers: {'Content-Type': 'application/merge-patch+json'},
-                            loading: true,
-                            noAlert: true,
-                        });
+                    const association = { destination: name };
+                    if (domain.metadata.annotations?.['higress.io/destination'] || domain.metadata.labels?.['higress.io/destination']) {
+                        association['higress.io/destination'] = `${name}.${entry.type}`;
                     }
+                    await k8sproxy.patch(path, { metadata: { annotations: association, labels: association } }, {
+                        headers: {'Content-Type': 'application/merge-patch+json'}, loading: true,
+                    });
                 }
             }
+        },
+        hasOtherProxyForDomain(domain, proxyName){
+            return this.data.some(item => item.metadata.name !== proxyName &&
+                item.spec?.registries?.some(registry => matchesRvProxyRegistry(domain, registry)));
         },
         createName(length){
             let len = length || 8;

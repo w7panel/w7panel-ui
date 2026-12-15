@@ -114,6 +114,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 import { panelApi } from '@/utils/api';
 import axios from 'axios';
 import { useNamespaceStore } from '@/store';
@@ -211,65 +212,21 @@ export default {
                 this.allAppList = allAppList;
             })
 
-            if(this.$route.query.name){
-                k8sproxy.get('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges/'+this.$route.query.name).then(res=>{
-                    let sr = res.data.spec?.registries || {};
-                    let host = [];
-                    let labels = [];
-                    let list = [];
-                    sr.map(i=>{
-                        let h = i.domain.split(',').map(i=>i?.trim()).filter(i=>i)
-                        host=host.concat(h);
-                        labels.push(i.name+'.'+i.type);
-                        list.push({
-                            // title: i.title,
-                            domain: i.domain,
-                            name: i.name + '.' + i.type,
-                        })
-                    });
-                    this.allAgent = list;
-                })
-            }else{
-                k8sproxy.get('/apis/networking.higress.io/v1/namespaces/'+this.namespaceActive+'/mcpbridges').then(res=>{
-                    
-                    let data = res?.data?.items || [];
-    
-                    let list = [];
-                    data.filter(i=>i.metadata.name!='default').map(i=>{
-                        let sr = i.spec?.registries || {};
-                        let host = [];
-                        let labels = [];
-                        sr.map(i=>{
-                            let h = i.domain.split(',').map(i=>i?.trim()).filter(i=>i)
-                            host=host.concat(h);
-                            labels.push(i.name+'.'+i.type);
-                            list.push({
-                                // title: i.title,
-                                domain: i.domain,
-                                name: i.name + '.' + i.type,
-                            })
-                        });
-                    })
-                    this.allAgent = list;
-                    // console.log(list)
-                })
-            }
-            return groupsPromise;
+            const { name } = this.$route.query;
+            const agentsPromise = k8sproxy.get(rvProxyPath(this.namespaceActive, name)).then(({data})=>{
+                const proxies = name ? [data] : data?.items || [];
+                this.allAgent = proxies.flatMap(proxy => proxy?.spec?.registries || [])
+                    .map(registry => ({ domain: registry.domain, name: `${registry.name}.${registry.type}` }));
+            });
+            return Promise.all([groupsPromise, agentsPromise]);
         },
         // 获取域名列表
         getList(callback){
             if(this.inRvproxy){
-                return k8sproxy.get('/apis/networking.higress.io/v1/namespaces/'+ this.namespaceActive +'/mcpbridges/'+this.$route.query.name,{loading:true}).then(async res=>{
+                return k8sproxy.get(rvProxyPath(this.namespaceActive, this.$route.query.name), {loading:true}).then(async res=>{
                     let sr = res?.data?.spec?.registries || [];
-                    let data = [];
-                    for(let i=0; i<sr.length; i++){
-                        let labelSelector = 'destination=' + sr[i].name + '&higress.io/resource-definer=higress'
-                        await k8sproxy.get('/apis/networking.k8s.io/v1/namespaces/'+this.namespaceActive+'/ingresses?labelSelector='+labelSelector).then(res=>{
-                            data = data.concat(res?.data?.items || []);
-                        })
-                    }
-                    // console.log(this.agents)
-                    this.dataList = data;
+                    const domains = await listRvProxyIngresses(this.namespaceActive);
+                    this.dataList = domains.filter(domain => sr.some(registry => matchesRvProxyRegistry(domain, registry)));
                     callback && callback();
                 });
             }else{
