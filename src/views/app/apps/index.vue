@@ -514,8 +514,7 @@ export default {
             const routeName = this.$route.name;
             return listAppGroupsByType(k8sproxy, this.namespaceActive, this.appManifestType).then(groups=>{
                 if(this.$route.name !== routeName){return}
-                let list = res?.data?.items || [];
-                list = list.filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch' && !isPluginAppGroup(i)).map(i=>{
+                const list = groups.filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch').map(i=>{
                     
                     let domain_apps = [];
                     let statusItem = filterAppGroupWorkloadItems(i?.status?.items || []);
