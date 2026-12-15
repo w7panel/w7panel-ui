@@ -197,7 +197,7 @@ bash compress-ui-test.sh all
 
 ### 安装任务与部署详情
 
-安装页直接读取新版 AppGroup 的 `status.deployInfo[].resourcesList[]`，按记录中的任务名称和命名空间查看 Job 状态与日志，不读取 Addon 安装声明或独立任务回执。Job 清理后依据已记录的 deployStatus 展示完成、失败或结果待确认，已清理任务没有完整日志。整体安装状态使用 AppGroup.deployStatus。
+安装页直接读取新版 AppGroup 的 `status.deployInfo[].resourcesList[]`，按记录中的任务名称和命名空间查看 Job 状态与日志。Job 清理后依据已记录的 deployStatus 展示完成、失败或结果待确认，已清理任务没有完整日志。无安装声明的应用使用 AppGroup.deployStatus 判断整体状态。
 
 构建验证：`npm run build`。
 
@@ -205,4 +205,4 @@ bash compress-ui-test.sh all
 
 表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场返回的实际应用名称从 Install.status.appGroup 获取。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.deployInfo。
 
-制品更新页等待本轮任务确认后再显示日志，重试时清空上一轮任务和日志。
+更新及强制重装前读取原 Install 代次和安装 ID，进度页在地址中保留这两个值。仅当新执行 ID 与 AppGroup 匹配时读取任务，过滤提交前记录的旧 Job。
