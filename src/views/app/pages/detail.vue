@@ -73,7 +73,7 @@ export default {
     methods: {
         testEdit(){
             let canedit = true;
-            if(this.data?.metadata?.labels?.['app.kubernetes.io/managed-by'] && !this.data?.metadata?.labels?.['w7.cc/release-name']){
+            if(this.data?.metadata?.labels?.['app.kubernetes.io/managed-by'] && !this.data?.metadata?.labels?.['w7panel.com/release-name']){
                 canedit = false;
             }
             this.canedit = canedit;

@@ -846,7 +846,7 @@ export default {
                 })
                 // 修改group
                 return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.domain.groupName,
-                    {metadata: { annotations: {'w7.cc/domains': JSON.stringify(arr)}}},
+                    {metadata: { annotations: {'w7panel.com/domains': JSON.stringify(arr)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}},
                 );
             });

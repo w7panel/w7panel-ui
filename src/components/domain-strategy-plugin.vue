@@ -69,6 +69,7 @@
 </template>
 
 <script>
+import { getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
 import gatewayPluginConfig from '@/components/gateway-plugin-config.vue';
@@ -91,8 +92,6 @@ import {
 import {
     APPGROUP_API,
     MICROAPP_API,
-    OFFICIAL_APP_ANNOTATION,
-    RESOURCE_IDENTIFIE_ANNOTATION,
     RESOURCE_IDENTIFIE_LABEL,
     getResourceGroupName,
     loadResourcesByGroupNames,
@@ -153,7 +152,7 @@ export default {
                 item.plugin_type || '',
             ]));
             const officialAppGroups = new Set(appGroups
-                .filter(group=>group?.metadata?.annotations?.[OFFICIAL_APP_ANNOTATION] === 'true')
+                .filter(group=>hasAppGroupAttribute(group, 'official-app'))
                 .map(group=>group?.metadata?.name));
             const names = [...new Set(resources.map(resource=>getResolvedMicroappName(resource, microapps)).filter(Boolean))];
             const frontendEntries = await Promise.all(names.map(async name=>{
@@ -172,8 +171,7 @@ export default {
                 const microappInfo = frontendMap[microapp] || null;
                 const appGroup = appGroupMap[getResourceGroupName(resource)] || null;
                 const identify = normalizeGatewayPluginIdentify(
-                    appGroup?.spec?.identifie
-                    || appGroup?.metadata?.annotations?.[RESOURCE_IDENTIFIE_ANNOTATION]
+                    getAppGroupIdentifie(appGroup)
                     || resource?.metadata?.labels?.[RESOURCE_IDENTIFIE_LABEL]
                 );
                 const hasFrontend = (microappInfo?.spec?.bindings || []).some(binding=>

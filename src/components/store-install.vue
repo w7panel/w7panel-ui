@@ -334,6 +334,7 @@ import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils
 import { k8sproxy } from '@/utils/api';
 import {
     getAppGroupApplicationType,
+    getAppGroupIdentifie,
     getAppGroupListRouteName,
 } from '@/utils/appgroup';
 
@@ -954,12 +955,12 @@ export default {
                 let items = res?.data?.items || [];
                 let o = {};
                 items.map(i=>{
-                    let identifie = i?.metadata?.annotations?.['w7.cc/identifie']?.replaceAll('-','_');
+                    let identifie = getAppGroupIdentifie(i).replaceAll('-','_');
                     if(!identifie){return}
                     o[identifie] = o[identifie] || [];
                     o[identifie].push({
                         name: i.metadata?.name,
-                        title: i.metadata?.annotations?.title || i.metadata?.name,
+                        title: i.spec?.title || i.metadata?.name,
                     });
                 });
                 this.rpList = o;
@@ -977,12 +978,12 @@ export default {
                 if(!this.is_component && !this.$route.query.domain){
                     let domain_apps = [];
                     try{
-                        JSON.parse(data?.metadata?.annotations?.['w7.cc/domains'])
+                        domain_apps = JSON.parse(data?.metadata?.annotations?.['w7panel.com/domains'])
                     }catch{}
                     let domain = domain_apps?.[0] || '';
                     this.domain = domain;
                 }
-                this.identifie = data?.spec?.identifie;
+                this.identifie = getAppGroupIdentifie(data);
                 this.setAppManifestType(data);
                 this.path = data.spec.zpkUrl;
                 this.releaseName = this.$route.query.completeName;
@@ -1837,7 +1838,7 @@ export default {
             const group = await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${namespace}/appgroups/${encodeURIComponent(name)}`, {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
             const annotations = group?.metadata?.annotations;
-            const groupId = annotations?.['w7.cc/install-id'] || group?.metadata?.labels?.['w7.cc/install-id'];
+            const groupId = annotations?.['w7panel.com/install-id'];
             let source;
             try { source = JSON.parse(annotations?.['w7panel.com/addon-record'] || 'null'); } catch {}
             const recordName = source?.resource === 'installs' && source.namespace === params.namespace ? source.name : name;
@@ -1943,7 +1944,7 @@ export default {
                 this.setAppManifestType(res?.data);
                 this.isHelm = res?.data?.spec?.isHelm;
                 // Install 先更新，AppGroup 的部署明细可能仍属于上一次执行。
-                const groupId = res.data?.metadata?.annotations?.['w7.cc/install-id'] || res.data?.metadata?.labels?.['w7.cc/install-id'];
+                const groupId = res.data?.metadata?.annotations?.['w7panel.com/install-id'];
                 const installId = installation?.status?.installId;
                 const matches = installId
                     ? installId === groupId && installId !== complete.previousId
@@ -1974,7 +1975,7 @@ export default {
                     this.complete.activeKey = this.complete.activeKey || deployInfo?.[0]?.identifie;
                     if(!this.is_component && !this.$route.query.domain){
                         let domains = [];
-                        try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7.cc/domains'] || '[]')}catch{}
+                        try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7panel.com/domains'] ?? '[]')}catch{}
                         this.domain = domains?.[0] || '';
                     }
                     await this.getStatusApp();

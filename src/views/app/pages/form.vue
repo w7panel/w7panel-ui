@@ -569,7 +569,7 @@ export default {
             let data = JSON.parse(JSON.stringify(this.data));
             data.metadata.annotations = data.metadata?.annotations || {}
             data.metadata.annotations.title = this.form.title;
-            data.metadata.annotations['w7.cc.app/title'] = this.form.title;
+            data.metadata.annotations['w7panel.com/title'] = this.form.title;
 
             let spec = data?.spec?.template?.spec || {};
             spec.volumes = volumes;

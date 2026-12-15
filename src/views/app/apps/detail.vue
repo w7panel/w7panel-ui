@@ -221,6 +221,7 @@ import { wujieFetch } from '@/utils/wujie-cors-fetch';
 import {
     filterAppGroupWorkloadItems,
     getAppGroupApplicationType,
+    getAppGroupIdentifie,
     getAppGroupListRouteName,
 } from '@/utils/appgroup';
 import { uninstallInstalledApp } from '@/utils/wujie-modal-handles';
@@ -1194,8 +1195,8 @@ export default {
                 ...item?.spec?.config?.props,
             };
             this.extra = {
-                identifie: item.metadata?.labels?.['w7.cc/identifie'] || '',
-                version: item.metadata?.labels?.['w7.cc/version'] || '',
+                identifie: item.metadata?.labels?.['w7panel.com/identifie'] || '',
+                version: item.metadata?.labels?.['w7panel.com/version'] || '',
                 releaseName: groupName,
                 namespace: item.metadata?.namespace,
             };
@@ -1990,7 +1991,7 @@ export default {
             let items = filterAppGroupWorkloadItems(data?.status?.items || []);
             if(data?.spec?.isHelm){
                 helmTab.push({
-                    title: (data?.spec?.addon?.title || data?.metadata?.annotations?.title || data?.metadata?.name || '') + '资源概览',
+                    title: (data?.spec?.addon?.title || data?.spec?.title || data?.metadata?.annotations?.title || data?.metadata?.name || '') + '资源概览',
                     isHelm: true,
                     groupName: data.metadata?.name,
                     key: 'helm-' + data.metadata?.name,
@@ -2008,7 +2009,7 @@ export default {
                     kind: kind,
                     title: groupItem.title || name,
                     status: groupItem.isZeroReplicas? 0 : (groupItem.ready?1:2),
-                    suffix: data?.spec?.suffix || '', // || data?.metadata?.labels?.['w7.cc/suffix'] || '',
+                    suffix: data?.spec?.suffix || '', // || data?.metadata?.labels?.['w7panel.com/suffix'] || '',
                     groupName: data.metadata?.name,
                     canedit: true,
                 })
@@ -2137,10 +2138,10 @@ export default {
                 this.groupManager = res?.data?.spec?.manager || null;
                 this.appManifestType = getAppGroupApplicationType(res?.data);
                 this.groupTitle = res?.data?.spec?.info?.title || res?.data?.spec?.addon?.title || res?.data?.spec?.title
-                    || res?.data?.metadata?.annotations?.title
-                    || this.groupTitle;
+                        || res?.data?.metadata?.annotations?.title
+                        || this.groupTitle;
                 const {helmTab,list} = this.arrangeList(res?.data);
-                this.identifie = res?.data?.metadata?.annotations?.['w7.cc/identifie'];
+                this.identifie = getAppGroupIdentifie(res?.data);
                 this.isHelmApp = Boolean(helmTab?.length);
                 this.applist = helmTab.concat(list);
                 this.syncActiveAppTitle();
@@ -2171,9 +2172,9 @@ export default {
                 }).then(res=>{
                     // let data = res?.data || {};
                     
-                    // if(data?.metadata?.annotations?.['w7.cc/bindings'] && data?.metadata?.annotations?.['w7.cc/static-url']){
-                    //     let bindings = data.metadata.annotations['w7.cc/bindings'];
-                    //     let location = data.metadata.annotations['w7.cc/static-url'];
+                    // if(data?.metadata?.annotations?.['w7panel.com/bindings'] && data?.metadata?.annotations?.['w7panel.com/static-url']){
+                    //     let bindings = data.metadata.annotations['w7panel.com/bindings'];
+                    //     let location = data.metadata.annotations['w7panel.com/static-url'];
                     //     try{
                     //         bindings = JSON.parse(bindings);
                     //     }catch(e){ bindings = []; }
@@ -2244,7 +2245,7 @@ export default {
                 data.metadata.annotations = data.metadata.annotations || {};
                 data.metadata.labels.parent = pn?.name;
 
-                let baseName = data.metadata?.labels?.['w7.cc/identifie'] || data.metadata?.annotations?.['w7.cc/identifie'] || data.metadata.name;
+                let baseName = data.metadata?.labels?.['w7panel.com/identifie'] || data.metadata?.annotations?.['w7panel.com/identifie'] || data.metadata.name;
                 let name = baseName + '-' + this.createName(4);
                 data.metadata.name = name;
                 data.metadata.labels.app = name;

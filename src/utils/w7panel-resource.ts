@@ -3,14 +3,12 @@ export const W7PANEL_RESOURCE_NAMESPACE = 'default';
 export const MICROAPP_API = `/apis/w7panel.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/microapps`;
 export const APPGROUP_API = `/apis/w7panel.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/appgroups`;
 
-export const RESOURCE_GROUP_LABEL = 'w7.cc/group-name';
-export const RESOURCE_IDENTIFIE_LABEL = 'w7.cc/identifie';
-export const RESOURCE_IDENTIFIE_ANNOTATION = 'w7.cc/identifie';
-export const MICROAPP_PRESENTATION_KEY_LABEL = 'w7.cc/presentation-key';
-export const MICROAPP_PRESENTATION_MODE_ANNOTATION = 'w7.cc/presentation-mode';
-export const OFFICIAL_APP_ANNOTATION = 'w7.cc/official-app';
-export const DENY_DELETE_ANNOTATION = 'w7.cc/deny-delete';
-export const REQUIRE_HTTPS_ANNOTATION = 'w7.cc/require-https';
+export const RESOURCE_GROUP_LABEL = 'w7panel.com/group-name';
+export const RESOURCE_IDENTIFIE_LABEL = 'w7panel.com/identifie';
+export const MICROAPP_PRESENTATION_KEY_LABEL = 'w7panel.com/presentation-key';
+export const MICROAPP_PRESENTATION_MODE_ANNOTATION = 'w7panel.com/presentation-mode';
+export const DENY_DELETE_ANNOTATION = 'w7panel.com/deny-delete';
+export const REQUIRE_HTTPS_ANNOTATION = 'w7panel.com/require-https';
 
 export const getTopAppGroupName = (resource: any) => (
   getResourceGroupName(resource)

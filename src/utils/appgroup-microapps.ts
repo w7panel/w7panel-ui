@@ -21,7 +21,7 @@ export interface ReverseDependentAppItem {
   version: string;
 }
 
-const MICROAPP_MANIFEST_TYPE_ANNOTATION = 'w7.cc/manifest-type';
+const MICROAPP_MANIFEST_TYPE_ANNOTATION = 'w7panel.com/manifest-type';
 
 function getMicroAppApplicationType(microApp: any) {
   return microApp?.metadata?.annotations?.[MICROAPP_MANIFEST_TYPE_ANNOTATION] || '';
@@ -37,10 +37,10 @@ function toReverseDependentAppItem(microApp: any): ReverseDependentAppItem {
   const appgroup = getMicroAppGroupName(microApp);
   return {
     appgroup,
-    identifie: metadata?.labels?.['w7.cc/identifie'] || '',
+    identifie: metadata?.labels?.['w7panel.com/identifie'] || '',
     type: getMicroAppApplicationType(microApp),
     title: microApp?.spec?.title || appgroup,
-    version: metadata?.labels?.['w7.cc/version'] || '',
+    version: metadata?.labels?.['w7panel.com/version'] || '',
   };
 }
 

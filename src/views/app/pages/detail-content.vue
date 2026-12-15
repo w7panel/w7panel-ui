@@ -1152,7 +1152,7 @@ export default {
                 ...this.form,
                 name: this.data?.metadata?.name,
                 title: this.data?.metadata?.annotations?.title || "",
-                icon: this.data?.metadata?.annotations?.['w7.cc/icon'] || "",
+                icon: this.data?.metadata?.annotations?.['w7panel.com/icon'] || "",
                 headless: this.data?.metadata?.annotations?.['w7.cc/create-headless-svc'] == 'true',
                 numberReady: this?.data?.status?.numberReady,
                 replicas: this?.data?.spec?.replicas,

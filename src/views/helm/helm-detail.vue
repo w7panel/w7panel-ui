@@ -155,9 +155,9 @@ export default {
             this.$router.push('/helm/'+this.$route.params.name+'/micro/' + v);
         },
         setMenu(data){
-            if(data?.metadata?.annotations?.['w7.cc/bindings'] && data?.metadata?.annotations?.['w7.cc/static-url']){
-                let bindings = data.metadata.annotations['w7.cc/bindings'];
-                let location = data.metadata.annotations['w7.cc/static-url'];
+            if(data?.metadata?.annotations?.['w7panel.com/bindings'] && data?.metadata?.annotations?.['w7panel.com/static-url']){
+                let bindings = data.metadata.annotations['w7panel.com/bindings'];
+                let location = data.metadata.annotations['w7panel.com/static-url'];
                 try{
                     bindings = JSON.parse(bindings);
                 }catch(e){ bindings = []; }

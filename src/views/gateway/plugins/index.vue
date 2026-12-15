@@ -199,6 +199,7 @@
 </template>
 
 <script>
+import { getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
 import { Modal } from '@arco-design/web-vue';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { getPermission } from '@/utils/auth';
@@ -224,10 +225,7 @@ import {
 } from '@/utils/gateway-plugin';
 import {
     APPGROUP_API,
-    DENY_DELETE_ANNOTATION,
     MICROAPP_API,
-    OFFICIAL_APP_ANNOTATION,
-    RESOURCE_IDENTIFIE_ANNOTATION,
     RESOURCE_IDENTIFIE_LABEL,
     getResourceGroupName,
     loadResourcesByGroupNames,
@@ -270,8 +268,7 @@ export default {
                 const groupName = getResourceGroupName(resource);
                 const appGroup = this.appGroupMap[groupName] || null;
                 const identify = normalizeGatewayPluginIdentify(
-                    appGroup?.spec?.identifie
-                    || appGroup?.metadata?.annotations?.[RESOURCE_IDENTIFIE_ANNOTATION]
+                    getAppGroupIdentifie(appGroup)
                     || resource?.metadata?.labels?.[RESOURCE_IDENTIFIE_LABEL]
                 );
                 if(identify && !installedByIdentify.has(identify)){
@@ -288,8 +285,7 @@ export default {
                     const groupName = getResourceGroupName(resource);
                     const appGroup = this.appGroupMap[groupName] || null;
                     const identify = normalizeGatewayPluginIdentify(
-                        appGroup?.spec?.identifie
-                        || appGroup?.metadata?.annotations?.[RESOURCE_IDENTIFIE_ANNOTATION]
+                        getAppGroupIdentifie(appGroup)
                         || resource?.metadata?.labels?.[RESOURCE_IDENTIFIE_LABEL]
                     );
                     return !identify || !marketIdentifies.has(identify);
@@ -349,7 +345,7 @@ export default {
             return {
                 key: `installed:${resource?.metadata?.name || marketItem?.identify || ''}`,
                 name: resource?.metadata?.name || '',
-                identify: marketItem?.identify || appGroup?.spec?.identifie || resource?.metadata?.labels?.[RESOURCE_IDENTIFIE_LABEL] || resource?.metadata?.name || '',
+                identify: marketItem?.identify || getAppGroupIdentifie(appGroup) || resource?.metadata?.labels?.[RESOURCE_IDENTIFIE_LABEL] || resource?.metadata?.name || '',
                 title: marketItem?.name || getPluginTitle(resource),
                 description: marketItem?.description || getPluginDescription(resource),
                 version: getPluginVersion(resource) || marketItem?.latest_version || '',
@@ -359,8 +355,8 @@ export default {
                 microappInfo,
                 groupName,
                 appGroup,
-                officialApp: appGroup?.metadata?.annotations?.[OFFICIAL_APP_ANNOTATION] === 'true',
-                denyDelete: appGroup?.metadata?.annotations?.[DENY_DELETE_ANNOTATION] === 'true',
+                officialApp: hasAppGroupAttribute(appGroup, 'official-app'),
+                denyDelete: hasAppGroupAttribute(appGroup, 'deny-delete'),
                 upgrade: this.upgradeInfoMap[groupName] || null,
                 enabled: isGlobalPluginEnabled(resource),
                 supportGlobal: supportsGlobalConfig(resource),

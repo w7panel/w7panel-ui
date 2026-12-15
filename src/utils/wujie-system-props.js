@@ -1,5 +1,6 @@
 // Keep this discovery address aligned with the internal micro-app token issuer.
-export const MICROAPP_OIDC_ENDPOINT = 'http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc/.well-known/openid-configuration';
+export const MICROAPP_OIDC_ISSUER = 'http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc';
+export const MICROAPP_OIDC_ENDPOINT = `${MICROAPP_OIDC_ISSUER}/.well-known/openid-configuration`;
 
 export function normalizeWujieSystemProps(frontProps = {}, appgroup) {
   const props = frontProps || {};

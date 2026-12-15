@@ -85,10 +85,10 @@ export default {
         async start(){
             const item = this.microapp;
             const spec = item?.spec || {};
-            const identifie = item?.metadata?.labels?.['w7.cc/identifie'] || '';
-            const version = item?.metadata?.labels?.['w7.cc/version'] || '';
+            const identifie = item?.metadata?.labels?.['w7panel.com/identifie'] || '';
+            const version = item?.metadata?.labels?.['w7panel.com/version'] || '';
             const microappName = item?.metadata?.name || '';
-            const appgroup = item?.metadata?.labels?.['w7.cc/group-name'] || microappName;
+            const appgroup = item?.metadata?.labels?.['w7panel.com/group-name'] || microappName;
             const releaseName = appgroup;
             const namespace = item?.metadata?.namespace || '';
 

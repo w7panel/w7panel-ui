@@ -6,8 +6,8 @@ export const WASM_PLUGIN_NAMESPACE = 'higress-system';
 export const WASM_PLUGIN_API = `/apis/extensions.higress.io/v1alpha1/namespaces/${WASM_PLUGIN_NAMESPACE}/wasmplugins`;
 
 export const GATEWAY_PLUGIN_ANNOTATIONS = {
-  supportGlobal: 'w7.cc/plugin-support-global',
-  supportRule: 'w7.cc/plugin-support-rule',
+  supportGlobal: 'w7panel.com/plugin-support-global',
+  supportRule: 'w7panel.com/plugin-support-rule',
 } as const;
 
 export function getPluginAnnotations(plugin: any) {
@@ -32,7 +32,7 @@ export function supportsRuleConfig(plugin: any) {
 }
 
 /**
- * 制品中的 WasmPlugin 与 MicroApp 通过 w7.cc/group-name 归组。
+ * 制品中的 WasmPlugin 与 MicroApp 通过 w7panel.com/group-name 归组。
  * 旧版 MicroApp 未写分组标签时，兼容使用与分组同名的 MicroApp。
  * 同组存在多个 MicroApp 时无法确定配置前端，必须回退 YAML。
  */

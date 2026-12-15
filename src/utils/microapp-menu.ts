@@ -1,5 +1,5 @@
 export const BOTTOM_MENU_LOCATION = 'back';
-export const MICRO_APP_ORDER_LABEL = 'w7.cc/order';
+export const MICRO_APP_ORDER_LABEL = 'w7panel.com/order';
 
 export const isAppMenuDo = (value: unknown): value is string => (
   typeof value === 'string' && /^app:/i.test(value)

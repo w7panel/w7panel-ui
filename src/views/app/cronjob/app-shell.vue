@@ -37,6 +37,7 @@
 </template>
 
 <script>
+import { getAppGroupAnnotation } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 
 import axios from 'axios';
@@ -67,10 +68,10 @@ export default {
                 let list = res?.data?.items || [];
                 this.apps = {};
                 list.map(i=>this.apps[i.metadata.name] = i);
-                list = list.filter(i=>i.metadata?.labels?.['w7.cc/has-shell']==='true');
+                list = list.filter(i=>getAppGroupAnnotation(i, 'shells'));
                 list = list.map(i=>{
                     let name = i.metadata.name;
-                    let title = i.metadata?.annotations?.title || name;
+                    let title = i.spec?.title || name;
                     let item = {
                         title: '应用 "'+ title +'" 的脚本任务',
                         key: name,
@@ -79,7 +80,7 @@ export default {
                         children: [],
                     }
                     
-                    let shell = i.metadata?.annotations?.['w7.cc/shells'];
+                    let shell = getAppGroupAnnotation(i, 'shells');
                     try{ shell = JSON.parse(shell); }catch{ shell = []; }
                     shell = shell.map(s=>{
                         let start = "";
@@ -211,7 +212,7 @@ export default {
                         recordApp: '["'+ record.appName +'"]',
                         'w7.cc/job-source': 'deployment',
                         'w7.cc/job-source-name': record.appName,
-                        'w7.cc/job-source-title': app?.metadata?.annotations?.title,
+                        'w7.cc/job-source-title': app?.spec?.title || record.appName,
                     },
                     labels: {
                         searchJob: record.searchJob,

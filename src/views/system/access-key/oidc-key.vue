@@ -6,8 +6,12 @@
             <a-button type="primary" @click="openCreate()"><template #icon><icon-plus /></template>新增</a-button>
         </div>
         <div class="bg-white padding-20 fc">
-            <a-alert>OpenID Connect 发现端点：{{locationOrigin}}/panel-api/v1/oidc/.well-known/openid-configuration</a-alert>
-            <a-alert class="mt-10" type="info">面板内安装的应用推荐使用内网地址通信。Issuer / SDK 地址：{{internalIssuer}}；发现端点：{{internalIssuer}}/.well-known/openid-configuration。</a-alert>
+            <a-alert type="info" show-icon title="提示" class="oidc-alert" :closable="false">
+                <div class="oidc-item">面板内安装的应用推荐使用内网地址通信。</div>
+                <div v-for="item in addresses" :key="item.label" class="oidc-item mt-6">
+                    {{ item.label }}：<button type="button" class="cursor txt-line" title="点击复制" @click="copyAddress(item.url)">{{ item.url }}</button>
+                </div>
+            </a-alert>
             <a-table class="cptable mt-20" :data="list" :pagination="false" :bordered="false">
                 <template #columns>
                     <a-table-column title="clientName">
@@ -99,13 +103,13 @@
 <script>
 import { k8sproxy } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
+import { MICROAPP_OIDC_ISSUER, MICROAPP_OIDC_ENDPOINT } from '@/utils/wujie-system-props';
 import dayjs from 'dayjs';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 
 const GROUP = 'w7panel.com';
 const VERSION = 'v1alpha1';
 const RESOURCE = 'oidcclients';
-const internalIssuer = 'http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc';
 const scopeOptions = ['openid', 'profile', 'offline_access'];
 
 function randomId() {
@@ -153,8 +157,11 @@ export default {
                 submitting: false,
                 data: this.getDefaultFormData(),
             },
-            locationOrigin: window.location.origin,
-            internalIssuer,
+            addresses: [
+                { label: '当前入口发现端点', url: window.location.origin + '/panel-api/v1/oidc/.well-known/openid-configuration' },
+                { label: '内网发现端点', url: MICROAPP_OIDC_ENDPOINT },
+                { label: '内网 Issuer', url: MICROAPP_OIDC_ISSUER },
+            ],
         };
     },
     created() {
@@ -162,6 +169,28 @@ export default {
         this.getList();
     },
     methods: {
+        async copyAddress(url) {
+            try {
+                if (navigator.clipboard) {
+                    await navigator.clipboard.writeText(url);
+                } else {
+                    // HTTP 面板无法使用 Clipboard API。
+                    const input = document.createElement('textarea');
+                    input.value = url;
+                    input.style.cssText = 'position:fixed;opacity:0';
+                    document.body.appendChild(input);
+                    try {
+                        input.select();
+                        if (!document.execCommand('copy')) throw new Error('Copy failed');
+                    } finally {
+                        input.remove();
+                    }
+                }
+                this.$message.success('复制成功');
+            } catch {
+                this.$message.error('复制失败，请手动复制地址');
+            }
+        },
         getList() {
             k8sproxy.get(`/apis/${GROUP}/${VERSION}/namespaces/${this.namespaceActive}/${RESOURCE}`).then(res => {
                 let list = res.data?.items || [];
@@ -279,4 +308,44 @@ export default {
 };
 </script>
 <style scoped>
+.arco-alert.oidc-alert {
+    background: #f2f7ff;
+    padding: 20px 15px;
+    border: 0;
+    align-items: flex-start;
+}
+.oidc-alert :deep(.arco-alert-title) {
+    color: var(--color-text-1);
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 24px;
+}
+.oidc-item {
+    position: relative;
+    padding-left: 14px;
+    color: var(--color-text-1);
+    font-size: 14px;
+    line-height: 22px;
+}
+.oidc-item::before {
+    position: absolute;
+    top: 10px;
+    left: 0;
+    width: 4px;
+    height: 4px;
+    content: "";
+    background: currentColor;
+    border-radius: 50%;
+}
+.oidc-item button {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #165dff;
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+    user-select: text;
+}
 </style>
