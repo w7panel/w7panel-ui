@@ -34,7 +34,7 @@
                     <a-table-column title="站点域名">
                         <template #cell="{ record }">
                             <div v-if="record.domain_apps && record.domain_apps.length" >
-                                <div v-if="record.deployStatus=='deploying'||record.deployStatus=='failed'">
+                                <div v-if="isDeployingOrFailed(record)">
 
                                     <span v-if="record.domain_apps.length==1" class="c-99">{{record.domain_apps[0]}}</span>
                                     <a-popover v-else position="bottom" :content-style="{ padding: '6px 10px 10px' }">
@@ -70,7 +70,7 @@
                     <a-table-column title="应用名称">
                         <template #cell="{ record }">
                             <!-- 部署中 部署失败 -->
-                            <div v-if="record.deployStatus=='deploying'||record.deployStatus=='failed'" class="df df-inline ai-c">
+                            <div v-if="isDeployingOrFailed(record)" class="df df-inline ai-c">
                                 <span class="point orange"></span>
                                 <!-- icon -->
                                 <img v-if="record.icon && !record.iconLoadError" :src="record.icon" alt="" class="icon" @error="record.iconLoadError = true" />
@@ -168,35 +168,42 @@
                     </a-table-column>
                     <a-table-column title="操作" :width="300">
                         <template #cell="{ record }">
-                            <div v-if="record.deployStatus=='deploying'||record.deployStatus=='failed'">
-                                <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel' && !record.denyDelete" :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName" position="lt" type="warning" :ok-button-props="{status:'danger'}" @ok="finishDeleteConfirm(true)" @cancel="finishDeleteConfirm(false)" @popup-visible-change="visible => !visible && finishDeleteConfirm(false)">
-                                    <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
-                                    <template #content><div style="font-size:12px">
-                                        <div class="title" style="font-size:16px">删除提醒</div>
-                                        <p v-if="deleteConfirm.dependents.length">以下依赖应用也会卸载：{{ deleteConfirm.dependents.join('、') }}</p>
-                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联应用</span></div>
-                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联域名绑定</span></div>
-                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联内网地址</span></div>
-                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete" style="font-size:12px">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
-                                        <p v-if="deleteConfirm.names.length && !deleteConfirm.canDelete">当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。</p>
-                                    </div></template>
-                                </a-popconfirm>
-                            </div>
-                            <div v-else>
-                                <span class="c-blue cursor operation" @click="toAppMenu(record,'app-detail-domain')">域名管理</span>
-                                 <!-- v-if="permission.includes('app-apps-files')" -->
-                                <span v-if="fileeditor" class="c-blue cursor operation ml-10" @click="toAppMenu(record,'app-detail-files')">文件管理</span>
-                                <a-popconfirm v-if="(usermode!=='cluster'||!/^w7panel\-((offline)|(k3k))(-|$)/.test(record.groupName)) && record.groupName!=='w7panel-offline' && record.groupName!=='w7panel' && permission.includes('app/apps/delete') && !record.denyDelete" :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName" position="lt" type="warning" :ok-button-props="{status:'danger'}" @ok="finishDeleteConfirm(true)" @cancel="finishDeleteConfirm(false)" @popup-visible-change="visible => !visible && finishDeleteConfirm(false)">
-                                    <a-button :id="'app-'+record.groupName" type="text" size="small" class="operation ml-10" :loading="deletingAppGroup===record.groupName" :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName" @click="del(record)">{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
-                                    <template #content><div style="font-size:12px">
-                                        <div class="title" style="font-size:16px">删除提醒</div>
-                                        <p v-if="deleteConfirm.dependents.length">以下依赖应用也会卸载：{{ deleteConfirm.dependents.join('、') }}</p>
-                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联应用</span></div>
-                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联域名绑定</span></div>
-                                        <div><a-checkbox :model-value="true" disabled /><span>确认删除关联内网地址</span></div>
-                                        <div v-if="deleteConfirm.names.length"><a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete" style="font-size:12px">确认删除关联应用资源模板（CRDs）</a-checkbox></div>
-                                        <p v-if="deleteConfirm.names.length && !deleteConfirm.canDelete">当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。</p>
-                                    </div></template>
+                            <div>
+                                <template v-if="!isDeployingOrFailed(record)">
+                                    <span class="c-blue cursor operation" @click="toAppMenu(record,'app-detail-domain')">域名管理</span>
+                                    <span v-if="fileeditor" class="c-blue cursor operation ml-10" @click="toAppMenu(record,'app-detail-files')">文件管理</span>
+                                </template>
+                                <a-popconfirm
+                                    v-if="canDeleteApp(record)"
+                                    :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName"
+                                    position="top"
+                                    type="warning"
+                                    @ok="finishDeleteConfirm(true)"
+                                    @popup-visible-change="visible => !visible && finishDeleteConfirm(false)"
+                                >
+                                    <a-button
+                                        :id="'app-'+record.groupName"
+                                        type="text"
+                                        size="small"
+                                        class="operation"
+                                        :class="{ 'ml-10': !isDeployingOrFailed(record) }"
+                                        :loading="deletingAppGroup===record.groupName && !deleteConfirm.visible"
+                                        :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName"
+                                        @click="del(record)"
+                                    >{{ isUninstallTarget(record) ? '卸载此应用' : '删除' }}</a-button>
+                                    <template #content>
+                                        <div>删除提醒</div>
+                                        <div class="app-delete-options">
+                                            <div v-if="deleteConfirm.dependents.length">以下依赖应用也会卸载：{{ deleteConfirm.dependents.join('、') }}</div>
+                                            <a-checkbox :model-value="true" disabled>确认删除关联应用</a-checkbox>
+                                            <a-checkbox :model-value="true" disabled>确认删除关联域名绑定</a-checkbox>
+                                            <a-checkbox :model-value="true" disabled>确认删除关联内网地址</a-checkbox>
+                                            <template v-if="deleteConfirm.names.length">
+                                                <a-checkbox v-model="deleteConfirm.deleteCrds" :disabled="!deleteConfirm.canDelete">确认删除关联应用资源模板（CRDs）</a-checkbox>
+                                                <div v-if="!deleteConfirm.canDelete">当前账号无权删除集群级 CRD，卸载后将保留 CRD 和自定义资源。</div>
+                                            </template>
+                                        </div>
+                                    </template>
                                 </a-popconfirm>
                             </div>
                         </template>
@@ -349,6 +356,16 @@ export default {
         this.finishDeleteConfirm(false);
     },
     methods: {
+        isDeployingOrFailed(record){
+            return record.deployStatus === 'deploying' || record.deployStatus === 'failed';
+        },
+        canDeleteApp(record){
+            const { groupName, denyDelete } = record;
+            if(denyDelete || groupName === 'w7panel'){return false}
+            if(this.usermode === 'cluster' && /^w7panel-(offline|k3k)(-|$)/.test(groupName)){return false}
+            return this.isDeployingOrFailed(record)
+                || (groupName !== 'w7panel-offline' && this.permission.includes('app/apps/delete'));
+        },
         finishDeleteConfirm(accepted){
             const confirm = this.deleteConfirm;
             confirm.visible = false;
@@ -650,6 +667,20 @@ export default {
 }
 </script>
 <style scoped>
+.app-delete-options {
+    display: grid;
+    margin-top: 4px;
+    max-width: min(320px, 100vw - 80px);
+    font-size: 12px;
+    line-height: 20px;
+    overflow-wrap: anywhere;
+}
+.app-delete-options :deep(.arco-checkbox) {
+    font-size: inherit;
+}
+.app-delete-options :deep(.arco-checkbox-disabled .arco-checkbox-label) {
+    color: var(--color-text-1);
+}
 .com-table .icon{width:28px; height:28px; margin-right:10px; border-radius:10%;}
 .com-table a{text-decoration:none;}
 .filetable .icon{width:28px; height:28px; margin-right:10px; border-radius:10%;}
