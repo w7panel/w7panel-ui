@@ -47,3 +47,13 @@ await uninstallAppGroup({
     },
 });
 assert.ok(retried, 'terminating AppGroup must receive the updated CRD choice');
+
+let prompted = false;
+const cancelled = await uninstallAppGroup({
+    async get(path) { return { data: path.endsWith('/appgroups') ? { items: [root] } : root }; },
+}, 'default', 'root', {
+    confirm: () => { prompted = true; return false; },
+    deleteItem: () => assert.fail('cancelling confirmation must not delete an app'),
+});
+assert.ok(prompted);
+assert.equal(cancelled.cancelled, true);

@@ -1991,7 +1991,7 @@ export default {
             let items = filterAppGroupWorkloadItems(data?.status?.items || []);
             if(data?.spec?.isHelm){
                 helmTab.push({
-                    title: (data?.spec?.title || data?.metadata?.name || '') + '资源概览',
+                    title: (data?.spec?.addon?.title || data?.spec?.title || data?.metadata?.annotations?.title || data?.metadata?.name || '') + '资源概览',
                     isHelm: true,
                     groupName: data.metadata?.name,
                     key: 'helm-' + data.metadata?.name,
@@ -2137,8 +2137,9 @@ export default {
             }).then(async res=>{
                 this.groupManager = res?.data?.spec?.manager || null;
                 this.appManifestType = getAppGroupApplicationType(res?.data);
-                this.groupTitle = res?.data?.spec?.title
-                    || this.groupTitle;
+                this.groupTitle = res?.data?.spec?.info?.title || res?.data?.spec?.addon?.title || res?.data?.spec?.title
+                        || res?.data?.metadata?.annotations?.title
+                        || this.groupTitle;
                 const {helmTab,list} = this.arrangeList(res?.data);
                 this.identifie = getAppGroupIdentifie(res?.data);
                 this.isHelmApp = Boolean(helmTab?.length);

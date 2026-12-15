@@ -194,7 +194,7 @@ export default {
             const groupsPromise = k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups').then(async res=>{
                 let allGroup = [];
                 let allAppList = {};
-                let list = res?.data?.items || [];
+                let list = (res?.data?.items || []).filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
                 list.map(item=>{
                     allGroup.push({
                         name: item.metadata.name,

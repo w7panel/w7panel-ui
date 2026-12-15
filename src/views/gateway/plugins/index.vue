@@ -108,17 +108,11 @@
                                 v-if="record.installed && permission.includes('gateway/plugins/edit') && !record.officialApp"
                                 @click="openForm(record)"
                             >编辑</a-link>
-                            <a-popconfirm
+                            <a-link
                                 v-if="record.installed && record.appGroup && permission.includes('gateway/plugins/delete') && !record.denyDelete"
-                                :content="getUninstallConfirm(record)"
-                                position="lt"
-                                :content-style="{maxWidth:'360px'}"
-                                type="warning"
-                                :ok-button-props="{status:'danger'}"
-                                @ok="uninstallPluginApplication(record)"
-                            >
-                                <a-link status="danger">卸载</a-link>
-                            </a-popconfirm>
+                                status="danger"
+                                @click="uninstallPluginApplication(record)"
+                            >卸载</a-link>
                             <a-link
                                 v-if="!record.installed && permission.includes('gateway/plugins/add')"
                                 @click="toInstall(record)"
@@ -580,10 +574,6 @@ export default {
                 this.togglingNames = this.togglingNames.filter(name=>name !== row.name);
             });
         },
-        getUninstallConfirm(row){
-            const title = row?.appGroup?.spec?.title || row?.title || row?.groupName;
-            return `确认卸载应用“${title}”吗？该应用包含的全部网关插件及关联资源都将被删除。`;
-        },
         async uninstallPluginApplication(row){
             if(row.denyDelete){
                 this.$message.warning('该插件所属应用禁止卸载');
@@ -601,7 +591,6 @@ export default {
                     silentSuccess: true,
                     silentError: true,
                     returnResult: true,
-                    alreadyConfirmed: true,
                 });
                 if(!result){return}
                 const dependentCount = result.plan.dependentItems.length;

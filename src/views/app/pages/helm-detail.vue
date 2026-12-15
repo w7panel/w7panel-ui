@@ -2,10 +2,28 @@
     <div class="padding-20">
         
         <a-form :model="info" label-suffix="" auto-label-width class="padding-20 ">
-            <a-form-item label="名称" style="margin-bottom:0;">{{info.name}}</a-form-item>
-            <a-form-item label="版本" style="margin-bottom:0;">{{info.version}}</a-form-item>
-            <a-form-item label="描述" style="margin-bottom:0;">{{info.description}}</a-form-item>
+            <a-form-item label="名称" style="margin-bottom:0;">{{appGroup?.spec?.addon?.title || info.name}}</a-form-item>
+            <a-form-item label="版本" style="margin-bottom:0;">{{appGroup?.spec?.addon?.version || info.version}}</a-form-item>
+            <a-form-item label="描述" style="margin-bottom:0;">{{appGroup?.spec?.addon?.description || info.description}}</a-form-item>
+            <template v-if="appGroup?.spec?.addon">
+                <a-form-item label="制品名称">{{appGroup.spec.addon.title}}</a-form-item>
+                <a-form-item label="制品标识">{{appGroup.spec.addon.name}}</a-form-item>
+                <a-form-item label="来源版本">{{appGroup.spec.addon.version}}</a-form-item>
+                <a-form-item label="制品库">{{appGroup.spec.addon.repoUrl}}</a-form-item>
+            </template>
+            <a-form-item v-if="appGroup?.spec?.info" label="展示信息">
+                {{appGroup.spec.info.title || appGroup.spec.info.name}}
+                <a-button v-if="canEditInfo" size="small" class="ml-10" @click="editInfo = {...appGroup.spec.info}; showInfoEditor = true">编辑</a-button>
+            </a-form-item>
         </a-form>
+        <a-modal v-model:visible="showInfoEditor" title="编辑应用信息" @ok="saveInfo">
+            <a-form :model="editInfo">
+                <a-form-item label="名称"><a-input v-model="editInfo.name" /></a-form-item>
+                <a-form-item label="标题"><a-input v-model="editInfo.title" /></a-form-item>
+                <a-form-item label="描述"><a-input v-model="editInfo.description" /></a-form-item>
+                <a-form-item label="图标"><a-input v-model="editInfo.icon" /></a-form-item>
+            </a-form>
+        </a-modal>
         
         <a-tabs v-model="cardActive" class="helm-detail-tabs">
             <a-tab-pane :key="1" title="Resources">
@@ -90,7 +108,7 @@ import yamlDrawer from '@/components/yaml-drawer.vue';
 import { useNamespaceStore, useLoadingStore } from '@/store'
 import { IconSearch } from '@arco-design/web-vue/es/icon';
 import {h} from 'vue'
-import { getUserInfo } from '@/utils/auth';
+import { getUserInfo, getPermission } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 
 export default {
@@ -126,6 +144,10 @@ export default {
                 version: '',
                 description: '',
             },
+            appGroup: null,
+            editInfo: {},
+            showInfoEditor: false,
+            canEditInfo: false,
             filterable: {
                 filter: (value, record) => {
                     if(Array.isArray(value)){
@@ -156,12 +178,21 @@ export default {
     },
     created(){
         this.debug = getUserInfo()?.['w7.cc/debug']=='true';
+        this.canEditInfo = getPermission()?.includes('app/apps/edit') || false;
         this.namespaceActive = useNamespaceStore().namespace;
         this.getSearchData();
         this.getData();
     },
     components: {yamlDrawer},
     methods: {
+        async saveInfo(){
+            const group = JSON.parse(JSON.stringify(this.appGroup));
+            group.spec.info = {...this.editInfo};
+            const path = '/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+group.metadata.name;
+            const res = await k8sproxy.put(path, group);
+            this.appGroup = res.data;
+            this.showInfoEditor = false;
+        },
         update(){
             let value = this.valuesConfigEditor.state.doc.toString();
             panelApi.put(`/helm/releases/${this.$route.params.group}/reuse`,{
@@ -279,6 +310,7 @@ export default {
         },
         getData(){
             k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+this.$route.params.group).then(res=>{
+                this.appGroup = res.data;
                 this.info = {
                     ...this.info,
                     version: res.data.spec.version,

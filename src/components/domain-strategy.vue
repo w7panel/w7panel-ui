@@ -459,7 +459,7 @@ export default {
         },
         getGroups(){
             k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups').then(res=>{
-                let items = res?.data?.items;
+                let items = res?.data?.items?.filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
                 this.groupList =items?.map(i=>{
                     return {
                         title: i.metadata?.annotations?.title || i.metadata?.name,

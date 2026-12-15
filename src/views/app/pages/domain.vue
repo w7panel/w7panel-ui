@@ -168,13 +168,13 @@
                                             <icon-code />
                                         </span>
                                     </a-tooltip>
-                                    <a-tooltip v-if="item.ingressclass=='higress'" content="策略">
+                                    <a-tooltip v-if="part.ingressclass=='higress'" content="策略">
                                         <i class="opt-icon" @click="openStrategy(part)"><icon-settings /></i>
                                     </a-tooltip>
-                                    <a-tooltip v-if="item.ingressclass=='higress'" content="WAF">
+                                    <a-tooltip v-if="part.ingressclass=='higress'" content="WAF">
                                         <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginwaf', 'WAF')"><icon-safe /></i>
                                     </a-tooltip>
-                                    <a-tooltip v-if="item.ingressclass=='higress'" content="CC防护">
+                                    <a-tooltip v-if="part.ingressclass=='higress'" content="CC防护">
                                         <i class="opt-icon" @click="openPluginConfig(part, 'w7panel-pluginccdefense', 'CC防护')">
                                             <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" stroke="currentColor" class="arco-icon arco-icon-safe" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
                                                 <path d="M24 6c7 4 16 5 16 5v15s-2 12-16 16.027C10 38 8 26 8 26V11s9-1 16-5Z" />
@@ -628,7 +628,7 @@ import CryptoJS  from 'crypto-js';
 import shortuuid from 'short-uuid';
 import domainParseAlert from '@/components/domain-parse-alert.vue';
 import domainCert from '@/components/domain-cert.vue';
-import { TLS_ROUTE, TLS_SERVICE, TLS_PORT, createTLSRoute, waitForTLSRoute, rollbackTLSRoute, updateSavedTLSHost } from '@/utils/tls-route';
+import { TLS_ROUTE, TLS_SERVICE, TLS_PORT } from '@/utils/tls-route';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
 import { filterAppGroupWorkloadItems, getAppGroupAnnotation } from '@/utils/appgroup';
@@ -1343,7 +1343,7 @@ export default {
             k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups',{loading:true}).then(async res=>{
                 let allGroup = [];
                 let allAppList = {};
-                let list = res?.data?.items || [];
+                let list = (res?.data?.items || []).filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
                 list.map(item=>{
                     allGroup.push({
                         name: item.metadata.name,
@@ -1501,7 +1501,7 @@ export default {
                     fullDomain: (is_auto_ssl || is_passthrough?'https://':'http://') + i?.spec?.rules?.[0]?.host + p.path,
 
                     path_type: p.pathType=='Prefix'? (i.metadata.annotations?.['higress.io/use-regex']=='true'?'ImplementationSpecific':'Prefix') : p.pathType,
-                    ingressclass: i.metadata.annotations?.['kubernetes.io/ingress.class'],
+                    ingressclass: i.spec?.ingressClassName || i.metadata.annotations?.['kubernetes.io/ingress.class'],
                     rewrite: i.metadata.annotations?.['higress.io/enable-rewrite'] == 'true',
                     rewrite_path: i.metadata.annotations?.['higress.io/rewrite-target'],
                     rewrite_host: i.metadata.annotations?.['higress.io/upstream-vhost'],
@@ -1540,7 +1540,7 @@ export default {
                     host: i?.spec?.rules?.[0]?.host,
                     fullDomain: (is_auto_ssl || is_passthrough?'https://':'http://') + i?.spec?.rules?.[0]?.host,
                     port: i?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.port?.number || '',
-                    ingressclass: i.metadata.annotations?.['kubernetes.io/ingress.class'],
+                    ingressclass: i.spec?.ingressClassName || i.metadata.annotations?.['kubernetes.io/ingress.class'],
                     destination: i?.metadata?.annotations?.['higress.io/destination'],
                     rh: i?.metadata?.annotations?.['higress.io/upstream-vhost'],
                     is_auto_ssl: is_auto_ssl,
@@ -1625,7 +1625,7 @@ export default {
 
                     // path_type: p.pathType,
                     path_type: p.pathType=='Prefix'? (i.metadata.annotations?.['higress.io/use-regex']=='true'?'ImplementationSpecific':'Prefix') : p.pathType,
-                    ingressclass: partItem.metadata.annotations?.['kubernetes.io/ingress.class'],
+                    ingressclass: partItem.spec?.ingressClassName || partItem.metadata.annotations?.['kubernetes.io/ingress.class'],
                     rewrite: partItem.metadata.annotations?.['higress.io/enable-rewrite'] == 'true',
                     rewrite_path: partItem.metadata.annotations?.['higress.io/rewrite-target'],
                     rewrite_host: partItem.metadata.annotations?.['higress.io/upstream-vhost'],
@@ -1843,13 +1843,11 @@ export default {
                 if(this.domainForm.name){
                     let data = this.dataList.find(i=>i?.metadata?.name==this.domainForm.name)
                     if(!data || !data.spec){return}
-                    const originalIngress = data;
                     data = JSON.parse(JSON.stringify(data))
 
                     if(!data.spec.rules){return}
 
                     data.spec.rules[0].host = fullDomain;
-                    if(data.metadata.annotations?.[TLS_ROUTE]==='passthrough') updateSavedTLSHost(data, fullDomain);
                     data.metadata.annotations = data.metadata.annotations || {};
                     if(data.metadata.annotations[TLS_ROUTE]!=='passthrough' && (this.domainForm.forceSSL || data.metadata.annotations[REQUIRE_HTTPS_ANNOTATION]==='true')){
                         this.domainForm.auto_ssl = true;
@@ -1909,18 +1907,7 @@ export default {
                         }catch{}
                     }
                     if(data.metadata.annotations[TLS_ROUTE]!=='passthrough') await applyWildcardSsl(data, this.domainForm.dnsProfileId);
-                    let routeChange = null;
-                    let updatedIngress;
-                    try {
-                        if(data.metadata.annotations[TLS_ROUTE]==='passthrough' && data.spec.rules[0].host !== originalIngress.spec.rules?.[0]?.host){
-                            routeChange = await createTLSRoute({...data, metadata:{...data.metadata, uid:originalIngress.metadata.uid}});
-                            await waitForTLSRoute(data, routeChange);
-                        }
-                        updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});
-                    } catch(error) {
-                        if(routeChange) await rollbackTLSRoute(data, routeChange).catch(()=>{});
-                        throw error;
-                    }
+                    const updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});
                     return Promise.resolve(updatedIngress).then(async res=>{
                         // 修改子目录 域名 ssl
                         let list = this.dataList.filter(i=>i?.metadata?.labels?.parents==res.data.metadata.name)

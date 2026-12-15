@@ -12,7 +12,7 @@ let deleteOptions;
 const api = {
   post: async (_path, group) => { saved = group; },
   put: async (path, group) => { requestPath = path; saved = group; },
-  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/jobgroup': 'batch' } }, spec: { replicas: 1 } } }),
+  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/appgroup': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
 const component = new Function('k8sproxy', 'yamlDrawer', 'cronjobDrawer', 'jobLog', 'useNamespaceStore', 'getPermission', script)(api, {}, {}, {}, () => ({}), () => []);
@@ -33,7 +33,7 @@ function group(spec) {
 }
 
 test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit', async () => {
-  const existing = group({ queueingEnabled: true, queueingStrategy: 'StrictFIFO', resourceLimits: [] });
+  const existing = group({ queueingEnabled: true, queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: [], resources: {} } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   await model.saveGroup();
@@ -44,7 +44,7 @@ test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit
   assert.equal(saved.spec.queueingStrategy, 'Disabled');
   assert.equal('queueingEnabled' in saved.spec, false);
 
-  const disabled = group({ queueingStrategy: 'Disabled', resourceLimits: [] });
+  const disabled = group({ queueingStrategy: 'Disabled', resourceLimits: { coveredResources: [], resources: {} } });
   const second = pageModel(disabled).model;
   second.editGroup(disabled);
   second.form.queueing = true;
@@ -52,23 +52,24 @@ test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit
   assert.equal(saved.spec.queueingStrategy, 'BestEffortFIFO');
 });
 
-test('unchecking a quota removes it from resourceLimits', async () => {
-  const existing = group({ queueingStrategy: 'BestEffortFIFO', resourceLimits: { pods: '2', cpu: '1' } });
+test('unchecking a quota removes coverage and preserves its value', async () => {
+  const existing = group({ queueingStrategy: 'BestEffortFIFO', resourceLimits: { coveredResources: ['pods', 'cpu'], resources: { pods: '2', cpu: '1' } } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   model.form.quotas.pods.checked = false;
   await model.saveGroup();
-  assert.deepEqual(saved.spec.resourceLimits, { cpu: '1' });
+  assert.deepEqual(saved.spec.resourceLimits.coveredResources, ['cpu']);
+  assert.deepEqual(saved.spec.resourceLimits.resources, { pods: '2', cpu: '1' });
 });
 
 test('bandwidth split mirrors upstream when disabled', async () => {
-  const existing = group({ resourceLimits: { 'egress-bandwidth': '5M', 'ingress-bandwidth': '3M' } });
+  const existing = group({ resourceLimits: { coveredResources: ['egress-bandwidth', 'ingress-bandwidth'], resources: { 'egress-bandwidth': '5M', 'ingress-bandwidth': '3M' } } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   assert.equal(model.form.splitBandwidth, true);
   model.form.splitBandwidth = false;
   await model.saveGroup();
-  assert.equal(saved.spec.resourceLimits['ingress-bandwidth'], '5M');
+  assert.equal(saved.spec.resourceLimits.resources['ingress-bandwidth'], '5M');
   assert.equal(page.includes('上行带宽'), true);
 });
 
@@ -89,7 +90,7 @@ test('associated resources can be edited and deleted in the group page', async (
 
   await model.openResourceYaml(record, true);
   const moved = structuredClone(model.yamlData.data);
-  moved.metadata.annotations['w7panel.com/jobgroup'] = 'other';
+  moved.metadata.annotations['w7panel.com/appgroup'] = 'other';
   requestPath = '';
   await model.saveResourceYaml(moved);
   assert.equal(requestPath, '');
@@ -109,10 +110,19 @@ test('task list excludes CronJob execution Jobs but retains logical tasks', () =
   global.window = { formatDate: () => '' };
   const { model } = pageModel();
   model.selectedName = 'batch';
-  const annotated = { annotations: { 'w7panel.com/jobgroup': 'batch' } };
+  const annotated = { annotations: { 'w7panel.com/appgroup': 'batch' } };
   const own = { metadata: { ...annotated, name: 'own' } };
   const child = { metadata: { ...annotated, name: 'child', ownerReferences: [{ kind: 'CronJob', name: 'cron' }] } };
   const manualRun = { metadata: { ...annotated, name: 'manual', labels: { 'w7.cc/job-source': 'cronjob' } } };
   assert.deepEqual(model.taskRows([own, child, manualRun], 'jobs').map((item) => item.name), ['own']);
   assert.deepEqual(model.taskRows([{ metadata: { ...annotated, name: 'cron' } }], 'cronjobs').map((item) => item.name), ['cron']);
+});
+
+test('group page shows measured usage and opens observed Pod YAML', () => {
+  const { model } = pageModel();
+  const current = group({ resourceLimits: { coveredResources: ['cpu'], resources: { cpu: '1' } } });
+  current.status = { scheduling: { resources: { allocated: { cpu: '500m' }, used: { cpu: '250m' }, remaining: { cpu: '500m' } } } };
+  assert.equal(model.quotaRows(current)[0].used, '250m');
+  assert.equal(model.resourcePath({ kind: 'Pod', name: 'helm-pod' }), '/api/v1/namespaces/default/pods/helm-pod');
+  assert.match(page, /\['Job', 'CronJob', 'Pod'\]\.includes\(record\.kind\)/);
 });
