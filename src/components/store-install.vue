@@ -267,12 +267,11 @@
                 <div>
                     <div class="df df-c ai-c">
                         <icon-check-circle-fill v-if="complete.status==1" role="img" aria-label="安装成功" style="font-size:80px;color:rgb(var(--green-6));" />
-                        <icon-close-circle-fill v-else-if="complete.status==2" class="c-red" style="font-size:80px;" />
+                        <icon-close-circle-fill v-else-if="complete.status==2" role="img" aria-label="安装失败" class="c-red" style="font-size:80px;" />
                         <IconQuestionCircle v-else-if="complete.status==4" style="font-size:80px;color:rgb(var(--orange-6));" />
                         <img v-else src="@/assets/image/loading.png" style="width:60px; height:auto;" class="loader" alt="" />
-                        <div v-if="complete.status !== 1 && ([2,4].includes(complete.status) || complete.message)" class="fs-18 mt-16 c-99">
-                            <div v-if="complete.status==2">任务部署失败</div>
-                            <div v-else-if="complete.status==4">任务结果无法确认</div>
+                        <div v-if="complete.status === 4 || (complete.status === 3 && complete.message)" class="fs-18 mt-16 c-99">
+                            <div v-if="complete.status==4">任务结果无法确认</div>
                             <div v-if="complete.message" class="mt-12">{{complete.message}}</div>
                         </div>
                     </div>
