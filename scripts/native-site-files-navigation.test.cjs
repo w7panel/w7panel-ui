@@ -36,7 +36,7 @@ const nativeRoute = (name, directory = '/www/wwwroot', kind = 'deployments') => 
 );
 
 async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, getPid, extraContainers = [], replicas = 1, pwd = '/' } = {}) {
-  const resources = [], pods = [], mounts = [], instances = [], lists = [];
+  const resources = [], pods = [], pidTargets = [], mounts = [], instances = [], lists = [];
   let selector, podSelector, confirmation, fileMenu;
   const api = { async get(url, config) {
     if (url.includes('/pods')) {
@@ -57,6 +57,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   } };
   const panelApi = { async get(url, config) {
     assert.equal(url, '/pid');
+    pidTargets.push([config.params.podName, config.params.containerName]);
     const data = { podName: config.params.podName, containerName: config.params.containerName, namespace: 'tenant',
       pwd, pid: 1, webdavUrl: '/webdav/', webdavToken: 'token' };
     return { data: getPid ? await getPid(data) : data };
@@ -139,7 +140,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   app.use(router);
   app.mount({});
   await settle();
-  return { app, router, history, host, resources, pods, mounts, lists, instances,
+  return { app, router, history, host, resources, pods, pidTargets, mounts, lists, instances,
     current: () => instances[instances.length - 1],
     selector: () => selector,
     podSelector: () => podSelector,
@@ -173,10 +174,12 @@ test('resource overview opens the first application file manager and can switch 
   await settle();
   assert.equal(state.router.currentRoute.value.fullPath, '/app/appgroup/site/deployments/main-app/files?namespace=tenant');
   assert.equal(state.resources.at(-1), '/apis/apps/v1/namespaces/tenant/deployments/main-app');
+  assert.equal(state.podSelector(), undefined);
   assert.equal(state.current().form.containerName, 'main-app-container');
   state.selector().$emit('change', 'sidecar');
   await settle();
   assert.equal(state.current().form.containerName, 'sidecar');
+  assert.deepEqual(state.pidTargets, [['main-app-pod', 'main-app-container'], ['main-app-pod', 'sidecar']]);
 });
 
 test('instance switch protects drafts and remounts files for the selected Pod and locked container', async t => {
@@ -226,8 +229,22 @@ test('file URLs default to the first declared container and hide the selector fo
 
   const single = await harness();
   t.after(() => single.app.unmount());
+  assert.equal(single.podSelector(), undefined);
   assert.equal(single.current().form.containerName, 'worker-container');
   assert.equal(single.selector(), undefined);
+  assert.deepEqual(single.pidTargets, [['worker-pod', 'worker-container']]);
+});
+
+test('multiple Pods can switch while the only container remains selected and hidden', async t => {
+  const state = await harness({ replicas: 2 });
+  t.after(() => state.app.unmount());
+  assert.equal(state.selector(), undefined);
+  assert.equal(state.podSelector().modelValue, 'worker-pod');
+  state.podSelector().$emit('change', 'worker-pod-1');
+  await settle();
+  assert.equal(state.selector(), undefined);
+  assert.equal(state.podSelector().modelValue, 'worker-pod-1');
+  assert.deepEqual(state.pidTargets, [['worker-pod', 'worker-container'], ['worker-pod-1', 'worker-container']]);
 });
 
 test('container switching isolates old file reads and protects the editor and permanent drafts', async t => {

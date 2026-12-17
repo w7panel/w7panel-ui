@@ -4,7 +4,7 @@
             :target-container="lockedContainer || selectedContainer" :target-pod="selectedPod"
             @workload-ready="loadedWorkload = $event" @instances-ready="setInstances">
             <template #targets="{ initializing }">
-                <div v-if="instances.length" class="file-target-select file-pod-select">
+                <div v-if="instances.length > 1" class="file-target-select file-pod-select">
                     <span>容器实例</span>
                     <a-select :model-value="currentPod" aria-label="容器实例" placeholder="请选择容器实例"
                         size="small" :disabled="initializing || confirmingSwitch" @change="switchPod">
