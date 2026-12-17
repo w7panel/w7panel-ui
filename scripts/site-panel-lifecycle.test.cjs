@@ -127,7 +127,7 @@ test('TUI URL selects the mode, a click connects, and only explicit end closes t
     open().$attrs.onClick();
     await tick();
     assert.equal(h.state.prepares.length, 1);
-    assert.match(h.state.shellCommands[0], /attach-session -t =terminal$/);
+    assert.match(h.state.shellCommands[0], /attach-session -t =terminal\n/);
     const confirm = h.child('a-popconfirm');
     confirm.$attrs.onOk();
     await tick();
@@ -192,9 +192,14 @@ test('replacing, restarting, switching, or removing a terminal target tears down
     assert.equal(h.state.closes, 1, 'a new Pod UID with the same name is a new target');
     h.state.pods = [pod('site-pod', 'replacement', 'container-2')]; await h.ctx.load(); await tick();
     assert.equal(h.state.closes, 2, 'a restarted container needs a new connection');
-    h.state.pods.push(pod('other-pod')); await h.ctx.load(); await tick();
-    h.ctx.podName = 'other-pod'; await tick(); assert.equal(h.state.closes, 3);
-    h.state.pods = []; await h.ctx.load(); await tick(); assert.equal(h.state.closes, 4);
+    h.state.pods.push(pod('other-pod'));
+    h.route.query.pod = 'other-pod'; h.route.fullPath += '?pod=other-pod'; await tick();
+    assert.equal(h.ctx.podName, 'other-pod');
+    assert.equal(h.state.closes, 3);
+    h.state.pods.pop(); await h.ctx.load(); await tick();
+    assert.equal(h.state.closes, 4);
+    assert.equal(h.ctx.selectedPod, undefined);
+    assert.match(h.ctx.error, /指定的 Pod「other-pod」不可用/);
     assert.deepEqual(h.state.exits, Array(4).fill('exit\n'));
 });
 

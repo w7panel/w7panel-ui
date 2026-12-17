@@ -12,7 +12,6 @@
                 <pod-terminal v-if="view === 'terminal' && selectedPod && container" :key="terminalKey" :pod="selectedPod"
                     :namespace="namespace" :requested-container="container" :initial-mode="$route.query.mode" fixed-container :auto-start="$route.query.mode !== 'tui'">
                     <template #before-selectors>
-                        <pod-instance-select v-model="podName" :pods="pods" show-phase />
                         <label>容器
                             <a-select v-model="container" style="width:160px" @click.prevent>
                                 <a-option v-for="name in terminalContainers" :key="name" :value="name">{{ name }}</a-option>
@@ -23,9 +22,9 @@
                         <a-button :loading="refreshing" @click="load">刷新实例</a-button>
                     </template>
                 </pod-terminal>
-                <template v-else>
+                <template v-else-if="view === 'logs' || !error">
                     <div class="site-panel-toolbar">
-                        <pod-instance-select v-model="podName" :pods="pods" show-phase />
+                        <pod-instance-select v-if="view === 'logs'" v-model="podName" :pods="pods" show-phase />
                         <a-button :loading="refreshing" @click="load">刷新实例</a-button>
                     </div>
                     <a-empty v-if="!selectedPod" :description="view === 'terminal' ? '暂无运行中的应用容器' : '暂无可查看日志的容器实例'" />
@@ -43,7 +42,7 @@ import { selectTerminalContainer } from '@/utils/pod-terminal';
 import PodLog from '@/components/pod-log.vue';
 import { k8sproxy } from '@/utils/api';
 import { resolveSiteFileTarget } from '@/utils/site-file-menu';
-import { SITE_PANEL_VIEWS, sitePodSelector, sitePanelPods, siteTerminalContainers } from '@/utils/site-panel';
+import { SITE_PANEL_VIEWS, selectTerminalPod, sitePodSelector, sitePanelPods, siteTerminalContainers } from '@/utils/site-panel';
 
 export default {
     name: 'SitePanelEmbed',
@@ -53,7 +52,10 @@ export default {
         view() { return this.$route.params.view; },
         group() { return this.$route.params.group; },
         namespace() { return typeof this.$route.query.namespace === 'string' ? this.$route.query.namespace : 'default'; },
-        scopeKey() { return JSON.stringify([this.view, this.group, this.namespace]); },
+        scopeKey() {
+            const pod = this.view === 'terminal' ? this.$route.query.pod : undefined;
+            return JSON.stringify([this.view, this.group, this.namespace, pod === undefined ? [] : [pod]]);
+        },
         hasLoaded() { return this.loadedScope === this.scopeKey; },
         selectedPod() { return this.pods.find(pod => pod.metadata.name === this.podName); },
         podKey() { return JSON.stringify([this.namespace, this.selectedPod?.metadata.uid || this.podName]); },
@@ -147,7 +149,12 @@ export default {
                 this.pods = sitePanelPods(data?.items || [], view)
                     .filter(pod => view !== 'terminal' || siteTerminalContainers(application, pod).length > 0);
                 const requestedPod = this.$route.query.pod;
-                if (scope !== this.loadedScope || !this.pods.some(pod => pod.metadata.name === this.podName)) {
+                if (view === 'terminal') {
+                    this.podName = selectTerminalPod(this.pods, requestedPod)?.metadata.name || '';
+                    if (requestedPod !== undefined && !this.podName) {
+                        this.error = `指定的 Pod「${requestedPod ?? ''}」不可用，请确认它属于当前工作负载且有运行中的应用容器。`;
+                    }
+                } else if (scope !== this.loadedScope || !this.pods.some(pod => pod.metadata.name === this.podName)) {
                     this.podName = this.pods.find(pod => pod.metadata.name === requestedPod)?.metadata.name || this.pods[0]?.metadata.name || '';
                 }
                 if (scope !== this.loadedScope || !this.terminalContainers.includes(this.container)) {

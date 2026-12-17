@@ -108,3 +108,68 @@ for (const name of ['webshell-tty', 'web-shell']) {
         assert.equal(frames.at(-1), 'exit\n');
     });
 }
+
+test('TUI bounds short attach failures, restores the retry budget after stable output, and stops on session end', async () => {
+    const file = join(__dirname, '../src/components/web-shell.vue');
+    const script = readFileSync(file, 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
+    const module = {};
+    let timer, connections = 0, now = 0, ended = 0;
+    const component = runInNewContext(script.replace(/^import .*$/gm, '').replace('export default', 'module.exports ='), {
+        module, ...terminalHelpers, URLSearchParams,
+        window: { location: { protocol: 'http:', host: 'test' } },
+        createPanelWebSocket: async () => {
+            connections++;
+            return { close() {} };
+        },
+        Date: { now: () => now },
+        setTimeout(fn) { timer = fn; return 1; },
+        clearTimeout() { timer = null; },
+        setInterval: () => 1, clearInterval() {},
+        console: { error() {} },
+    }, { filename: file });
+    const child = {
+        ...component.data(), show: true, disconnectOnly: true,
+        term: { write() {}, writeln() {} }, $refs: {}, $emit(name) {
+            assert.equal(name, 'session-ended');
+            ended++;
+        },
+    };
+    for (const [name, method] of Object.entries(component.methods)) child[name] = method.bind(child);
+    const disconnect = () => {
+        child.socket.onopen();
+        child.socket.onmessage({ data: 'exec output' });
+        child.socket.onclose();
+    };
+    const retry = async () => {
+        assert.ok(timer);
+        timer();
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    await child.initSocket();
+    disconnect();
+    await retry();
+    child.socket.onopen();
+    child.socket.onmessage({ data: 'tmux screen' });
+    now += 10_000;
+    child.socket.onclose();
+
+    for (let i = 0; i < child.maxReconnectAttempts; i++) {
+        await retry();
+        disconnect();
+    }
+    assert.equal(connections, 7);
+    assert.equal(timer, null);
+    assert.match(child.disconnectReasonText, /自动重连次数已耗尽/);
+
+    child.manualReconnect();
+    await new Promise(resolve => setImmediate(resolve));
+    child.socket.onopen();
+    const socket = child.socket;
+    const marker = terminalHelpers.TUI_SESSION_ENDED;
+    socket.onmessage({ data: '\r\n' + marker.slice(0, 10) });
+    socket.onmessage({ data: marker.slice(10) + '\r\n' });
+    socket.onclose();
+    assert.equal(ended, 1);
+    assert.equal(child.socket, null);
+    assert.equal(timer, null);
+});

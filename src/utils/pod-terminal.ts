@@ -1,6 +1,7 @@
 import { createPanelWebSocket } from './panel-websocket';
 
 export const TUI_ANNOTATION = 'app.w7panel.com/tui';
+export const TUI_SESSION_ENDED = '__W7PANEL_TUI_SESSION_ENDED__';
 export const AUTO_SHELL = 'if command -v bash >/dev/null 2>&1; then exec bash -i; fi; exec /bin/sh -i';
 const terminalEnvironment = `
 if [ "$(TERM=xterm-256color tput colors 2>/dev/null)" = 256 ]; then
@@ -43,7 +44,15 @@ export function tuiSocketName(podUid: string, containerIndex: number) {
 }
 
 export function tuiAttachCommand(socket: string) {
-    return `exec tmux -L ${quote(socket)} attach-session -t ${session}`;
+    return `session_status() { LC_ALL=C tmux -L ${quote(socket)} has-session -t ${session} 2>&1; }
+if status=$(session_status); then
+    tmux -L ${quote(socket)} attach-session -t ${session}
+    status=$(session_status)
+fi
+case "$status" in
+    'no sessions'|'no server running on '*|"can't find session: "*|'error connecting to '*'(No such file or directory)')
+        printf '\\n%s\\n' ${TUI_SESSION_ENDED} ;;
+esac`;
 }
 
 export const installTmux = `

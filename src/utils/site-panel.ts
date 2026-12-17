@@ -42,3 +42,7 @@ export function sitePanelPods(items: any[], view: string) {
         .sort((a, b) => Number(b.status?.phase === 'Running') - Number(a.status?.phase === 'Running')
             || String(b.metadata.creationTimestamp || '').localeCompare(String(a.metadata.creationTimestamp || '')));
 }
+
+export function selectTerminalPod(pods: any[], requested: unknown) {
+    return requested === undefined ? pods[0] : pods.find(pod => pod.metadata.name === requested);
+}

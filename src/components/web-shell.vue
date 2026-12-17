@@ -22,11 +22,12 @@ import '@xterm/xterm/css/xterm.css';
 import {FitAddon} from '@xterm/addon-fit';
 import { getToken } from '@/utils/auth';
 import { createPanelWebSocket } from '@/utils/panel-websocket';
-import { podTerminalCommandArgs } from '@/utils/pod-terminal';
+import { podTerminalCommandArgs, TUI_SESSION_ENDED } from '@/utils/pod-terminal';
 import { AdventureTime } from 'xterm-theme';
 
 export default {
     props: ['api_token','type','pod','defaultCommand','namespace','containerName','show','origin','ip','keepAliveOnHide','disconnectOnly'],
+    emits: ['session-ended'],
     data(){
         return {
             socketUrl: '/panel-api/v1/exec',
@@ -214,18 +215,26 @@ export default {
                 params.set('api-token', this.token || '');
                 src = `${baseURL.replace(/\/$/,'')}${this.socketUrl}?${params.toString()}`;
             }
-            const socket = await createPanelWebSocket(src);
+            let socket;
+            try {
+                socket = await createPanelWebSocket(src);
+            } catch {
+                this.scheduleReconnect();
+                return;
+            }
             if (this.manualClose) {
                 socket.close();
                 return;
             }
             this.socket = socket;
-            this.messageSocket(socket);
+            const connection = { openedAt: null };
+            this.messageSocket(socket, connection);
             socket.onopen = () => {
                 if (this.socket !== socket) return;
+                connection.openedAt = Date.now();
                 this.socketClose = false;
                 this.reportedSize = null;
-                this.reconnectAttempts = 0;
+                if (!this.disconnectOnly) this.reconnectAttempts = 0;
                 this.clearReconnectTimer();
                 this.clearAbnormalDisconnectHint();
                 this.refreshTerminalSize();
@@ -282,37 +291,39 @@ export default {
             if(!this.socket || this.socketClose || this.socket.readyState !== WebSocket.OPEN){return}
             this.socket.send(message);
         },
-        messageSocket(socket) {
+        messageSocket(socket, connection) {
+            let tail = '';
             socket.onmessage = (res) => {
                 if (this.socket !== socket) return;
-                let data = res?.data;
+                const data = res.data;
+                if (this.disconnectOnly && typeof data === 'string') {
+                    const text = tail + data;
+                    const marker = '\n' + TUI_SESSION_ENDED;
+                    if (text.includes(marker + '\n') || text.includes(marker + '\r\n')) {
+                        this.closeSocketGracefully();
+                        this.$emit('session-ended');
+                        return;
+                    }
+                    tail = text.slice(-(marker.length + 1));
+                }
                 this.ready = true;
                 this.term.write(data);
-                return;
-            }
-            socket.onclose = ()=>{
-                if (this.socket !== socket) return;
-                console.log('socket close')
-                this.stopHeartbeat();
-                this.socketClose = true;
-                this.socket = null;
-                if (!this.manualClose) {
-                    this.showAbnormalDisconnectHint('连接已关闭');
-                    this.$message.warning('终端连接已断开，可点击“重新连接”恢复会话');
-                    this.scheduleReconnect();
-                }
             };
-            socket.onerror = ()=>{
+            socket.onclose = socket.onerror = (event) => {
                 if (this.socket !== socket) return;
-                console.log('socket error')
                 this.stopHeartbeat();
                 this.socketClose = true;
                 this.socket = null;
-                if (!this.manualClose) {
-                    this.showAbnormalDisconnectHint('网络或后端异常');
-                    this.$message.warning('终端连接异常，可点击“重新连接”恢复会话');
-                    this.scheduleReconnect();
+                if (event?.type === 'error') socket.close();
+                if (this.manualClose) return;
+                // Exec can accept the WebSocket and then immediately fail to attach.
+                if (this.disconnectOnly && this.ready && connection.openedAt !== null && Date.now() - connection.openedAt >= 10_000) {
+                    this.reconnectAttempts = 0;
                 }
+                if (!this.disconnectOnly) {
+                    this.$message.warning('终端连接已断开，可点击“重新连接”恢复会话');
+                }
+                this.scheduleReconnect();
             };
         },
     },

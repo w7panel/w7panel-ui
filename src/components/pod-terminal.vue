@@ -26,6 +26,7 @@
         </div>
         <a-alert v-if="phase" role="status">{{ phaseLabels[phase] }}</a-alert>
         <a-alert v-if="error" type="error">{{ error }}</a-alert>
+        <a-alert v-if="sessionEnded" role="status">TUI 会话已结束或不存在。点击“打开终端”可开始新会话。</a-alert>
         <div v-if="connected" class="pod-terminal-screen" :class="{ 'pod-terminal-screen--tui': mode === 'tui' }">
             <div class="pod-terminal-viewport">
                 <slot v-if="mode === 'cli'" name="cli" :container="container" :command="cliCommand" :type="shellType">
@@ -33,7 +34,7 @@
                         :container-name="container" :type="shellType" :default-command="cliCommand" />
                 </slot>
                 <web-shell v-else :show="true" :pod="pod.metadata.name" :namespace="namespace" :container-name="container"
-                    :default-command="attachCommand" :disconnect-only="true" />
+                    :default-command="attachCommand" :disconnect-only="true" @session-ended="showSessionEnded" />
             </div>
         </div>
     </section>
@@ -62,6 +63,7 @@ const mode = ref(props.initialMode === 'tui' ? 'tui' : 'cli');
 const phase = ref('');
 const error = ref('');
 const connected = ref(false);
+const sessionEnded = ref(false);
 const attachCommand = ref('');
 const shellType = computed(() => /^(?:\/?bin\/)(?:sh|bash)$/.test(props.shell || '') ? props.shell : 'bin/sh');
 const cliCommand = computed(() => props.command || (props.shell?.match(/^(?:\/?bin\/)(?:sh|bash)$/) ? '' : AUTO_SHELL));
@@ -79,6 +81,7 @@ function cancel() {
     connected.value = false;
     phase.value = '';
     error.value = '';
+    sessionEnded.value = false;
 }
 
 watch([container, mode], cancel, { flush: 'sync' });
@@ -96,9 +99,15 @@ function socketName() {
     return tuiSocketName(props.pod.metadata.uid, podContainers.value.indexOf(container.value));
 }
 
+function showSessionEnded() {
+    connected.value = false;
+    sessionEnded.value = true;
+}
+
 async function connect() {
     if (!container.value || phase.value || connected.value) return;
     error.value = '';
+    sessionEnded.value = false;
     if (mode.value === 'cli') {
         connected.value = true;
         return;
@@ -129,6 +138,7 @@ async function endSession() {
     connected.value = false;
     try {
         await endTui(target(), socketName(), request.signal);
+        if (pending === request) showSessionEnded();
     } catch (failure) {
         if (pending === request) {
             error.value = `结束 TUI 会话失败：${failure.message}`;

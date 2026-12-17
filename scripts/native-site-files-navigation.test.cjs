@@ -568,7 +568,10 @@ test('only the current navigation can launch the requested Pod after concurrent 
   const terminal = component('src/views/app/pages/pod-webshell.vue', {
     '@/utils/auth': { getWebshell: () => 'true' },
     '@/utils/pod-terminal': { TUI_ANNOTATION: 'app.w7panel.com/tui', hasTuiCommand: value => typeof value === 'string' && !!value.trim() },
-    '@/utils/site-panel': { sitePodSelector: () => 'app=worker', sitePanelPods: items => items, siteTerminalContainers: () => ['web'] },
+    '@/utils/site-panel': {
+      selectTerminalPod: (pods, name) => name === undefined ? pods[0] : pods.find(pod => pod.metadata.name === name),
+      sitePodSelector: () => 'app=worker', sitePanelPods: items => items, siteTerminalContainers: () => ['web'],
+    },
     '@/utils/api': { k8sproxy: { get: (url, options) => {
       assert.equal(url, '/api/v1/namespaces/tenant/pods');
       assert.equal(options.params.labelSelector, 'app=worker');
@@ -620,7 +623,8 @@ test('only the current navigation can launch the requested Pod after concurrent 
   next.push(Promise.resolve({ data: { items: [unavailable] } }));
   context.loadRoute();
   await settle();
-  assert.equal(context.podName, 'worker-2');
+  assert.equal(context.podName, '');
+  assert.match(context.error, /指定的 Pod「worker-1」不可用/);
   assert.equal(launches.length, 2);
 
   context.$route.query = {};

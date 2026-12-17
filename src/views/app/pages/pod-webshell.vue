@@ -5,26 +5,21 @@
         <template v-else>
             <a-empty v-if="!pod" description="暂无运行中的应用容器" />
             <pod-terminal v-else :key="pod.metadata.uid" :pod="pod" :namespace="namespace" :container-options="containerOptions"
-                :requested-container="autoStart ? undefined : $route.query.containerName" :initial-mode="initialMode" :auto-start="autoStart">
-                <template #before-selectors>
-                    <pod-instance-select v-model="podName" :pods="pods" />
-                </template>
-            </pod-terminal>
+                :requested-container="$route.query.containerName" :initial-mode="initialMode" :auto-start="autoStart" />
         </template>
     </main>
 </template>
 
 <script>
 import PodTerminal from '@/components/pod-terminal.vue';
-import PodInstanceSelect from '@/components/pod-instance-select.vue';
 import { k8sproxy } from '@/utils/api';
 import { getWebshell } from '@/utils/auth';
 import { TUI_ANNOTATION, hasTuiCommand } from '@/utils/pod-terminal';
-import { sitePanelPods, sitePodSelector, siteTerminalContainers } from '@/utils/site-panel';
+import { selectTerminalPod, sitePanelPods, sitePodSelector, siteTerminalContainers } from '@/utils/site-panel';
 
 export default {
     props: ['data'],
-    components: { PodTerminal, PodInstanceSelect },
+    components: { PodTerminal },
     data: () => ({ pods: [], podName: '', loading: false, requestId: 0, error: '', launchRequested: false, launchMode: null, autoStart: false }),
     computed: {
         namespace() { return this.data?.metadata?.namespace; },
@@ -65,9 +60,11 @@ export default {
                 if (id !== this.requestId) return;
                 this.pods = sitePanelPods(data?.items || [], 'terminal').filter(pod => siteTerminalContainers(this.data, pod).length);
                 const requestedPod = this.$route.query.pod;
-                this.podName = this.pods.find(pod => pod.metadata.name === (this.podName || requestedPod))?.metadata.name
-                    || this.pods[0]?.metadata.name || '';
-                this.autoStart = this.launchRequested && !!this.podName && (requestedPod === undefined || this.podName === requestedPod);
+                this.podName = selectTerminalPod(this.pods, requestedPod)?.metadata.name || '';
+                if (requestedPod !== undefined && !this.podName) {
+                    this.error = `指定的 Pod「${requestedPod ?? ''}」不可用，请确认它属于当前工作负载且有运行中的应用容器。`;
+                }
+                this.autoStart = this.launchRequested && !!this.podName;
                 this.launchRequested = false;
                 if (this.autoStart) this.$nextTick(() => { this.autoStart = false; });
             } catch (error) {

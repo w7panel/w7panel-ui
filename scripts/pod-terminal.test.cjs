@@ -159,6 +159,9 @@ test('real isolated tmux starts an annotation once, restores the pane, and ends 
     assert.equal(run(helpers.startTmux, other, '').status, 0);
     assert.equal(run(helpers.stopTmux, socket).status, 0);
     assert.notEqual(tmux(socket, 'has-session', '-t', '=terminal').status, 0);
+    const missing = run(helpers.tuiAttachCommand(helpers.tuiSocketName('missing-pod-uid', 0)));
+    assert.match(missing.stdout, new RegExp(helpers.TUI_SESSION_ENDED), missing.stderr);
+    assert.doesNotMatch(run(helpers.tuiAttachCommand(other)).stdout, new RegExp(helpers.TUI_SESSION_ENDED));
     assert.equal(tmux(other, 'has-session', '-t', '=terminal').status, 0);
     assert.equal(run(helpers.stopTmux, socket).status, 0);
 });
