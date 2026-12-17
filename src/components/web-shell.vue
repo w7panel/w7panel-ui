@@ -22,6 +22,7 @@ import '@xterm/xterm/css/xterm.css';
 import {FitAddon} from '@xterm/addon-fit';
 import { getToken } from '@/utils/auth';
 import { createPanelWebSocket } from '@/utils/panel-websocket';
+import { podTerminalCommandArgs } from '@/utils/pod-terminal';
 import { AdventureTime } from 'xterm-theme';
 
 export default {
@@ -176,14 +177,6 @@ export default {
             if (normalized === 'bin/bash') return '/bin/bash';
             return '/bin/sh';
         },
-        buildDefaultCommandArgs(command){
-            const input = String(command || '').trim();
-            if (!input) {
-                return [this.normalizeShellPath(this.type)];
-            }
-            const shellPath = this.normalizeShellPath(this.type);
-            return [shellPath, '-c', input];
-        },
         async initSocket(){
             this.clearReconnectTimer();
             this.ready = false;
@@ -202,17 +195,6 @@ export default {
                 baseURL = loc.protocol === 'https:' ? 'wss://' + loc.host : 'ws://' + loc.host;
             }
             const shellPath = this.normalizeShellPath(this.type);
-            const commandArgs = [];
-            if(this.origin=='nodes'){
-                // nodes 场景直接走 nodetty，不需要 command 参数
-            }else if(this.defaultCommand){
-                this.buildDefaultCommandArgs(this.defaultCommand).forEach((item) => {
-                    commandArgs.push(item);
-                });
-            }else{
-                commandArgs.push(shellPath);
-            }
-
             let src = '';
             if(this.origin=='nodes'){
                 const params = new URLSearchParams();
@@ -225,7 +207,9 @@ export default {
                 params.set('podName', this.pod || '');
                 params.set('namespace', this.namespace || '');
                 params.set('containerName', this.containerName || '');
-                commandArgs.forEach((arg) => params.append('command', arg));
+                for (const arg of podTerminalCommandArgs(shellPath, String(this.defaultCommand || ''))) {
+                    params.append('command', arg);
+                }
                 params.set('tty', 'true');
                 params.set('api-token', this.token || '');
                 src = `${baseURL.replace(/\/$/,'')}${this.socketUrl}?${params.toString()}`;

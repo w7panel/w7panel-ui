@@ -102,12 +102,35 @@ test('CLI resolves bash then sh and an empty container selects the first', t => 
     assert.equal(helpers.selectTerminalContainer(['web', 'sidecar'], 'unknown'), '');
 });
 
+test('Pod shell sets supported terminal capabilities and preserves its command argv', t => {
+    const { helpers } = harness();
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'p-terminal-env-'));
+    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(temp, 'tput'), '#!/bin/sh\n[ "$TEST_TERMINFO" = yes ] && echo 256\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(temp, 'locale'), [
+        '#!/bin/sh',
+        'case "${LC_ALL:-$LANG}" in',
+        '    en_US.UTF-8) echo UTF-8 ;;',
+        '    C.UTF-8) [ "$TEST_LOCALE" = yes ] && echo UTF-8 ;;',
+        '    *) echo ANSI_X3.4-1968 ;;',
+        'esac',
+    ].join('\n'), { mode: 0o755 });
+    const command = `printf '%s|%s|%s|%s' "$TERM" "$COLORTERM" "$LC_ALL" '中文;$literal'`;
+    const run = extra => spawnSync('/bin/sh', helpers.podTerminalCommandArgs('/bin/sh', command).slice(1), {
+        env: { PATH: temp, TERM: 'xterm', LANG: 'C', LC_ALL: 'C', TEST_TERMINFO: 'yes', TEST_LOCALE: 'yes', ...extra },
+        encoding: 'utf8',
+    }).stdout;
+    assert.equal(run({}), 'xterm-256color|truecolor|C.UTF-8|中文;$literal');
+    assert.equal(run({ LC_ALL: '', LANG: 'en_US.UTF-8' }), 'xterm-256color|truecolor||中文;$literal');
+    assert.equal(run({ TEST_TERMINFO: 'no', TEST_LOCALE: 'no' }), 'xterm|truecolor|C|中文;$literal');
+});
+
 test('real isolated tmux starts an annotation once, restores the pane, and ends only the target session', {
     skip: spawnSync('tmux', ['-V']).error ? 'tmux unavailable' : false,
 }, async t => {
     const { helpers } = harness();
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'p-tui-'));
-    const env = { ...process.env, HOME: temp, TMUX_TMPDIR: temp, TMUX: '', TERM: 'xterm' };
+    const env = { ...process.env, HOME: temp, TMUX_TMPDIR: temp, TMUX: '', TERM: 'xterm', COLORTERM: '' };
     const socket = helpers.tuiSocketName('test-pod-uid', 0);
     const other = helpers.tuiSocketName('test-pod-uid', 1);
     const tmux = (name, ...args) => spawnSync('tmux', ['-L', name, ...args], { env, encoding: 'utf8' });
@@ -127,6 +150,8 @@ test('real isolated tmux starts an annotation once, restores the pane, and ends 
     await Promise.all([start(), start()]);
     const first = tmux(socket, 'display-message', '-p', '-t', 'terminal:', '#{pane_id}').stdout;
     assert.ok(first.trim());
+    assert.equal(tmux(socket, 'show-environment', '-g', 'COLORTERM').stdout.trim(), 'COLORTERM=truecolor');
+    assert.match(tmux(socket, 'show-options', '-gs', 'terminal-overrides').stdout, /xterm-256color:Tc/);
     assert.equal(run(helpers.startTmux, socket, helpers.tuiPaneCommand('exit 99')).status, 0);
     assert.equal(tmux(socket, 'display-message', '-p', '-t', 'terminal:', '#{pane_id}').stdout, first);
     for (let i = 0; i < 40 && !fs.existsSync(marker); i++) await new Promise(resolve => setTimeout(resolve, 25));

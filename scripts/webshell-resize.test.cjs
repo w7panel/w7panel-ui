@@ -3,11 +3,18 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
+const ts = require('typescript');
+
+const terminalHelpers = {};
+runInNewContext(ts.transpileModule(readFileSync(join(__dirname, '../src/utils/pod-terminal.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: terminalHelpers, require: () => ({}) });
 
 for (const name of ['webshell-tty', 'web-shell']) {
     test(`${name}: fit the container and send its latest size to each connection`, async () => {
         const element = { clientWidth: 800, clientHeight: 300 };
         const frames = [];
+        const requests = [];
         const socket = () => ({
             readyState: 0,
             send(data) { frames.push(typeof data === 'string' ? data : [...new Uint16Array(data)]); },
@@ -36,13 +43,14 @@ for (const name of ['webshell-tty', 'web-shell']) {
         const module = {};
         const component = runInNewContext(script.replace(/^import .*$/gm, '').replace('export default', 'module.exports ='), {
             module, Terminal, FitAddon, AdventureTime: {},
+            podTerminalCommandArgs: terminalHelpers.podTerminalCommandArgs,
             ResizeObserver: class {
                 constructor(callback) { this.resize = callback; observer = this; }
                 observe(target) { assert.equal(target, element); }
                 disconnect() { this.disconnected = true; }
             },
             WebSocket: { OPEN: 1 },
-            createPanelWebSocket: async () => connections.shift(),
+            createPanelWebSocket: async url => { requests.push(new URL(url, 'http://test')); return connections.shift(); },
             window: { location: { protocol: 'http:', host: 'test' } },
             URLSearchParams,
             setInterval: () => 1, clearInterval() {},
@@ -55,6 +63,16 @@ for (const name of ['webshell-tty', 'web-shell']) {
         for (const [method, fn] of Object.entries(component.methods)) child[method] = fn.bind(child);
         child.initTerm();
         await child.initSocket();
+        if (name === 'web-shell') {
+            assert.equal(requests[0].pathname, '/panel-api/v1/exec');
+            assert.equal(requests[0].searchParams.get('tty'), 'true');
+            const args = requests[0].searchParams.getAll('command');
+            assert.deepEqual(args, Array.from(terminalHelpers.podTerminalCommandArgs('/bin/sh')));
+            assert.match(args[2], /export COLORTERM=truecolor/);
+        } else {
+            assert.equal(requests[0].pathname, '/panel-api/v1/tty');
+            assert.equal(requests[0].searchParams.has('command'), false);
+        }
         const open = () => {
             child.socket.readyState = 1;
             child.socket.onopen();

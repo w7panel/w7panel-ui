@@ -2,6 +2,26 @@ import { createPanelWebSocket } from './panel-websocket';
 
 export const TUI_ANNOTATION = 'app.w7panel.com/tui';
 export const AUTO_SHELL = 'if command -v bash >/dev/null 2>&1; then exec bash -i; fi; exec /bin/sh -i';
+const terminalEnvironment = `
+if [ "$(TERM=xterm-256color tput colors 2>/dev/null)" = 256 ]; then
+    export TERM=xterm-256color
+fi
+export COLORTERM=truecolor
+case "$(locale charmap 2>/dev/null)" in
+    UTF-8|UTF8|utf-8|utf8) ;;
+    *)
+        if [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" = UTF-8 ]; then
+            export LC_ALL=C.UTF-8
+        fi
+        ;;
+esac
+`;
+
+export function podTerminalCommandArgs(shell: string, command = '') {
+    const input = command.trim();
+    return ['/bin/sh', '-c', terminalEnvironment + 'exec "$@"', 'sh', shell, ...(input ? ['-c', input] : [])];
+}
+
 const session = '=terminal';
 const complete = '__W7PANEL_TUI_OK__';
 
@@ -56,15 +76,15 @@ command -v tmux >/dev/null 2>&1
 
 export const startTmux = `
 if tmux -L "$1" has-session -t =terminal 2>/dev/null; then exit 0; fi
-SHELL=$(command -v bash || printf /bin/sh)
+${terminalEnvironment}SHELL=$(command -v bash || printf /bin/sh)
 export SHELL
-if [ -n "$2" ]; then
-    tmux -L "$1" -f /dev/null new-session -d -s terminal "$2"
-else
-    tmux -L "$1" -f /dev/null new-session -d -s terminal
-fi
+socket=$1
+shift
+if [ -z "$1" ]; then set --; fi
+# Advertise RGB only for the browser client's outer terminal.
+tmux -L "$socket" -f /dev/null new-session -d -s terminal "$@" \\; set-option -as terminal-overrides ',xterm-256color:Tc'
 # A concurrent opener can win the session creation race.
-[ "$?" -eq 0 ] || tmux -L "$1" has-session -t =terminal
+[ "$?" -eq 0 ] || tmux -L "$socket" has-session -t =terminal
 `;
 
 export function hasTuiCommand(annotation: unknown): annotation is string {
