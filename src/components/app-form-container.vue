@@ -607,6 +607,7 @@
     </div>
 </template>
 <script>
+import { getImageBuildGroup } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { getToken, getUserInfo } from '@/utils/auth';
 import { useNamespaceStore } from '@/store';
@@ -676,7 +677,9 @@ export default{
             this.token = getToken();
         }
         this.namespaceActive = useNamespaceStore().namespace;
-        k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/jobgroups/image-build`,{noAlert:true}).then(res=>{this.buildGroupEnabled=Boolean(res?.data)}).catch(()=>{this.buildGroupEnabled=false});
+        getImageBuildGroup(k8sproxy, this.namespaceActive)
+            .then(group => { this.buildGroupEnabled = Boolean(group); })
+            .catch(() => { this.buildGroupEnabled = false; });
         this.userInfo = getUserInfo();
         this.init();
         if(this.layout!='cronjob' && !this.isPlugin && !this.isTemplate){

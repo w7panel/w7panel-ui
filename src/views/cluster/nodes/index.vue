@@ -382,6 +382,7 @@
 </template>
 
 <script>
+import { groupPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import { nodeTlsSans } from '@/utils/k3s-tls-san.mjs';
@@ -635,7 +636,7 @@ export default {
             const requestId = ++this.kiloRequestId;
             this.kiloStatus = 'loading';
             this.kiloMicroApp = null;
-            const groupRequest = k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(this.namespaceActive)}/appgroups/w7panel-kilo`, {noAlert:true})
+            const groupRequest = k8sproxy.get(groupPath(this.namespaceActive, 'w7panel-kilo'), {noAlert:true})
                 .catch(error => ({error}));
             try{
                 const microApp = await panelApi.get('/microapp/w7panel-kilo/info', {noAlert:true});

@@ -54,12 +54,12 @@
             <div
               ><small>排队</small
               >{{
-                currentGroup.spec?.queueingStrategy === 'Disabled' ? '已关闭' : '已开启'
+                currentGroup.spec?.scheduling?.queueingStrategy === 'Disabled' ? '已关闭' : '已开启'
               }}</div
             >
             <div
               ><small>放置策略</small
-              >{{ placementLabel(currentGroup.spec?.placementStrategy) }}</div
+              >{{ placementLabel(currentGroup.spec?.scheduling?.placementStrategy) }}</div
             >
             <div
               ><small>资源配额（已分配 / 实际使用 / 总额 / 剩余 / 待准入）</small
@@ -69,11 +69,11 @@
             >
             <div
               ><small>节点标签</small
-              >{{ labelText(currentGroup.spec?.nodeLabels) }}</div
+              >{{ labelText(currentGroup.spec?.scheduling?.nodeLabels) }}</div
             >
             <div
               ><small>容忍污点</small
-              >{{ currentGroup.spec?.tolerations?.length || 0 }} 条</div
+              >{{ currentGroup.spec?.scheduling?.tolerations?.length || 0 }} 条</div
             >
           </div>
           <div class="heading task-heading"
@@ -198,12 +198,13 @@
                 v-model="form.quotas[field.key].unit"
                 :disabled="!form.quotas[field.key].checked"
                 ><a-option
-                  v-for="unit in field.units"
+                  v-for="unit in form.quotas[field.key].units"
                   :key="unit"
                   :value="unit"
                   >{{ unit }}</a-option
                 ></a-select
               >
+              <span v-else-if="field.key === 'egress-bandwidth'">{{ form.quotas[field.key].unit }}bps</span>
               <span v-else>{{ field.unit }}</span>
             </div>
             <a-checkbox v-model="form.splitBandwidth"
@@ -216,7 +217,7 @@
                 v-model="form.quotas['ingress-bandwidth'].value"
                 :disabled="!form.quotas['ingress-bandwidth'].checked"
                 placeholder="数量"
-              /><span>Mbps</span></div
+              /><span>{{ form.quotas['ingress-bandwidth'].unit }}bps</span></div
             >
             <span class="hint">仅勾选的资源参与配额限制；未勾选的已有配额值会保留。</span>
           </div></a-form-item
@@ -279,6 +280,7 @@
 
 <script>
   import { k8sproxy } from '@/utils/api';
+  import { clusterGroupName, getAppGroupApi, groupPath, logicalGroupName, newBatchGroup, jobResult } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
   import cronjobDrawer from './cronjob-drawer.vue';
   import jobLog from '@/components/job-log.vue';
@@ -287,19 +289,41 @@
 
   const quotaFields = [
     { key: 'cpu', label: 'CPU', units: ['核', 'm'] },
-    { key: 'memory', label: '内存', units: ['Gi', 'Mi'] },
-    { key: 'egress-bandwidth', label: '带宽', unit: 'Mbps' },
-    { key: 'ephemeral-storage', label: '系统盘', unit: 'Gi' },
+    { key: 'memory', label: '内存', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
+    { key: 'egress-bandwidth', label: '带宽' },
+    { key: 'ephemeral-storage', label: '系统盘', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
     { key: 'pods', label: '并发数', unit: '个' },
   ];
   const quotaKeys = [
     ...quotaFields.map((item) => item.key),
     'ingress-bandwidth',
   ];
-  const tolerationKeys = [
-    'node.kubernetes.io/unreachable',
-    'node.kubernetes.io/unschedulable',
+  // Keep the Kubernetes quantity intact, including decimal vs binary units.
+  // A quantity without a suffix is bytes for memory/disk and bits/s for bandwidth.
+  function quotaInput(key, raw = '', checked = false) {
+    const units = quotaFields.find((field) => field.key === key)?.units;
+    const match = String(raw).match(/^(\d+(?:\.\d+)?)([a-zA-Z]*)$/);
+    const value = match ? match[1] : String(raw);
+    let unit = match?.[2] || '';
+    if (key.includes('bandwidth') && value === '') unit = 'M';
+    if (units && !unit) unit = value === '' ? units[0] : key === 'cpu' ? '核' : 'B';
+    return {
+      checked, value, unit,
+      units: units && !units.includes(unit) ? [...units, unit] : units,
+    };
+  }
+  const nodeTolerations = [
+    { key: 'node.kubernetes.io/unreachable', operator: 'Exists', effect: 'NoExecute' },
+    { key: 'node.kubernetes.io/unschedulable', operator: 'Exists', effect: 'NoSchedule' },
   ];
+
+  function matchesToleration(item, rule) {
+    return item.key === rule.key && item.operator === rule.operator && item.effect === rule.effect;
+  }
+
+  function missingNodeTolerations(items = []) {
+    return nodeTolerations.filter((rule) => !items.some((item) => matchesToleration(item, rule)));
+  }
 
   const resourcePaths = {
     Pod: '/api/v1',
@@ -342,17 +366,11 @@
           strategy: 'BestEffortFIFO',
           placementStrategy: 'binpack',
           quotas: Object.fromEntries(
-            quotaKeys.map((key) => [
-              key,
-              { checked: false, value: '', unit: key === 'cpu' ? '核' : 'Gi' },
-            ])
+            quotaKeys.map((key) => [key, quotaInput(key)])
           ),
           splitBandwidth: false,
           nodeLabels: [],
           tolerateNodes: false,
-          otherTolerations: [],
-          otherQuotas: {},
-          coveredQuotas: [],
         },
       };
     },
@@ -363,18 +381,22 @@
         );
       },
       resources() {
-        const tasks = Object.fromEntries(
-          this.tasks.map((task) => [
-            (task.type === 'jobs' ? 'Job' : 'CronJob') + '/' + task.raw.metadata.name,
-            task,
-          ])
-        );
-        return (this.currentGroup?.status?.scheduling?.items || []).map((item) => ({
-          ...item,
-          key: item.kind + '/' + item.name,
-          raw: tasks[item.kind + '/' + item.name]?.raw,
-          type: tasks[item.kind + '/' + item.name]?.type,
-        }));
+        const items = new Map((this.currentGroup?.status?.scheduling?.items || []).map(
+          (item) => [item.kind + '/' + item.name, { ...item, key: item.kind + '/' + item.name }]
+        ));
+        // 创建和重建任务后，调度状态可能比 Job 列表晚一轮。
+        for (const { raw, type } of this.tasks) {
+          const kind = type === 'jobs' ? 'Job' : 'CronJob';
+          if (raw.metadata.annotations?.['w7panel.com/appgroup'] !== this.selectedName) continue;
+          const { name, uid } = raw.metadata;
+          const key = kind + '/' + name;
+          const item = items.get(key);
+          items.set(key, {
+            ...(item?.uid === uid ? item : {}),
+            key, kind, name, uid, apiVersion: 'batch/v1', raw, type,
+          });
+        }
+        return [...items.values()];
       },
     },
     created() {
@@ -448,7 +470,7 @@
         );
       },
       quotaRows(group) {
-        const limits = group?.spec?.resourceLimits || {};
+        const limits = group?.spec?.scheduling?.resourceLimits || {};
         return (limits.coveredResources || []).map((name) => ({
           name:
             quotaFields.find((field) => field.key === name)?.label ||
@@ -464,12 +486,14 @@
         this.loading = true;
         try {
           const res = await k8sproxy.get(
-            '/apis/w7panel.com/v1alpha1/namespaces/' +
-              this.namespaceActive +
-              '/appgroups',
-            { params: { labelSelector: 'w7panel.com/resource-type=batch' } }
+            getAppGroupApi(),
+            { params: { labelSelector: 'w7panel.com/namespace=' + this.namespaceActive + ',w7panel.com/resource-type=batch' } }
           );
-          this.groups = (res?.data?.items || []).filter((item) => item.metadata?.labels?.['w7panel.com/resource-type'] === 'batch');
+          // 任务注解使用空间内名称，只有请求 AppGroup 才使用集群名称。
+          this.groups = (res?.data?.items || [])
+            .filter(({ metadata }) => metadata?.labels?.['w7panel.com/resource-type'] === 'batch' &&
+              metadata.labels['w7panel.com/namespace'] === this.namespaceActive)
+            .map(item => ({ ...item, metadata: { ...item.metadata, name: logicalGroupName(item) } }));
           if (
             !this.selectedName ||
             !this.groups.some(
@@ -484,25 +508,25 @@
       },
       async openGroup(name) {
         this.selectedName = name;
+        this.tasks = [];
         await this.loadTasks();
       },
       async openYaml(name) {
         const res = await k8sproxy.get(
-          '/apis/w7panel.com/v1alpha1/namespaces/' +
-            this.namespaceActive +
-            '/appgroups/' +
-            name
+          groupPath(this.namespaceActive, name)
         );
         this.yamlData = { show: true, title: name + ' YAML', data: res.data };
       },
       async loadTasks() {
         this.tasksLoading = true;
         try {
+          const selectedName = this.selectedName;
           const base = '/apis/batch/v1/namespaces/' + this.namespaceActive;
           const [jobs, crons] = await Promise.all([
             k8sproxy.get(base + '/jobs'),
             k8sproxy.get(base + '/cronjobs'),
           ]);
+          if (this.selectedName !== selectedName) return;
           this.tasks = [
             ...this.taskRows(jobs?.data?.items || [], 'jobs'),
             ...this.taskRows(crons?.data?.items || [], 'cronjobs'),
@@ -540,7 +564,7 @@
       },
       closeTaskForm(saved) {
         this.taskForm.show = false;
-        if (saved) this.loadTasks();
+        if (saved) this.getGroups();
       },
       async toggleCron(record, enabled) {
         const path =
@@ -551,7 +575,7 @@
         const data = JSON.parse(JSON.stringify(record.raw));
         data.spec.suspend = !enabled;
         await k8sproxy.put(path, data);
-        this.loadTasks();
+        this.getGroups();
       },
       async deleteTask(record) {
         await k8sproxy.delete(
@@ -560,9 +584,10 @@
             '/' +
             record.type +
             '/' +
-            record.raw.metadata.name
+            record.raw.metadata.name,
+          { data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: record.raw.metadata.uid } } }
         );
-        this.loadTasks();
+        this.getGroups();
       },
       async showLog(record) {
         if (record.type === 'jobs') {
@@ -592,107 +617,88 @@
             duration: job.status?.completionTime && job.status?.startTime
               ? Math.floor((new Date(job.status.completionTime) - new Date(job.status.startTime)) / 1000) + '秒'
               : '',
-            status_text: job.status?.succeeded
-              ? '成功'
-              : job.status?.failed
-              ? '失败'
-              : '运行中',
+            ...jobResult(job),
             dataItem: job,
             type: 'jobs',
           })).sort((a,b)=>b.stimes-a.stimes);
         this.log = { show: true, jobs, name: '', tabs: true };
       },
       editGroup(group) {
-        const limits = group?.spec?.resourceLimits || {};
+        const limits = group?.spec?.scheduling?.resourceLimits || {};
         const values = { ...(limits.resources || {}) };
         const covered = limits.coveredResources || [];
         const quotas = {};
         for (const key of quotaKeys) {
-          const raw = String(values[key] ?? '');
-          const unit =
-            key === 'cpu'
-              ? raw.endsWith('m')
-                ? 'm'
-                : '核'
-              : key === 'memory'
-              ? raw.endsWith('Mi')
-                ? 'Mi'
-                : 'Gi'
-              : '';
-          quotas[key] = {
-            checked: covered.includes(key),
-            value: raw.replace(/(Gi|Mi|m|M)$/, '') || '',
-            unit,
-          };
+          quotas[key] = quotaInput(key, values[key], covered.includes(key));
         }
         const splitBandwidth =
-          values['ingress-bandwidth'] !== undefined &&
-          values['ingress-bandwidth'] !== values['egress-bandwidth'];
-        const existingTolerations = group?.spec?.tolerations || [];
-        const tolerateNodes = tolerationKeys.every((key,index) =>
-          existingTolerations.some((item) => item.key === key && item.operator === 'Exists' && item.effect === (index === 0 ? 'NoExecute' : 'NoSchedule'))
-        );
+          covered.includes('ingress-bandwidth') !== covered.includes('egress-bandwidth') ||
+          (values['ingress-bandwidth'] !== undefined &&
+            values['ingress-bandwidth'] !== values['egress-bandwidth']);
         this.form = {
           show: true,
           exists: Boolean(group),
           name: group?.metadata?.name || '',
-          queueing: group?.spec?.queueingStrategy !== 'Disabled',
-          strategy: group?.spec?.queueingStrategy || 'BestEffortFIFO',
-          placementStrategy: group?.spec?.placementStrategy || 'binpack',
+          queueing: group?.spec?.scheduling?.queueingStrategy !== 'Disabled',
+          strategy: group?.spec?.scheduling?.queueingStrategy || 'BestEffortFIFO',
+          placementStrategy: group?.spec?.scheduling?.placementStrategy || 'binpack',
           quotas,
           splitBandwidth,
-          nodeLabels: Object.entries(group?.spec?.nodeLabels || {}).map(
+          nodeLabels: Object.entries(group?.spec?.scheduling?.nodeLabels || {}).map(
             ([key, value]) => ({ key, value })
           ),
-          tolerateNodes,
-          otherTolerations: tolerateNodes
-            ? existingTolerations.filter((item) => !(
-                (item.key === tolerationKeys[0] && item.operator === 'Exists' && item.effect === 'NoExecute') ||
-                (item.key === tolerationKeys[1] && item.operator === 'Exists' && item.effect === 'NoSchedule')
-              ))
-            : existingTolerations,
-          otherQuotas: Object.fromEntries(
-            Object.entries(values).filter(([key]) => !quotaKeys.includes(key))
-          ),
-          coveredQuotas: covered.filter((key) => !quotaKeys.includes(key)),
+          tolerateNodes: missingNodeTolerations(group?.spec?.scheduling?.tolerations || []).length === 0,
         };
       },
       async saveGroup() {
         const name = this.form.name;
-        if (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name) || name.length > 63) {
+        if (!this.form.exists && (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name) || name.length > 63)) {
           this.$message.error('请填写有效的分组名称');
           return;
         }
+        if (name === 'image-build') {
+          this.$message.error('请在镜像管理的镜像构建中配置此分组');
+          return;
+        }
         const old = this.groups.find((item) => item.metadata.name === name);
-        const values = { ...(old?.spec?.resourceLimits?.resources || {}), ...this.form.otherQuotas };
-        const coveredResources = [...this.form.coveredQuotas];
+        if (this.form.exists && !old) {
+          this.$message.error('分组已变化，请刷新后重试');
+          return;
+        }
+        if (!this.form.exists && old) {
+          this.$message.error('分组名称已存在');
+          return;
+        }
+        const limits = old?.spec?.scheduling?.resourceLimits;
+        const values = { ...limits?.resources };
+        // Keep the original order and any resource types not exposed in the form.
+        const covered = new Set(limits?.coveredResources || []);
         for (const key of quotaKeys) {
           const row = this.form.quotas[key];
           if (key === 'ingress-bandwidth' && !this.form.splitBandwidth)
             continue;
-          if (!row.checked) continue;
-          if (!/^\d+(\.\d+)?$/.test(row.value) || Number(row.value) <= 0) {
-            this.$message.error('请填写大于 0 的配额值');
-            return;
+          if (!row.checked) {
+            covered.delete(key);
+            continue;
           }
-          values[key] =
-            row.value +
-            (key === 'cpu'
-              ? row.unit === 'm'
-                ? 'm'
-                : ''
-              : key === 'memory'
-              ? row.unit
-              : key === 'ephemeral-storage'
-              ? 'Gi'
-              : key.includes('bandwidth')
-              ? 'M'
-              : '');
-          coveredResources.push(key);
+          const suffix = ['核', 'B'].includes(row.unit) ? '' : row.unit;
+          const quantity = row.value + suffix;
+          if (!covered.has(key) || quantity !== String(values[key] ?? '') || !row.value) {
+            if (!/^\d+(\.\d+)?$/.test(row.value) || Number(row.value) <= 0) {
+              this.$message.error('请填写大于 0 的配额值');
+              return;
+            }
+            values[key] = quantity;
+          }
+          covered.add(key);
         }
-        if (!this.form.splitBandwidth && coveredResources.includes('egress-bandwidth')) {
-          values['ingress-bandwidth'] = values['egress-bandwidth'];
-          coveredResources.push('ingress-bandwidth');
+        if (!this.form.splitBandwidth) {
+          if (covered.has('egress-bandwidth')) {
+            values['ingress-bandwidth'] = values['egress-bandwidth'];
+            covered.add('ingress-bandwidth');
+          } else {
+            covered.delete('ingress-bandwidth');
+          }
         }
         const nodeLabels = Object.fromEntries(
           this.form.nodeLabels.map((item) => [
@@ -707,58 +713,53 @@
           this.$message.error('节点标签键不能为空或重复');
           return;
         }
-        const tolerations = this.form.tolerateNodes
-          ? this.form.otherTolerations.filter((item) => !(
-              (item.key === tolerationKeys[0] && item.operator === 'Exists' && item.effect === 'NoExecute') ||
-              (item.key === tolerationKeys[1] && item.operator === 'Exists' && item.effect === 'NoSchedule')
-            ))
-          : [...this.form.otherTolerations];
-        if (this.form.tolerateNodes)
-          tolerations.push(
-            { key: tolerationKeys[0], operator: 'Exists', effect: 'NoExecute' },
-            { key: tolerationKeys[1], operator: 'Exists', effect: 'NoSchedule' }
-          );
-        const path =
-          '/apis/w7panel.com/v1alpha1/namespaces/' +
-          this.namespaceActive +
-          '/appgroups';
+        const path = getAppGroupApi();
         const group = old
           ? JSON.parse(JSON.stringify(old))
-          : {
-              apiVersion: 'w7panel.com/v1alpha1',
-              kind: 'AppGroup',
-              metadata: { name, namespace: this.namespaceActive, labels: { 'w7panel.com/resource-type': 'batch' } },
-              spec: {
-                source: 'local', identifie: name, type: 'custom', version: '',
-                upgradingVersion: '', title: name, logo: '', description: '', suffix: '',
-                zpkUrl: '', helmConfig: { chartName: '', repository: '', version: '' }, isHelm: false,
-              },
-            };
-        group.spec = {
-          ...group.spec,
+          : newBatchGroup(this.namespaceActive, name);
+        group.metadata.name = clusterGroupName(this.namespaceActive, name);
+        group.spec.scheduling = {
+          ...group.spec.scheduling,
           queueingStrategy: this.form.queueing
             ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
             : 'Disabled',
           placementStrategy: this.form.placementStrategy,
-          resourceLimits: { coveredResources, resources: values },
+          resourceLimits: { coveredResources: [...covered], resources: values },
           nodeLabels,
-          tolerations,
         };
-        delete group.spec.queueingEnabled;
+        // 只在切换开关时增删对应规则，保留原有顺序和 tolerationSeconds。
+        const tolerations = group.spec.scheduling.tolerations || [];
+        const missing = missingNodeTolerations(tolerations);
+        if (this.form.tolerateNodes && missing.length) {
+          group.spec.scheduling.tolerations = [...tolerations, ...missing];
+        } else if (!this.form.tolerateNodes && !missing.length) {
+          group.spec.scheduling.tolerations = tolerations.filter((item) =>
+            !nodeTolerations.some((rule) => matchesToleration(item, rule))
+          );
+        }
         await (old
-          ? k8sproxy.put(path + '/' + name, group)
+          ? k8sproxy.put(groupPath(this.namespaceActive, name), group)
           : k8sproxy.post(path, group));
         this.form.show = false;
         this.selectedName = name;
         await this.getGroups();
       },
       async deleteGroup(group) {
-        await k8sproxy.delete(
-          '/apis/w7panel.com/v1alpha1/namespaces/' +
-            this.namespaceActive +
-            '/appgroups/' +
-            group.metadata.name
-        );
+        const name = group.metadata.name;
+        if (name === 'image-build') return;
+        const path = groupPath(this.namespaceActive, name);
+        const { data: current } = await k8sproxy.get(path);
+        const meta = current?.metadata;
+        if (!meta?.uid || meta.uid !== group.metadata.uid || !meta.resourceVersion ||
+            meta.labels?.['w7panel.com/namespace'] !== this.namespaceActive ||
+            logicalGroupName(current) !== name || meta.deletionTimestamp) {
+          this.$message.error('分组已变化，请刷新后重试');
+          return;
+        }
+        await k8sproxy.delete(path, { data: {
+          apiVersion: 'v1', kind: 'DeleteOptions',
+          preconditions: { uid: meta.uid, resourceVersion: meta.resourceVersion },
+        } });
         await this.getGroups();
       },
     },

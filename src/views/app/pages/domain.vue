@@ -615,6 +615,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 
@@ -790,7 +791,7 @@ export default {
             if(current){ return current; }
             return {
                 name,
-                title: this.groupData?.spec?.title || name,
+                title: getAppGroupTitle(this.groupData) || name,
             };
         },
         directAppOptions(){
@@ -1154,7 +1155,7 @@ export default {
                     find.auto_ssl = this.formcard.auto_ssl;
                 }
                 
-                return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
+                return k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group),
                     {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}},
                 )
@@ -1168,7 +1169,7 @@ export default {
         },
         refreshGroup(){
             if(this.inRvproxy){return;}
-            return k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group).then(res=>{
+            return k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group)).then(res=>{
                 this.groupData = res?.data;
                 this.appList = filterAppGroupWorkloadItems(res.data?.status?.items || []).map(i=>{
                     return {
@@ -1341,14 +1342,14 @@ export default {
         },
         getList(callback){
 
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups',{loading:true}).then(async res=>{
+            k8sproxy.get(groupListPath(this.namespaceActive),{loading:true}).then(async res=>{
                 let allGroup = [];
                 let allAppList = {};
-                let list = (res?.data?.items || []).filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
+                let list = (res?.data?.items || []);
                 list.map(item=>{
                     allGroup.push({
                         name: item.metadata.name,
-                        title: item?.spec?.title || item.metadata.name,
+                        title: getAppGroupTitle(item),
                     })
                     allAppList[item.metadata.name] = [];
                 })
@@ -1719,7 +1720,7 @@ export default {
                 return;
             }
             
-            k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
+            k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group), {
                 metadata: { annotations: {'w7panel.com/domains': arr} }
             }, {
                 headers: {'Content-Type': 'application/merge-patch+json'}
@@ -1885,7 +1886,7 @@ export default {
                     if(this.domainForm.is_default){
                         let domain = (this.domainForm.auto_ssl?'https://':'http://') + fullDomain;
                         try{
-                            await k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
+                            await k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group), {
                                 metadata: {
                                     annotations: { 'w7panel.com/default-domain': domain }
                                 }
@@ -1945,7 +1946,7 @@ export default {
                             find.host = fullDomain;
                             find.auto_ssl = this.domainForm.auto_ssl;
                             
-                            k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
+                            k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group),
                                 {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                                 {headers: {'Content-Type': 'application/merge-patch+json'}},
                             ).then(res=>{
@@ -2442,7 +2443,7 @@ export default {
 
                 this.ingressDomains.splice(this.ingressDomains.findIndex(i=>i.ing_name==row.name),1);
 
-                return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group,
+                return k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group),
                     {metadata:{annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}}
                 ).then(res=>{

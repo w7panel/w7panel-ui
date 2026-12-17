@@ -462,7 +462,7 @@ export default {
         },
         toUpgrade(row){
             const groupName = row?.groupName;
-            const zpkUrl = row?.upgrade?.zpkUrl || row?.appGroup?.spec?.zpkUrl || '';
+            const zpkUrl = row?.upgrade?.zpkUrl || row?.appGroup?.spec?.install?.zpkUrl || '';
             if(!groupName || !zpkUrl){
                 this.$message.error('缺少应用制品更新信息');
                 return;

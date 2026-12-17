@@ -299,6 +299,7 @@
 </template>
 
 <script>
+import { groupListPath } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
 import { panelApi } from '@/utils/api';
@@ -458,8 +459,8 @@ export default {
             });
         },
         getGroups(){
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups').then(res=>{
-                let items = res?.data?.items?.filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
+            k8sproxy.get(groupListPath(this.namespaceActive)).then(res=>{
+                let items = res?.data?.items;
                 this.groupList =items?.map(i=>{
                     return {
                         title: i.metadata?.annotations?.title || i.metadata?.name,

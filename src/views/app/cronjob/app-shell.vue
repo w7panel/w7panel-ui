@@ -37,6 +37,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupListPath } from '@/utils/appgroup';
 import { getAppGroupAnnotation } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 
@@ -64,14 +65,14 @@ export default {
     methods: {
         getList(){
             // "/apis/apps/v1/namespaces/"+ this.namespaceActive +"/deployments"
-            k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/appgroups`,{loading:true}).then(res=>{
+            k8sproxy.get(groupListPath(this.namespaceActive),{loading:true}).then(res=>{
                 let list = res?.data?.items || [];
                 this.apps = {};
                 list.map(i=>this.apps[i.metadata.name] = i);
                 list = list.filter(i=>getAppGroupAnnotation(i, 'shells'));
                 list = list.map(i=>{
                     let name = i.metadata.name;
-                    let title = i.spec?.title || name;
+                    let title = getAppGroupTitle(i);
                     let item = {
                         title: '应用 "'+ title +'" 的脚本任务',
                         key: name,
@@ -212,7 +213,7 @@ export default {
                         recordApp: '["'+ record.appName +'"]',
                         'w7.cc/job-source': 'deployment',
                         'w7.cc/job-source-name': record.appName,
-                        'w7.cc/job-source-title': app?.spec?.title || record.appName,
+                        'w7.cc/job-source-title': getAppGroupTitle(app),
                     },
                     labels: {
                         searchJob: record.searchJob,

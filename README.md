@@ -208,3 +208,17 @@ bash compress-ui-test.sh all
 更新及强制重装前读取原 Install 代次和安装 ID，进度页在地址中保留这两个值。仅当新执行 ID 与 AppGroup 匹配时读取任务，过滤提交前记录的旧 Job。
 
 OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内网 Issuer 和发现地址。SDK 配置使用 Issuer，制品库 `${system.oidc_endpoint}` 使用完整发现地址。
+
+### 资源分组
+
+资源分组和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表与资源分组仅按创建时的 apps、batch 分类展示，组内资源变化不改变列表。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
+
+分组表单在 `spec.scheduling` 中保存调度配置。编辑时沿用已有名称，包括 `nightly.v2` 这样的历史组名。只改配额时保留原容忍项顺序和 `tolerationSeconds`。勾选节点容忍选项时仅追加缺失的规则，取消勾选时保留其他自定义项。
+
+### 应用归属
+
+普通应用列表固定使用 `w7panel.com/namespace=default`，保留应用类型筛选。Seller 交付到其他空间的应用按入口提供的空间和原始 release 名定位。集群级 AppGroup 的详情地址、列表选择器和批处理创建参数复用 `src/utils/appgroup.ts`。工作负载读取使用 `status.items[].namespace`。
+
+### AppGroup 展示和编辑
+
+应用标题统一通过 `src/utils/appgroup.ts` 的 `getAppGroupTitle` 读取。列表改名只写 `/spec/info/title`，详情合并更新 `spec.info`。原始制品信息来自 `spec.addon`。Helm 详情显示 `status.version`，目标 `spec.install.version` 不同时单列。批处理配置使用 `spec.scheduling`，结果使用 `status.scheduling`。升级时应先完成配套服务端的 AppGroup 字段迁移。

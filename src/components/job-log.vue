@@ -212,6 +212,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import { jobResult } from '@/utils/appgroup';
 import { useNamespaceStore } from '@/store';
 import { getToken } from '@/utils/auth';
 import { Terminal } from '@xterm/xterm';
@@ -549,8 +550,7 @@ export default {
                     finalDuration = Math.floor((ct - st) / 1000) + '秒';
                 }
 
-                const statusClass = job.spec?.suspend ? 'c-99' : (job.status?.succeeded ? 'c-green' : 'c-red');
-                const statusText = job.spec?.suspend ? '挂起' : (job.status?.succeeded ? '成功' : '失败');
+                const { suspend, status_class: statusClass, status_text: statusText } = jobResult(job);
 
                 const item = {
                     title: job.metadata?.annotations?.title || job.metadata?.name,
@@ -559,7 +559,7 @@ export default {
                     stimes: job.status?.startTime ? new Date(job.status.startTime).getTime() : 0,
                     completionTime: job.status?.completionTime ? window.formatDate(job.status.completionTime) : '-',
                     duration: finalDuration,
-                    suspend: job.spec?.suspend,
+                    suspend,
                     statusText,
                     statusClass,
                     dataItem: job,

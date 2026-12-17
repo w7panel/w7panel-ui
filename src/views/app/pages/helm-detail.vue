@@ -1,20 +1,21 @@
 <template>
     <div class="padding-20">
         
-        <a-form :model="info" label-suffix="" auto-label-width class="padding-20 ">
-            <a-form-item label="名称" style="margin-bottom:0;">{{appGroup?.spec?.addon?.title || info.name}}</a-form-item>
-            <a-form-item label="版本" style="margin-bottom:0;">{{appGroup?.spec?.addon?.version || info.version}}</a-form-item>
-            <a-form-item label="描述" style="margin-bottom:0;">{{appGroup?.spec?.addon?.description || info.description}}</a-form-item>
-            <template v-if="appGroup?.spec?.addon">
-                <a-form-item label="制品名称">{{appGroup.spec.addon.title}}</a-form-item>
-                <a-form-item label="制品标识">{{appGroup.spec.addon.name}}</a-form-item>
-                <a-form-item label="来源版本">{{appGroup.spec.addon.version}}</a-form-item>
-                <a-form-item label="制品库">{{appGroup.spec.addon.repoUrl}}</a-form-item>
-            </template>
-            <a-form-item v-if="appGroup?.spec?.info" label="展示信息">
-                {{appGroup.spec.info.title || appGroup.spec.info.name}}
+        <a-form v-if="appGroup" :model="appGroup.spec.info" label-suffix="" auto-label-width class="padding-20">
+            <a-form-item label="应用标题" style="margin-bottom:0;">
+                {{ getAppGroupTitle(appGroup) }}
                 <a-button v-if="canEditInfo" size="small" class="ml-10" @click="editInfo = {...appGroup.spec.info}; showInfoEditor = true">编辑</a-button>
             </a-form-item>
+            <a-form-item label="当前版本" style="margin-bottom:0;">{{ appGroup.status?.version || '-' }}</a-form-item>
+            <a-form-item v-if="appGroup.spec.install?.version && appGroup.spec.install.version !== appGroup.status?.version" label="目标版本" style="margin-bottom:0;">
+                {{ appGroup.spec.install.version }}
+            </a-form-item>
+            <a-form-item label="描述" style="margin-bottom:0;">{{ appGroup.spec.info.description || '-' }}</a-form-item>
+            <template v-if="appGroup.spec.addon">
+                <a-form-item label="制品名称">{{appGroup.spec.addon.title}}</a-form-item>
+                <a-form-item label="制品标识">{{appGroup.spec.addon.name}}</a-form-item>
+                <a-form-item label="制品库">{{appGroup.spec.addon.repoUrl}}</a-form-item>
+            </template>
         </a-form>
         <a-modal v-model:visible="showInfoEditor" title="编辑应用信息" @ok="saveInfo">
             <a-form :model="editInfo">
@@ -98,6 +99,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import axios from 'axios';
@@ -138,11 +140,6 @@ export default {
                 data: {},
                 title: "",
                 submit: ()=>{},
-            },
-            info: {
-                name: '',
-                version: '',
-                description: '',
             },
             appGroup: null,
             editInfo: {},
@@ -185,13 +182,17 @@ export default {
     },
     components: {yamlDrawer},
     methods: {
+        getAppGroupTitle,
         async saveInfo(){
-            const group = JSON.parse(JSON.stringify(this.appGroup));
-            group.spec.info = {...this.editInfo};
-            const path = '/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+group.metadata.name;
-            const res = await k8sproxy.put(path, group);
+            const request = this.resourceRequest;
+            const path = groupPath(this.namespaceActive, this.appGroup.metadata.name);
+            const res = await k8sproxy.patch(path, { spec: { info: this.editInfo } }, {
+                headers: { 'Content-Type': 'application/merge-patch+json' },
+            });
+            if (request !== this.resourceRequest) return;
             this.appGroup = res.data;
             this.showInfoEditor = false;
+            this.$emit('group-info-saved', res.data);
         },
         update(){
             let value = this.valuesConfigEditor.state.doc.toString();
@@ -309,16 +310,14 @@ export default {
             });
         },
         getData(){
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+this.$route.params.group).then(res=>{
-                this.appGroup = res.data;
-                this.info = {
-                    ...this.info,
-                    version: res.data.spec.version,
-                }
-            })
             const group = this.$route.params.group;
             const namespace = this.namespaceActive;
             const request = ++this.resourceRequest;
+            this.appGroup = null;
+            this.showInfoEditor = false;
+            k8sproxy.get(groupPath(namespace, group)).then(res=>{
+                if (request === this.resourceRequest) this.appGroup = res.data;
+            })
             this.liveServices = [];
             Promise.all([
                 panelApi.get('/helm/releases/'+group,{loading:true}),
@@ -335,11 +334,6 @@ export default {
                 if(request !== this.resourceRequest){return;}
                 this.liveServices = services;
                 let data = res?.data;
-                this.info = {
-                    ...this.info,
-                    name: data?.chart?.metadata?.name,
-                    description: data?.chart?.metadata?.description,
-                }
                 this.manifest = data.manifest;
 
                 let values = this.deepMerge(data?.chart?.values, data?.config); // Object.assign(data?.chart?.values, data?.config);

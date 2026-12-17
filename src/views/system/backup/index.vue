@@ -13,6 +13,7 @@
 </template>
 
 <script setup>
+import { groupPath } from '@/utils/appgroup';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { panelApi, k8sproxy } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
@@ -29,7 +30,7 @@ async function checkBackup() {
     status.value = 'loading';
     microApp.value = null;
     const namespace = useNamespaceStore().namespace;
-    const groupRequest = k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/appgroups/w7panel-backup`, { noAlert: true })
+    const groupRequest = k8sproxy.get(groupPath(namespace, 'w7panel-backup'), { noAlert: true })
         .catch(error => ({ error }));
     try {
         const response = await panelApi.get('/microapp/w7panel-backup/info', { noAlert: true });

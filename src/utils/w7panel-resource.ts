@@ -1,7 +1,7 @@
 export const W7PANEL_RESOURCE_NAMESPACE = 'default';
 
 export const MICROAPP_API = `/apis/w7panel.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/microapps`;
-export const APPGROUP_API = `/apis/w7panel.com/v1alpha1/namespaces/${W7PANEL_RESOURCE_NAMESPACE}/appgroups`;
+export const APPGROUP_API = `/apis/w7panel.com/v1alpha1/appgroups`;
 
 export const RESOURCE_GROUP_LABEL = 'w7panel.com/group-name';
 export const RESOURCE_IDENTIFIE_LABEL = 'w7panel.com/identifie';
@@ -92,7 +92,7 @@ export async function loadResourcesByGroupNames(
   const uniqueNames = [...new Set(groupNames.map(name => String(name || '').trim()).filter(Boolean))];
   if(!uniqueNames.length) return [];
   const selector = `${RESOURCE_GROUP_LABEL} in (${uniqueNames.join(',')})`;
-  const response = await k8sClient.get(resourceListWithLabelSelector(api, selector), { noAlert: true }).catch(()=>null);
+  const response = await k8sClient.get(resourceListWithLabelSelector(api, api === APPGROUP_API ? 'w7panel.com/namespace=default,' + selector : selector), { noAlert: true }).catch(()=>null);
   const resources = response?.data?.items || [];
   if(!includeLegacyName) return resources;
   const groupedNames = new Set(resources.map((item: any) => item?.metadata?.labels?.[RESOURCE_GROUP_LABEL]).filter(Boolean));

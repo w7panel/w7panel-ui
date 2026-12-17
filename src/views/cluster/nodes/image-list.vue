@@ -67,10 +67,10 @@
         <a-drawer :width="1100" :visible="buildImageTasks.show" title="镜像构建" @cancel="buildImageTasks.show=false" :footer="false">
             <div v-if="permission.includes('app/cronjob/edit')" class="df ai-c mb-20" style="gap:16px;">
                 <span>开启构建任务</span><a-switch v-model="buildGroup.enabled" />
-                <span>并发数量</span><a-input-number v-model="buildGroup.concurrency" :min="1" :max="100" :disabled="!buildGroup.enabled" style="width:120px" />
-                <a-button type="primary" @click="saveBuildGroup">保存系统配置</a-button>
+                <span>并发数量</span><a-input-number v-model="buildGroup.concurrency" :precision="0" :min="1" :max="100" :disabled="!buildGroup.enabled" style="width:120px" />
+                <a-button type="primary" :loading="savingBuildGroup" @click="saveBuildGroup">保存系统配置</a-button>
             </div>
-            <build-image v-if="buildImageTasks.show && buildGroup.enabled" :hideList="false" :showCreateBtn="true" :nodeName="node" :nodeIp="nodeIp" />
+            <build-image v-if="buildImageTasks.show && buildGroup.data" :hideList="false" :showCreateBtn="true" :nodeName="node" :nodeIp="nodeIp" />
             <a-empty v-else description="开启构建任务后可创建镜像构建任务" />
         </a-drawer>
 
@@ -147,6 +147,7 @@
 
 <script>
 import { useLoadingStore, useNamespaceStore } from '@/store';
+import { getAppGroupApi, getImageBuildGroup, groupPath, newBatchGroup } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import axios from 'axios';
 import dayjs from 'dayjs';
@@ -219,6 +220,7 @@ export default {
             buildImageTasks: {
                 show: false,
             },
+            savingBuildGroup: false,
             buildGroup: { enabled: false, concurrency: 1, data: null },
             preAddress: 'registry.local.w7.cc/',
         }
@@ -243,34 +245,58 @@ export default {
     mounted(){
     },
     methods: {
-        openBuildTasks(){
-            this.buildImageTasks.show = true;
-            k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/jobgroups/image-build`, {noAlert:true}).then(res=>{
-                const group = res?.data;
-                this.buildGroup = {enabled: Boolean(group), concurrency: Number(group?.spec?.resourceGroups?.[0]?.resources?.[0]?.pods || 1), data: group || null};
-            }).catch(()=>{ this.buildGroup = {enabled:false, concurrency:1, data:null}; });
+        async openBuildTasks(){
+            try {
+                const data = await getImageBuildGroup(k8sproxy, this.namespaceActive);
+                this.buildGroup = { enabled: Boolean(data), concurrency: Number(data?.spec?.scheduling?.resourceLimits?.resources?.pods || 1), data };
+                this.buildImageTasks.show = true;
+            } catch (error) {
+                this.$message.error(error.message || '读取镜像构建配置失败');
+            }
         },
         async saveBuildGroup(){
-            const url = `/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/jobgroups`;
-            if(!this.buildGroup.enabled){
-                if(this.buildGroup.data){
-                    const res = await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/workloads`);
-                    if((res?.data?.items || []).some(item=>item?.metadata?.annotations?.['w7panel.com/jobgroup']==='image-build')){
-                        this.$message.warning('请先删除关联的构建任务，再关闭分组');
+            if (this.savingBuildGroup) return;
+            const { enabled, data, concurrency } = this.buildGroup;
+            const namespace = this.namespaceActive;
+            const url = getAppGroupApi();
+            const path = groupPath(namespace, 'image-build');
+            this.savingBuildGroup = true;
+            try {
+                if (!enabled && data) {
+                    const current = await getImageBuildGroup(k8sproxy, namespace);
+                    if (!current?.metadata?.uid || !current.metadata.resourceVersion || current.metadata.uid !== data.metadata.uid ||
+                        current.metadata.name !== data.metadata.name) {
                         this.buildGroup.enabled = true;
+                        this.$message.warning('分组已变化，请重新打开镜像构建');
                         return;
                     }
-                    await k8sproxy.delete(`${url}/image-build`);
+                    // The delete webhook checks live associations, before closing the queue.
+                    // Scheduling status can still contain resources that were just deleted.
+                    const { uid, resourceVersion } = current.metadata;
+                    await k8sproxy.delete(path, { noAlert: true, data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid, resourceVersion } } });
+                    this.buildGroup.data = null;
+                } else if (enabled) {
+                    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 100) {
+                        this.$message.warning('并发数量应为 1 到 100 的整数');
+                        return;
+                    }
+                    const group = data ? JSON.parse(JSON.stringify(data)) : newBatchGroup(namespace, 'image-build', '镜像构建');
+                    group.spec.scheduling = { ...group.spec.scheduling, queueingStrategy: 'StrictFIFO' };
+                    group.spec.scheduling.resourceLimits = { coveredResources: ['pods'], resources: { pods: String(concurrency) } };
+                    const result = data ? await k8sproxy.put(path, group) : await k8sproxy.post(url, group);
+                    this.buildGroup.data = result.data;
                 }
-                this.buildGroup.data = null;
-            }else{
-                const group = this.buildGroup.data || {apiVersion:'w7panel.com/v1alpha1',kind:'JobGroup',metadata:{name:'image-build',namespace:this.namespaceActive},spec:{}};
-                group.spec.queueingStrategy = 'StrictFIFO';
-                group.spec.resourceGroups = [{coveredResources:['pods'],resources:[{pods:String(this.buildGroup.concurrency)}]}];
-                const res = this.buildGroup.data ? await k8sproxy.put(`${url}/image-build`,group) : await k8sproxy.post(url,group);
-                this.buildGroup.data = res?.data || group;
+                this.$message.success('系统配置已保存');
+            } catch (error) {
+                if (!enabled && data) {
+                    this.buildGroup.enabled = true;
+                    this.$message.error(error.response?.data?.message || error.message || '关闭镜像构建失败');
+                } else if (!error.response || error.config?.noAlert) {
+                    this.$message.error(error.message || '保存镜像构建配置失败');
+                }
+            } finally {
+                this.savingBuildGroup = false;
             }
-            this.$message.success('系统配置已保存');
         },
         openImgorigin(){
             panelApi.get("/registry/registries",{noAlert:true}).then(res=>{

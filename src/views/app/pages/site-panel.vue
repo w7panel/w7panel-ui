@@ -28,14 +28,15 @@
                 </div>
                 <a-empty v-if="!selectedPod" :description="view === 'terminal' ? '暂无运行中的应用容器' : '暂无可查看日志的容器实例'" />
                 <div v-else-if="view === 'terminal' && container" class="site-panel-terminal">
-                    <web-shell :key="terminalKey" :show="true" :pod="podName" :namespace="namespace" :containerName="container" :type="shell" />
+                    <web-shell :key="terminalKey" :show="true" :pod="podName" :namespace="resourceNamespace" :containerName="container" :type="shell" />
                 </div>
-                <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="namespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
+                <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="resourceNamespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
             </template>
         </template>
     </main>
 </template>
 <script>
+import { groupPath } from '@/utils/appgroup';
 import AppFiles from './files.vue';
 import WebShell from '@/components/web-shell.vue';
 import PodLog from '@/components/pod-log.vue';
@@ -51,10 +52,11 @@ export default {
         view() { return this.$route.params.view; },
         group() { return this.$route.params.group; },
         namespace() { return typeof this.$route.query.namespace === 'string' ? this.$route.query.namespace : 'default'; },
+        resourceNamespace() { return this.application?.metadata?.namespace || this.namespace; },
         scopeKey() { return JSON.stringify([this.view, this.group, this.namespace]); },
         hasLoaded() { return this.loadedScope === this.scopeKey; },
         selectedPod() { return this.pods.find(pod => pod.metadata.name === this.podName); },
-        podKey() { return JSON.stringify([this.namespace, this.selectedPod?.metadata.uid || this.podName]); },
+        podKey() { return JSON.stringify([this.resourceNamespace, this.selectedPod?.metadata.uid || this.podName]); },
         terminalKey() {
             const status = this.selectedPod?.status?.containerStatuses?.find(item => item.name === this.container);
             return JSON.stringify([this.podKey, this.container, status?.containerID || '', this.shell]);
@@ -132,10 +134,10 @@ export default {
                     this.loadedScope = scope;
                     return;
                 }
-                const ns = encodeURIComponent(namespace), group = encodeURIComponent(groupName);
-                const appGroup = (await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${ns}/appgroups/${group}`, { noAlert: true })).data;
+                const appGroup = (await k8sproxy.get(groupPath(namespace, groupName), { noAlert: true })).data;
                 const main = (appGroup.status?.items || []).filter(item => item.kind === 'Deployment' && item.name === groupName);
                 if (main.length !== 1) throw new Error('未找到唯一的站点主应用');
+                const ns = encodeURIComponent(main[0].namespace || namespace);
                 const application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main[0].name)}`, { noAlert: true })).data;
                 const { data } = await k8sproxy.get(`/api/v1/namespaces/${ns}/pods`, { params: { labelSelector: sitePodSelector(application) }, noAlert: true });
                 if (requestId !== this.requestId) return;

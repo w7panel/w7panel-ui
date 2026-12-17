@@ -42,6 +42,10 @@ export interface AppGroupUninstallResult {
     plan: AppGroupUninstallPlan;
 }
 
+export function getAppGroupTitle(group: any) {
+    return group?.spec?.info?.title || group?.spec?.info?.name || logicalGroupName(group);
+}
+
 export function getAppGroupIdentifie(group: any) {
     return group?.spec?.identifie || group?.metadata?.labels?.['w7panel.com/identifie'] || '';
 }
@@ -58,12 +62,12 @@ export function getAppGroupApplicationType(appGroup: any) {
     return appGroup?.metadata?.labels?.[APP_GROUP_ADDON_TYPE_LABEL] || '';
 }
 
-export async function listAppGroupsByType(client: any, namespace: string, type: string) {
+export async function listAppGroupsByType(client: any, type: string) {
     const key = APP_GROUP_ADDON_TYPE_LABEL;
     const dedicated = [TRADITION_APPLICATION_TYPE, SYSTEM_IMAGE_APPLICATION_TYPE, CLOUD_DESKTOP_APPLICATION_TYPE];
     const labelSelector = type ? `${key}=${type}` : `${key} notin (${dedicated.join(',')})`;
-    const page = await client.get(getAppGroupApi(namespace), { params: { labelSelector } });
-    return (page?.data?.items || []).filter((group: any) => !isPluginAppGroup(group));
+    const page = await client.get(getAppGroupApi(), { params: { labelSelector: GROUP_NAMESPACE_LABEL + '=default,' + labelSelector } });
+    return (page?.data?.items || []).filter((group: any) => !isBatchGroup(group) && !isPluginAppGroup(group));
 }
 
 export function getAppGroupListRouteName(appGroupOrApplicationType: any) {
@@ -97,10 +101,11 @@ export function isPluginAppGroup(appGroup: any) {
 }
 
 export function appGroupDependsOn(appGroup: any, target: any) {
-    const targetNamespace = target?.metadata?.namespace || DEFAULT_APP_GROUP_NAMESPACE;
-    const targetName = target?.metadata?.name || '';
+    const targetNamespace = target?.metadata?.labels?.[GROUP_NAMESPACE_LABEL] || target?.metadata?.namespace || DEFAULT_APP_GROUP_NAMESPACE;
+    const targetName = logicalGroupName(target);
     return (appGroup?.spec?.dependencies || []).some((dependency: any) => {
         const dependencyNamespace = dependency?.namespace
+            || appGroup?.metadata?.labels?.[GROUP_NAMESPACE_LABEL]
             || appGroup?.metadata?.namespace
             || DEFAULT_APP_GROUP_NAMESPACE;
         return dependencyNamespace === targetNamespace
@@ -116,8 +121,35 @@ export function filterAppGroupWorkloadItems(items: any[] = []) {
     return items.filter(isAppGroupWorkloadItem);
 }
 
-function getAppGroupApi(namespace: string) {
-    return `/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/appgroups`;
+export const GROUP_NAMESPACE_LABEL = 'w7panel.com/namespace';
+
+export function getAppGroupApi() {
+    return '/apis/w7panel.com/v1alpha1/appgroups';
+}
+
+export function isBatchGroup(group: any) {
+    return group?.metadata?.labels?.['w7panel.com/resource-type'] === 'batch';
+}
+
+export function clusterGroupName(namespace: string, name: string) {
+    if(!namespace || namespace === 'default') return name;
+    const prefix = 'w7ns.' + namespace + '.';
+    return name.startsWith(prefix) ? name : prefix + name;
+}
+
+export function logicalGroupName(group: any) {
+    const name = group?.metadata?.name || '';
+    const namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL];
+    const prefix = 'w7ns.' + namespace + '.';
+    return namespace && namespace !== 'default' && name.startsWith(prefix) ? name.slice(prefix.length) : name;
+}
+
+export function groupPath(namespace: string, name: string) {
+    return getAppGroupApi() + '/' + encodeURIComponent(clusterGroupName(namespace, name));
+}
+
+export function groupListPath(namespace: string) {
+    return getAppGroupApi() + '?labelSelector=' + encodeURIComponent(GROUP_NAMESPACE_LABEL + '=' + (namespace || 'default'));
 }
 
 function getErrorStatus(error: any) {
@@ -152,7 +184,7 @@ async function loadAppGroup(k8sClient: any, namespace: string, name: string, sig
     throwIfAborted(signal);
     try {
         const response = await k8sClient.get(
-            `${getAppGroupApi(namespace)}/${encodeURIComponent(name)}`,
+            groupPath(namespace, name),
             { noAlert: true, signal },
         );
         return response?.data || null;
@@ -169,23 +201,23 @@ async function loadReverseDependentAppGroups(
     signal?: AbortSignal,
 ) {
     throwIfAborted(signal);
-    const targetName = target?.metadata?.name || '';
+    const targetName = logicalGroupName(target);
     if(!targetName){return []}
     const response = await k8sClient.get(
-        getAppGroupApi(namespace),
-        { noAlert: true, signal },
+        getAppGroupApi(),
+        { noAlert: true, signal, params: { labelSelector: GROUP_NAMESPACE_LABEL + '=' + namespace } },
     );
     return (response?.data?.items || []).filter((candidate: any) => (
-        candidate?.metadata?.name !== targetName
+        logicalGroupName(candidate) !== targetName
         && appGroupDependsOn(candidate, target)
     ));
 }
 
 function toUninstallPlanItem(resource: any): AppGroupUninstallPlanItem {
-    const name = resource?.metadata?.name || '';
+    const name = logicalGroupName(resource);
     return {
         name,
-        title: resource?.spec?.title || resource?.metadata?.annotations?.title || name,
+        title: getAppGroupTitle(resource),
         resource,
     };
 }
@@ -217,7 +249,7 @@ async function createAppGroupUninstallPlan(
             dependentAppGroups.sort((a: any, b: any) => String(a?.metadata?.name || '')
                 .localeCompare(String(b?.metadata?.name || '')));
             for(const dependent of dependentAppGroups){
-                const dependentName = dependent?.metadata?.name || '';
+                const dependentName = logicalGroupName(dependent);
                 if(dependentName){await visit(dependentName)}
             }
             items.push(toUninstallPlanItem(resource));
@@ -285,8 +317,10 @@ export async function uninstallAppGroup(
                     await options.deleteItem(item, choice);
                 }else{
                     await k8sClient.delete(
-                        `${getAppGroupApi(resolvedNamespace)}/${encodeURIComponent(item.name)}`,
-                        { noAlert: true, signal: options.signal },
+                        groupPath(resolvedNamespace, item.name),
+                        { noAlert: true, signal: options.signal, data: {
+                            apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: item.resource.metadata.uid },
+                        } },
                     );
                 }
             } catch(error) {
@@ -299,4 +333,46 @@ export async function uninstallAppGroup(
         }
     }
     return { cancelled: false, deletedNames, plan };
+}
+
+export function newBatchGroup(namespace: string, name: string, title = name) {
+    return {
+        apiVersion: 'w7panel.com/v1alpha1',
+        kind: 'AppGroup',
+        metadata: { name: clusterGroupName(namespace, name), labels: { [GROUP_NAMESPACE_LABEL]: namespace, 'w7panel.com/resource-type': 'batch' } },
+        spec: {
+            source: 'local', identifie: name, info: { name, title },
+        },
+    };
+}
+
+export async function getImageBuildGroup(client: any, namespace: string) {
+    const name = 'image-build';
+    try {
+        const { data } = await client.get(groupPath(namespace, name), { noAlert: true });
+        const meta = data?.metadata;
+        if (meta?.name !== clusterGroupName(namespace, name) || meta.labels?.[GROUP_NAMESPACE_LABEL] !== namespace) {
+            throw new Error('镜像构建分组名称或归属空间不匹配');
+        }
+        if (meta.deletionTimestamp) throw new Error('镜像构建分组正在删除，请稍后再试');
+        if (data.spec?.scheduling?.queueingStrategy !== 'StrictFIFO' || !data.spec.scheduling.resourceLimits?.resources?.pods) {
+            throw new Error('镜像构建分组名称已被占用');
+        }
+        return data;
+    } catch (error) {
+        if (getErrorStatus(error) === 404) return null;
+        throw error;
+    }
+}
+
+export function jobResult(job: any) {
+    const terminal = job.status?.conditions?.find((condition: any) =>
+        condition.status === 'True' && ['Complete', 'Failed'].includes(condition.type));
+    const suspend = !terminal && !!job.spec?.suspend;
+    const status_success = terminal ? terminal.type === 'Complete' :
+        !suspend && !job.status?.active && job.status?.succeeded >= (job.spec?.completions ?? 1);
+    if (status_success) return { suspend, status_success, status_class: 'c-green', status_text: '成功' };
+    if (terminal) return { suspend, status_success, status_class: 'c-red', status_text: '失败' };
+    const status_text = suspend ? '挂起' : (job.status?.active ? '运行中' : '待调度');
+    return { suspend, status_success, status_class: 'c-99', status_text };
 }

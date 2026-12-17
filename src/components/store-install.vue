@@ -328,6 +328,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
 import { k8sproxy } from '@/utils/api';
@@ -950,7 +951,7 @@ export default {
             }
         },
         getAppgroups(){
-            return k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups').then(res=>{
+            return k8sproxy.get(groupListPath(this.namespaceActive)).then(res=>{
                 let items = res?.data?.items || [];
                 let o = {};
                 items.map(i=>{
@@ -959,7 +960,7 @@ export default {
                     o[identifie] = o[identifie] || [];
                     o[identifie].push({
                         name: i.metadata?.name,
-                        title: i.spec?.title || i.metadata?.name,
+                        title: getAppGroupTitle(i),
                     });
                 });
                 this.rpList = o;
@@ -968,11 +969,11 @@ export default {
         },
         async getInfo(reinstall = false){
             if((!this.path||this.path=='undefined') && this.$route.query.completeName){
-                let {data} = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+this.$route.query.completeName);
+                let {data} = await k8sproxy.get(groupPath(this.namespaceActive, this.$route.query.completeName));
                 this.info = {
                     ...this.info,
-                    title: data?.spec?.title,
-                    icon: data?.spec?.logo,
+                    title: getAppGroupTitle(data),
+                    icon: data?.spec?.info?.icon,
                 }
                 if(!this.is_component && !this.$route.query.domain){
                     let domain_apps = [];
@@ -984,7 +985,7 @@ export default {
                 }
                 this.identifie = getAppGroupIdentifie(data);
                 this.setAppManifestType(data);
-                this.path = data.spec.zpkUrl;
+                this.path = data.spec.install?.zpkUrl;
                 this.releaseName = this.$route.query.completeName;
                 return true;
             }
@@ -1353,7 +1354,7 @@ export default {
             this.form.ingressclass = this.ingressclassList?.[0] || '';
         },
         // updateRelease(){
-        //     k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+this.releaseName,{loading:true}).then(async res=>{
+        //     k8sproxy.get(groupPath(this.namespaceActive, this.releaseName),{loading:true}).then(async res=>{
         //         let apps = res?.data?.status?.items || [];
         //         useLoadingStore().loading = true;
         //         for(let i in apps){
@@ -1834,7 +1835,7 @@ export default {
             if(!params.reinstall && !this.crdNotice.upgrade && !this.form.forms.some(item=>item.isUpgrade)) return {};
             const namespace = encodeURIComponent(params.namespace);
             const name = params.releaseName.toLowerCase().replaceAll('_','-');
-            const group = await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${namespace}/appgroups/${encodeURIComponent(name)}`, {noAlert:true})
+            const group = await k8sproxy.get(groupPath(namespace, name), {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
             const annotations = group?.metadata?.annotations;
             const groupId = annotations?.['w7panel.com/install-id'];
@@ -1928,7 +1929,7 @@ export default {
                     return;
                 }
                 this.appGroup = name;
-                const res = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+name, {noAlert:true});
+                const res = await k8sproxy.get(groupPath(this.namespaceActive, name), {noAlert:true});
                 if(!isCurrent()) return;
                 const source = res?.data?.metadata?.annotations?.['w7panel.com/addon-record'];
                 if(!reference && source){
@@ -1941,7 +1942,7 @@ export default {
                     if(!isCurrent()) return;
                 }
                 this.setAppManifestType(res?.data);
-                this.isHelm = res?.data?.spec?.isHelm;
+                this.isHelm = res?.data?.spec?.install?.isHelm;
                 // Install 先更新，AppGroup 的部署明细可能仍属于上一次执行。
                 const groupId = res.data?.metadata?.annotations?.['w7panel.com/install-id'];
                 const installId = installation?.status?.installId;

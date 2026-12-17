@@ -113,6 +113,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupListPath } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 import { panelApi } from '@/utils/api';
@@ -192,14 +193,14 @@ export default {
         },
         getAllAgent(){
 
-            const groupsPromise = k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups').then(async res=>{
+            const groupsPromise = k8sproxy.get(groupListPath(this.namespaceActive)).then(async res=>{
                 let allGroup = [];
                 let allAppList = {};
-                let list = (res?.data?.items || []).filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
+                let list = (res?.data?.items || []);
                 list.map(item=>{
                     allGroup.push({
                         name: item.metadata.name,
-                        title: item?.spec?.title || item.metadata.name,
+                        title: getAppGroupTitle(item),
                     })
                     allAppList[item.metadata.name] = [];
                 })

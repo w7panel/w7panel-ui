@@ -1,8 +1,9 @@
+import { groupPath } from '@/utils/appgroup';
 // Manager availability is an independent management check, never a workload dependency.
 export async function checkApplicationManager(client, manager) {
  const namespace=manager.namespace||'default'
  try {
-  const {data}=await client.get(`/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/appgroups/${encodeURIComponent(manager.appgroup)}`,{noAlert:true})
+  const {data}=await client.get(groupPath(namespace, manager.appgroup),{noAlert:true})
   if(data.metadata?.deletionTimestamp)return {state:'deleting',message:'配套管理应用正在删除，请联系创始人处理。'}
   if(!data.status?.ready||data.status?.deployStatus!=='deployed'||data.status?.isZeroReplicas)return {state:'pending',message:'配套管理应用尚未就绪，请稍后重试或联系创始人。'}
   return {state:'ready',message:''}

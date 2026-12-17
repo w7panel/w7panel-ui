@@ -113,6 +113,7 @@
 </template>
 
 <script>
+import { groupPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 
@@ -174,7 +175,7 @@ export default {
     },
     methods: {
         async testInstall(){
-            return k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/vgpu-hami',{noAlert:true}).then(res=>{
+            return k8sproxy.get(groupPath(this.namespaceActive, 'vgpu-hami'),{noAlert:true}).then(res=>{
                 this.isInstall = true;
             }).catch(()=>{})
         },

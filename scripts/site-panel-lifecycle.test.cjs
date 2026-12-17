@@ -5,8 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const Vue = require('vue');
-const { compile } = require('@vue/compiler-dom');
-const { parse } = require('@vue/compiler-sfc');
+const { compile } = require(require.resolve('@vue/compiler-dom', { paths: [path.dirname(require.resolve('vue/package.json'))] }));
+const { parse } = require('vue/compiler-sfc');
 const root = path.resolve(__dirname, '..');
 
 function load(relative, dependencies = {}) {
@@ -40,7 +40,7 @@ function mountPanel(view) {
     const state = { pods: [pod()], requests: [], blocked: null, exits: [], closes: 0, streams: 0, aborts: 0 };
     const api = { async get(url) {
         state.requests.push(url);
-        if (url.includes('/appgroups/')) return { data: { status: { items: [{ kind: 'Deployment', name: url.split('/').pop() }] } } };
+        if (url.includes('/appgroups/')) return { data: { status: { items: [{ kind: 'Deployment', name: url.split('/').pop().replace(/^w7ns\.tenant\./, '') }] } } };
         if (url.includes('/deployments/')) return { data: { spec: { selector: { matchLabels: { app: 'site' } }, template: { spec: { containers: [{ name: 'web' }, { name: 'sidecar' }] } } } } };
         if (url.endsWith('/pods')) {
             const block = state.blocked;
@@ -61,7 +61,7 @@ function mountPanel(view) {
     log.methods.streamLog = function () { state.streams++; this.controller = { abort: () => state.aborts++ }; };
     log.render = () => Vue.h('div', { ref: 'terminal' });
     const loaded = load('src/views/app/pages/site-panel.vue', {
-        '@/utils/site-panel': helpers, '@/utils/api': { k8sproxy: api },
+        '@/utils/appgroup': load('src/utils/appgroup.ts').exports, '@/utils/site-panel': helpers, '@/utils/api': { k8sproxy: api },
         '@/components/web-shell.vue': { default: shell }, '@/components/pod-log.vue': { default: log },
     });
     const component = loaded.exports.default;
