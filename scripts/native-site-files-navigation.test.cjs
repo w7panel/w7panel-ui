@@ -11,12 +11,12 @@ const { createRouter, createMemoryHistory } = require('vue-router');
 
 const root = path.resolve(__dirname, '..');
 const defaultMocks = new Proxy({ __esModule: true, default: {} }, { get: (value, key) => key in value ? value[key] : () => {} });
-function component(filename, mocks = {}) {
+function component(filename, mocks = {}, globals = {}) {
   const source = fs.readFileSync(path.join(root, filename), 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
   const exports = {};
   vm.runInNewContext(code, { exports, require: name => mocks[name] || defaultMocks,
-    window: { location: { origin: 'http://panel.test' } }, localStorage: { setItem() {} }, URL,
+    window: { location: { origin: 'http://panel.test' } }, localStorage: { setItem() {} }, URL, ...globals,
   });
   return exports.default;
 }
@@ -435,4 +435,79 @@ test('terminal menu selects the main workload from resource overview and keeps a
   context.$route.params = { group: 'site', kind: 'deployments', id: 'worker' };
   detail.methods.changeKey.call(context, 'app-detail-pod-webshell');
   assert.equal(visits[1].params.id, 'worker');
+});
+
+test('container list opens the selected workload terminal with a one-time launch', () => {
+  const { openWs } = component('src/views/app/pages/pod.vue', {}, { performance: { timeOrigin: 42 } }).methods;
+  const visits = [];
+  const params = { group: 'site', kind: 'statefulsets', id: 'worker' };
+  const context = {
+    webshell: 'true', $route: { params }, $router: { push: target => visits.push(target) },
+  };
+  const row = { name: 'worker-1', namespace: 'tenant', status: 'RUNNING' };
+  openWs.call(context, row);
+  assert.equal(visits[0].name, 'app-detail-pod-webshell');
+  assert.equal(visits[0].params, params);
+  assert.deepEqual({ ...visits[0].query }, { pod: 'worker-1', namespace: 'tenant' });
+  assert.equal(visits[0].state.podTerminalLaunch, 42);
+  openWs.call(context, { ...row, status: 'PENDING' });
+  openWs.call({ ...context, webshell: 'false' }, row);
+  assert.equal(visits.length, 1);
+});
+
+test('only the current navigation can launch the requested Pod after concurrent workload reads', async () => {
+  const first = deferred();
+  const current = deferred();
+  const history = { state: { podTerminalLaunch: 42, position: 2 }, replaceState(value) { history.state = value; } };
+  const next = [];
+  const terminal = component('src/views/app/pages/pod-webshell.vue', {
+    '@/utils/auth': { getWebshell: () => 'true' },
+    '@/utils/pod-terminal': { TUI_ANNOTATION: 'app.w7panel.com/tui', hasTuiCommand: value => typeof value === 'string' && !!value.trim() },
+    '@/utils/site-panel': { sitePodSelector: () => 'app=worker', sitePanelPods: items => items, siteTerminalContainers: () => ['web'] },
+    '@/utils/api': { k8sproxy: { get: (url, options) => {
+      assert.equal(url, '/api/v1/namespaces/tenant/pods');
+      assert.equal(options.params.labelSelector, 'app=worker');
+      return next.shift();
+    } } },
+  }, { window: { history }, performance: { timeOrigin: 42 } });
+  const annotated = { metadata: { name: 'worker-1', annotations: { 'app.w7panel.com/tui': 'echo ready' } } };
+  const unavailable = { metadata: { name: 'worker-2' } };
+  const context = {
+    ...terminal.data(), ...terminal.methods, namespace: 'tenant', $route: { query: { pod: 'worker-1' } },
+  };
+  Object.defineProperty(context, 'pod', { get: () => terminal.computed.pod.call(context) });
+  const launches = [];
+  context.$nextTick = consume => {
+    launches.push([context.podName, terminal.computed.initialMode.call(context)]);
+    consume();
+  };
+  next.push(first.promise, current.promise);
+  terminal.created.call(context);
+  const newerRead = context.load();
+  assert.equal(history.state.podTerminalLaunch, null);
+  assert.equal(history.state.position, 2);
+  first.resolve({ data: { items: [unavailable] } });
+  await settle();
+  assert.equal(context.loading, true);
+  assert.equal(launches.length, 0);
+  current.resolve({ data: { items: [unavailable, annotated] } });
+  await newerRead;
+  assert.deepEqual(launches, [['worker-1', 'tui']]);
+
+  // Reloading or following the history entry preserves selection without launching.
+  history.state.podTerminalLaunch = 41;
+  next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
+  context.loadRoute();
+  await settle();
+  assert.equal(context.podName, 'worker-1');
+  assert.equal(context.autoStart, false);
+  assert.equal(terminal.computed.initialMode.call(context), undefined);
+  assert.equal(launches.length, 1);
+
+  history.state.podTerminalLaunch = 42;
+  next.push(Promise.resolve({ data: { items: [unavailable] } }));
+  context.loadRoute();
+  await settle();
+  assert.equal(context.podName, 'worker-2');
+  assert.equal(launches.length, 1);
 });

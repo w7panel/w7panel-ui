@@ -121,7 +121,7 @@
                                         </a-button>
                                     </a-tooltip>
                                     <a-tooltip v-if="record.tui" content="终端 TUI 交互">
-                                        <a-button type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, true)">
+                                        <a-button type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record)">
                                             <template #icon>
                                                 <span class="tui-icon"><icon-code-square /><icon-plus class="tui-icon-plus" /></span>
                                             </template>
@@ -248,12 +248,6 @@
             <pods-charts v-if="charts.show" :list="selectedKeys"></pods-charts>
         </a-drawer> -->
 
-        <a-modal title="终端 TUI 交互" :visible="!!tuiPod" width="min(1000px, 95vw)" :footer="false"
-            :mask-closable="false" :popup-container="$popupContainer" @cancel="tuiPod = null">
-            <pod-terminal v-if="tuiPod" :pod="tuiPod" :namespace="tuiPod.metadata.namespace" initial-mode="tui"
-                auto-start style="min-height: min(540px, 65vh)" />
-        </a-modal>
-
         <podLog :show="logCpn.show" :data="logCpn.data" @close="logCpn.show=false;"></podLog>
     </a-spin>
 </template>
@@ -268,8 +262,8 @@ import yamlDrawer from '@/components/yaml-drawer.vue';
 // import '@xterm/xterm/css/xterm.css';
 // import { FitAddon } from '@xterm/addon-fit';
 
-import PodTerminal from '@/components/pod-terminal.vue';
-import { TUI_ANNOTATION } from '@/utils/pod-terminal';
+import { TUI_ANNOTATION, hasTuiCommand } from '@/utils/pod-terminal';
+import { sitePodSelector } from '@/utils/site-panel';
 import podsCharts from '@/components/pods-charts.vue';
 import podLog from '@/components/pod-log.vue';
 import { getToken,getUserInfo } from '@/utils/auth';
@@ -329,7 +323,6 @@ export default {
             debug: false,
             permission: [],
             webshell: '',
-            tuiPod: null,
 
             statusController: null,
             watchController: null,
@@ -341,7 +334,7 @@ export default {
         this.webshell = getWebshell();
         this.permission = getPermission() || [];
         this.debug = getUserInfo()?.['w7.cc/debug']=='true';
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.userInfo = getUserInfo();
         this.getList();
     },
@@ -357,7 +350,7 @@ export default {
         this.stopRequestStatus();
         this.stopWatch();
     },
-    components: {yamlDrawer,podsCharts,podLog,PodTerminal},
+    components: {yamlDrawer,podsCharts,podLog},
     methods: {
         onekeyCopy(text){
             var textarea = document.createElement('textarea');
@@ -418,8 +411,17 @@ export default {
                 this.loading = false;
                 return;
             }
-            let selector = this.data?.spec?.selector?.matchLabels || {};
-            let label = Object.keys(selector).map(key=>`${key}=${selector[key]}`).join(',');
+            let label;
+            try {
+                label = sitePodSelector(this.data);
+            } catch (error) {
+                this.stopWatch();
+                this.list = [];
+                this.nativeList = [];
+                this.loading = false;
+                this.$message.error(error.message);
+                return;
+            }
             if(this.watchController && this.watchLabel === label){
                 return;
             }
@@ -590,7 +592,7 @@ export default {
                 initContainers: item?.spec?.initContainers || [],
                 containerStatuses: containerStatuses,
                 containerName: item?.spec?.containers?.[0]?.name,
-                tui: Object.prototype.hasOwnProperty.call(item?.metadata?.annotations || {}, TUI_ANNOTATION) ? item : null,
+                tui: hasTuiCommand(item?.metadata?.annotations?.[TUI_ANNOTATION]),
                 creationTimestamp: window.formatDate(item?.metadata?.creationTimestamp),
                 hostIp: item?.status?.hostIP,
                 podIps: podips.join(' , '),
@@ -808,16 +810,14 @@ export default {
         //         this.openDialog();
         //     })
         // },
-        openWs(row, tui = false){
+        openWs(row){
             if (row.status !== 'RUNNING' || this.webshell !== 'true') return;
-            const params = new URLSearchParams({ pod: row.name, namespace: row.namespace });
-            if (tui) {
-                this.tuiPod = row.tui;
-                return;
-            }
-            params.set('setup', '1');
-            const origin = this.inMicro ? window.microApp?.getData()?.originUrl || '' : '';
-            window.open(origin.replace(/\/$/, '') + '/fp/pod-webshell?' + params, '_blank', 'noopener');
+            return this.$router.push({
+                name: 'app-detail-pod-webshell',
+                params: this.$route.params,
+                query: { namespace: row.namespace || this.namespaceActive, pod: row.name },
+                state: { podTerminalLaunch: performance.timeOrigin },
+            });
         },
         getEvents(row){
             this.eventLs = [];

@@ -67,8 +67,12 @@ fi
 [ "$?" -eq 0 ] || tmux -L "$1" has-session -t =terminal
 `;
 
+export function hasTuiCommand(annotation: unknown): annotation is string {
+    return typeof annotation === 'string' && !!annotation.trim();
+}
+
 export function tuiPaneCommand(annotation: string) {
-    if (!annotation.trim()) return '';
+    if (!hasTuiCommand(annotation)) return '';
     // This argument is parsed only by the shell in the target tmux pane.
     const run = '"$SHELL" -c "$1"; result=$?; if [ "$result" -ne 0 ]; then printf "\\nTUI command exited (%s)\\n" "$result"; fi; exec "$SHELL" -i';
     return `/bin/sh -c ${quote(run)} sh ${quote(annotation)}`;

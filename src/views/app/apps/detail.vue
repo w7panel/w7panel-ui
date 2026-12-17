@@ -477,7 +477,7 @@ export default {
             return !!getSiteFilesMenu(this.$route, this.getFlatMicroMenus());
         },
         nativeWorkloadKey(){
-            if(!['app-detail-files', 'app-detail-pod-webshell'].includes(this.$route.name)){ return ''; }
+            if(!['app-detail-files', 'app-detail-pod', 'app-detail-pod-webshell'].includes(this.$route.name)){ return ''; }
             return JSON.stringify([this.entryGroup, this.$route.params.kind, this.$route.params.id]);
         },
         nativePageData(){

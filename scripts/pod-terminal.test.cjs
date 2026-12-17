@@ -76,6 +76,15 @@ test('cancelling detection prevents installation on the previous target', async 
     assert.equal(commands.length, 1);
 });
 
+test('TUI commands require a non-blank string annotation', () => {
+    const { helpers } = harness();
+    assert.equal(helpers.hasTuiCommand('  echo ready  '), true);
+    for (const value of [undefined, '', ' \t', true]) {
+        assert.equal(helpers.hasTuiCommand(value), false);
+        assert.equal(helpers.tuiPaneCommand(value), '');
+    }
+});
+
 test('CLI resolves bash then sh and an empty container selects the first', t => {
     const { helpers } = harness();
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'p-cli-'));
