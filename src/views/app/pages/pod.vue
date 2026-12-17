@@ -115,12 +115,12 @@
                                     </span>
                                 </a-tooltip>
                                 <a-tooltip v-if="webshell === 'true'" content="终端命令">
-                                    <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
+                                    <a-button class="pod-terminal-action" type="text" size="mini" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
                                         <template #icon><icon-code-square /></template>
                                     </a-button>
                                 </a-tooltip>
                                 <a-tooltip v-if="webshell === 'true' && record.tui" content="终端 TUI 交互">
-                                    <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
+                                    <a-button class="pod-terminal-action" type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
                                         <template #icon>
                                             <svg class="arco-icon arco-icon-code-square" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
                                                 <path d="M23.071 17 16 24.071l7.071 7.071m9.001-14.624-4.14 15.454" />
