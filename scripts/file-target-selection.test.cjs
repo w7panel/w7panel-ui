@@ -22,7 +22,7 @@ function pod(name = 'site-pod', date = '2026-11-17T01:00:00Z') {
     ] } };
 }
 function harness({ resource = workload(), pods = [pod()], readError, readResource, component = true, origin = '', route = {},
-  targetContainer, targetPod, mounts } = {}) {
+  targetContainer, targetPod, targetPodUid, mounts } = {}) {
   const calls = [], errors = [], lists = [];
   const api = {
     k8sproxy: { async get(url, options) {
@@ -38,6 +38,8 @@ function harness({ resource = workload(), pods = [pod()], readError, readResourc
       assert.equal(url, '/pid');
       return { data: { podName: options.params.podName || 'node-agent', containerName: options.params.containerName || 'agent',
         namespace: options.params.namespace, pid: 42, pwd: '/', webdavUrl: '/webdav/42/', webdavToken: 'test-token' } };
+    }, async put(url, data) {
+      calls.push({ url, data: copy(data) });
     } },
   };
   const exports = {};
@@ -50,10 +52,10 @@ function harness({ resource = workload(), pods = [pod()], readError, readResourc
     },
   }, { filename });
   const definition = exports.default;
-  const ctx = { ...definition.data(), is_component: component, origin, data: resource, targetContainer, targetPod,
+  const ctx = { ...definition.data(), is_component: component, origin, data: resource, targetContainer, targetPod, targetPodUid,
     componentData: { namespace: 'tenant', kind: 'deployments', id: 'site', path: '%2Fwww%2Fwwwroot' },
     $route: { name: component ? 'site-panel' : 'app-detail-files', params: { kind: 'deployments', id: 'site' }, query: {}, hash: '', ...route },
-    $message: { error: message => errors.push(message) },
+    $message: { error: message => errors.push(message), success() {} },
     $emit() {},
   };
   for (const [name, method] of Object.entries(definition.methods)) ctx[name] = method.bind(ctx);
@@ -127,6 +129,12 @@ test('the selected container supplies its own mount directories and same-path Co
   assert.deepEqual(Array.from(state.ctx.mfDirs, dir => dir.mountPath), ['/worker']);
   assert.deepEqual(Array.from(state.ctx.mfList, file => file.mountPath), ['/config']);
   assert.equal(await state.ctx.getMfContent('/config'), 'worker');
+  Object.assign(state.ctx.authority, { row: { name: 'config', type: 'file', mf: '/config' }, chmod: '640' });
+  await state.ctx.changeAuthority();
+  assert.deepEqual(state.calls.find(call => call.url === '/mountfiles/chmod')?.data, {
+    name: 'site', namespace: 'tenant', apiVersion: 'apps/v1', kind: 'Deployment',
+    containerName: 'worker', path: '/config', mode: '640',
+  });
 });
 
 test('file access sends complete matchExpressions selectors instead of falling back to an empty selector', async () => {
@@ -199,6 +207,16 @@ test('a selected Pod that becomes unavailable cannot redirect file operations to
   assert.equal(pidReads(state).length, 0);
   assert.equal(state.lists.length, 0);
   assert.match(state.ctx.initializationError, /暂无可访问文件/);
+});
+
+test('reusing a selected Pod name with a different UID cannot redirect file operations', async () => {
+  const replacement = pod('selected');
+  replacement.metadata.uid = 'new-uid';
+  const state = harness({ component: false, pods: [replacement, pod()], targetPod: 'selected', targetPodUid: 'old-uid' });
+  await state.start();
+  assert.equal(pidReads(state).length, 0);
+  assert.equal(state.lists.length, 0);
+  assert.match(state.ctx.initializationError, /selected \/ web/);
 });
 
 test('node file access keeps the existing host PID request without requiring a workload selector', async () => {

@@ -1,19 +1,22 @@
 <template>
     <div>
         <app-files ref="files" :key="sessionKey" v-bind="$attrs" :data="data"
-            :target-container="lockedContainer || selectedContainer" :target-pod="selectedPod"
+            :target-container="lockedContainer || selectedContainer"
+            :target-pod="selectedPod?.name" :target-pod-uid="selectedPod?.uid"
             @workload-ready="loadedWorkload = $event" @instances-ready="setInstances">
             <template #targets="{ initializing }">
-                <div v-if="instances.length > 1" class="file-target-select file-pod-select">
+                <div v-if="instances.length > 1 || (instances.length && selectedPod && !currentPod)"
+                    class="file-target-select file-pod-select">
                     <span>容器实例</span>
-                    <a-select :model-value="currentPod" aria-label="容器实例" placeholder="请选择容器实例"
+                    <a-select :model-value="currentPod?.name" aria-label="容器实例" placeholder="请选择容器实例"
                         size="small" :disabled="initializing || confirmingSwitch" @change="switchPod">
-                        <a-option v-for="name in instances" :key="name" :value="name">{{ name }}</a-option>
+                        <a-option v-for="pod in instances" :key="pod.name" :value="pod.name">{{ pod.name }}</a-option>
                     </a-select>
                 </div>
                 <div v-if="!lockedContainer && containers.length > 1" class="file-target-select">
                     <span>容器</span>
-                    <a-select :model-value="selectedContainer || containers[0]" :disabled="confirmingSwitch" aria-label="容器"
+                    <a-select :model-value="selectedContainer || containers[0]"
+                        :disabled="(initializing && !currentPod) || confirmingSwitch" aria-label="容器"
                         size="small" @change="switchContainer">
                         <a-option v-for="name in containers" :key="name" :value="name">{{ name }}</a-option>
                     </a-select>
@@ -39,7 +42,7 @@ export default {
     props: ['data'],
     data() {
         return { selectedContainer: '', loadedWorkload: null, confirmingSwitch: false,
-            instances: [], currentPod: '', selectedPod: '' };
+            instances: [], currentPod: null, selectedPod: null };
     },
     computed: {
         lockedContainer() {
@@ -60,19 +63,19 @@ export default {
     watch: {
         sessionKey() {
             this.instances = [];
-            this.currentPod = '';
+            this.currentPod = null;
         },
         '$route.query.ip'() {
-            this.selectedPod = '';
+            this.selectedPod = null;
         },
         workloadKey() {
             this.selectedContainer = '';
-            this.selectedPod = '';
+            this.selectedPod = null;
             this.loadedWorkload = null;
         },
         lockedContainer() {
             this.selectedContainer = '';
-            this.selectedPod = '';
+            this.selectedPod = null;
         },
     },
     beforeRouteUpdate(to, from) {
@@ -81,15 +84,16 @@ export default {
         }
     },
     methods: {
-        setInstances({ names, current }) {
-            this.instances = names;
+        setInstances({ pods, current }) {
+            this.instances = pods;
             this.currentPod = current;
         },
         async switchPod(name) {
-            if (!this.instances.includes(name) || name === this.currentPod) return;
+            const pod = this.instances.find(item => item.name === name);
+            if (!pod || name === this.currentPod?.name) return;
             const session = this.sessionKey;
             if (await this.confirmTargetSwitch('实例') && session === this.sessionKey) {
-                this.selectedPod = name;
+                this.selectedPod = pod;
             }
         },
         async switchContainer(name) {
@@ -97,7 +101,7 @@ export default {
                 || name === (this.selectedContainer || this.containers[0])) return;
             const session = this.sessionKey;
             if (await this.confirmTargetSwitch('容器') && session === this.sessionKey) {
-                this.selectedPod = '';
+                this.selectedPod = this.currentPod || this.selectedPod;
                 this.selectedContainer = name;
             }
         },

@@ -581,7 +581,7 @@ import { compressFiles, extractFiles } from '@/api/cluster';
 const fileRouteName = 'app-detail-files';
 
 export default {
-    props: ['data','title','origin','ip','is_component','componentData','appList','compact','targetContainer','targetPod'],
+    props: ['data','title','origin','ip','is_component','componentData','appList','compact','targetContainer','targetPod','targetPodUid'],
     emits: ['workload-ready', 'instances-ready', 'refresh'],
     components: {},
     data(){
@@ -1288,6 +1288,7 @@ export default {
                             containerName,
                             creationTimestamp: item?.metadata?.creationTimestamp,
                             name: item?.metadata?.name,
+                            uid: item.metadata.uid,
                         }
                     }).filter(item=>item?.hostIp);
                 list.sort((a,b)=>(Date.parse(b.creationTimestamp) || 0) - (Date.parse(a.creationTimestamp) || 0));
@@ -1295,13 +1296,18 @@ export default {
                 if(this.filesDisposed){ return; }
                 const ip = this.$route.query.ip;
                 const target = this.targetPod
-                    ? list.find(item => item.name === this.targetPod)
+                    ? list.find(item => item.name === this.targetPod && (!this.targetPodUid || item.uid === this.targetPodUid))
                     : (ip && list.find(item => item.hostIp == ip)) || list[0];
-                this.$emit('instances-ready', { names: list.map(item => item.name), current: target?.name });
+                const pods = list.map(({ name, uid }) => ({ name, uid }));
+                this.$emit('instances-ready', { pods, current: pods.find(item => item.name === target?.name) });
                 return target;
             }).then(d=>{
                 if(this.filesDisposed){ return; }
-                if(!d || !d?.hostIp){ throw new Error('暂无可访问文件的运行中应用容器'); }
+                if(!d){
+                    throw new Error(this.targetPod
+                        ? `暂无可访问文件的运行中应用容器：${this.targetPod} / ${containerName}，请选择可用实例或容器`
+                        : '暂无可访问文件的运行中应用容器');
+                }
                 return panelApi.get('/pid',{
                     params:{
                         namespace: d.namespace,
@@ -3595,6 +3601,7 @@ export default {
                         namespace: this.appData.metadata.namespace,
                         apiVersion: this.appData.apiVersion,
                         kind: this.appData.kind,
+                        containerName: this.workloadContainerName,
                         path: this.authority.row.mf || this.getTransportPath(this.authority.row),
                         mode: this.authority.chmod,
                     });

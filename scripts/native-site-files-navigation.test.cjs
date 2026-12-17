@@ -247,6 +247,23 @@ test('multiple Pods can switch while the only container remains selected and hid
   assert.deepEqual(state.pidTargets, [['worker-pod', 'worker-container'], ['worker-pod-1', 'worker-container']]);
 });
 
+test('changing containers preserves a manually selected Pod and blocks switching during upload', async t => {
+  const state = await harness({ extraContainers: ['sidecar'], replicas: 2 });
+  t.after(() => state.app.unmount());
+  state.podSelector().$emit('change', 'worker-pod-1');
+  await settle();
+  state.current().upload.uploading = true;
+  state.selector().$emit('change', 'sidecar');
+  await settle();
+  assert.deepEqual(state.pidTargets.at(-1), ['worker-pod-1', 'worker-container']);
+  state.current().upload.uploading = false;
+  state.selector().$emit('change', 'sidecar');
+  await settle();
+  assert.deepEqual(state.pidTargets.at(-1), ['worker-pod-1', 'sidecar']);
+  assert.equal(state.lists.at(-1).pod, 'worker-pod-1');
+  assert.equal(state.podSelector().modelValue, 'worker-pod-1');
+});
+
 test('container switching isolates old file reads and protects the editor and permanent drafts', async t => {
   const slowList = deferred(), slowFile = deferred();
   const state = await harness({ extraContainers: ['sidecar'], getDirectory: (directory, vm) => (
