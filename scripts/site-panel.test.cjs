@@ -83,9 +83,15 @@ function terminalHarness(pod = terminalPod()) {
         if (url.endsWith('/pods')) return { data: { items: Array.isArray(pod) ? pod : [pod] } };
         throw new Error(`Unexpected GET ${url}`);
     } };
+    const terminalHelpers = {};
+    const terminalSource = fs.readFileSync(path.resolve(__dirname, '../src/utils/pod-terminal.ts'), 'utf8');
+    vm.runInNewContext(ts.transpileModule(terminalSource, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    }).outputText, { exports: terminalHelpers, require: () => ({}) });
     vm.runInNewContext(script, { exports: componentExport, require(name) {
         if (name === '@/utils/api') return { k8sproxy: api };
         if (name === '@/utils/site-panel') return exported;
+        if (name === '@/utils/pod-terminal') return terminalHelpers;
         return {};
     } }, { filename: sourceFilename });
     const component = componentExport.default;

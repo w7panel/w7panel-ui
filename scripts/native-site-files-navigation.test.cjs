@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const Vue = require('vue');
-const { createRenderer, nextTick } = Vue;
+const { createRenderer, h, nextTick } = Vue;
 const { compile } = require('@vue/compiler-dom');
 const { createRouter, createMemoryHistory } = require('vue-router');
 
@@ -20,9 +20,9 @@ function component(filename, mocks = {}) {
   });
   return exports.default;
 }
-function resource(name, kind = 'Deployment') {
+function resource(name, kind = 'Deployment', extraContainers = []) {
   return { kind, metadata: { name, namespace: 'tenant' }, spec: { template: { spec: {
-    containers: [{ name: `${name}-container`, volumeMounts: [] }],
+    containers: [`${name}-container`, ...extraContainers].map(name => ({ name, volumeMounts: [] })),
   } }, selector: { matchLabels: { app: name } } } };
 }
 function deferred() {
@@ -35,27 +35,30 @@ const nativeRoute = (name, directory = '/www/wwwroot', kind = 'deployments') => 
   `/app/appgroup/site/${kind}/${name}/files?do=__panel_site_files__&microapp=site-tool#path=${encodeURIComponent(encodeURIComponent(directory))}`
 );
 
-async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, pwd = '/' } = {}) {
+async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, getPid, extraContainers = [], pwd = '/' } = {}) {
   const resources = [], pods = [], mounts = [], instances = [], lists = [];
+  let selector, confirmation, fileMenu;
   const api = { async get(url, config) {
     if (url.includes('/pods')) {
       const selector = config.params.labelSelector;
       pods.push(selector);
       const name = selector.slice('app='.length);
+      const containers = [`${name}-container`, ...extraContainers].reverse();
       return { data: { items: [{ metadata: { name: `${name}-pod`, namespace: 'tenant' },
-        spec: { containers: [{ name: `${name}-container` }] }, status: { phase: 'Running', hostIP: '192.0.2.1',
-          containerStatuses: [{ name: `${name}-container`, containerID: `containerd://${name}`, state: { running: {} } }] },
+        spec: { containers: containers.map(name => ({ name })) }, status: { phase: 'Running', hostIP: '192.0.2.1',
+          containerStatuses: containers.map(name => ({ name, containerID: `containerd://${name}`, state: { running: {} } })) },
       }] } };
     }
     resources.push(url);
     if (getResource) return getResource(url);
     const kind = url.includes('/statefulsets/') ? 'StatefulSet' : 'Deployment';
-    return { data: resource(url.split('/').pop(), kind) };
+    return { data: resource(url.split('/').pop(), kind, extraContainers) };
   } };
   const panelApi = { async get(url, config) {
     assert.equal(url, '/pid');
-    return { data: { podName: config.params.podName, containerName: config.params.containerName, namespace: 'tenant',
-      pwd, pid: 1, webdavUrl: '/webdav/', webdavToken: 'token' } };
+    const data = { podName: config.params.podName, containerName: config.params.containerName, namespace: 'tenant',
+      pwd, pid: 1, webdavUrl: '/webdav/', webdavToken: 'token' };
+    return { data: getPid ? await getPid(data) : data };
   } };
   const file = component('src/views/app/pages/files.vue', { '@/utils/api': { k8sproxy: api, panelApi },
     '@/store': { useNamespaceStore: () => ({ namespace: 'tenant' }) },
@@ -72,9 +75,17 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
       return getDirectory ? getDirectory(directory, this) : [{ key: directory, name: directory, type: 'directory' }];
     },
   };
+  const filesRouteName = 'src/views/app/pages/files-route.vue';
+  const filesRoute = component(filesRouteName, { './files.vue': { __esModule: true, default: file } });
+  const template = fs.readFileSync(path.join(root, filesRouteName), 'utf8').match(/<template>([\s\S]*?)<\/template>/)[1];
+  filesRoute.render = new Function('Vue', compile(template, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
   const detail = component('src/views/app/apps/detail.vue', { '@/utils/api': { k8sproxy: api } });
   const history = createMemoryHistory();
-  const router = createRouter({ history, routes: [{ path: '/app/appgroup/:group/:kind/:id/files', name: 'app-detail-files', component: file }] });
+  const router = createRouter({ history, routes: [
+    { path: '/app/appgroup/:group/helm/detail', name: 'group-helm-detail', component: { render: () => null } },
+    { path: '/app/appgroup/:group/:kind/:id/files', name: 'app-detail-files', component: filesRoute },
+    { path: '/dialog/appgroup/:group/:kind/:id/files', name: 'dialog-files', component: filesRoute },
+  ] });
   await router.push(initialRoute || nativeRoute(initial, '/old'));
   let host;
   const renderer = createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
@@ -85,26 +96,184 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   const detailSource = fs.readFileSync(path.join(root, 'src/views/app/apps/detail.vue'), 'utf8');
   const nativeView = detailSource.match(/<router-view v-else-if=[^\n]+/)[0].replace('v-else-if=', 'v-if=');
   const render = new Function('Vue', compile(nativeView, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
+  const menuItem = detailSource.match(/<a-menu-item v-if="mainFileApp"[\s\S]*?<\/a-menu-item>/)[0];
+  const renderMenu = new Function('Vue', compile(menuItem, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
   const app = renderer.createApp({
-    data: () => ({ data: resource(initial, router.currentRoute.value.params.kind === 'statefulsets' ? 'StatefulSet' : 'Deployment'),
+    mixins: [{
+      data: () => ({ fileeditor: false, appStore: { hideMenu: false } }),
+      computed: { mainFileApp: detail.computed.mainFileApp },
+      watch: { '$route.name'(name, previous) { if (previous === 'group-helm-detail') this.dataDetail(); } },
+      methods: { findMenu() {}, handleAppMenuClick: detail.methods.handleAppMenuClick },
+    }],
+    data: () => ({ data: resource(initial, router.currentRoute.value.params.kind === 'statefulsets' ? 'StatefulSet' : 'Deployment', extraContainers),
       namespaceActive: 'tenant', dataRequestId: 0, microDisposed: false, isHelmPage: false, isSiteFilesPage: false, appname: '',
       identifie: 'site', applist: [], title: 'Site' }),
-    computed: Object.fromEntries(['entryGroup', 'nativeFileResourceKey', 'nativePageData']
+    computed: Object.fromEntries(['entryGroup', 'nativeWorkloadKey', 'nativePageData']
       .filter(name => detail.computed[name]).map(name => [name, detail.computed[name]])),
-    watch: detail.watch.nativeFileResourceKey ? { nativeFileResourceKey: detail.watch.nativeFileResourceKey } : {},
+    watch: detail.watch.nativeWorkloadKey ? { nativeWorkloadKey: detail.watch.nativeWorkloadKey } : {},
     methods: { dataDetail: detail.methods.dataDetail, openForm() {} },
     mounted() { host = this; },
-    render,
+    render() {
+      if (this.$route.name === 'group-helm-detail') return renderMenu.call(this, this);
+      if (this.$route.name === 'dialog-files') return h('main', [h(Vue.resolveComponent('router-view'))]);
+      return render.call(this, this);
+    },
   });
+  app.component('icon-folder', { render: () => null });
+  app.component('a-menu-item', {
+    mounted() { fileMenu = this; },
+    unmounted() { fileMenu = null; },
+    methods: { click() { host.handleAppMenuClick(this.$.vnode.key); } },
+    render() { return h('button', { onClick: this.click }, this.$slots.default()); },
+  });
+  app.component('a-select', {
+    emits: ['change'], props: ['modelValue', 'disabled'],
+    mounted() { selector = this; },
+    unmounted() { if (selector === this) selector = null; },
+    render() { return h('select', this.$slots.default()); },
+  });
+  app.component('a-option', { render() { return h('option', this.$slots.default()); } });
+  app.config.globalProperties.$modal = { confirm: options => { confirmation = options; } };
+  app.config.globalProperties.$message = { info() {}, warning() {} };
   app.use(router);
   app.mount({});
   await settle();
   return { app, router, history, host, resources, pods, mounts, lists, instances,
     current: () => instances[instances.length - 1],
+    selector: () => selector,
+    confirmation: () => confirmation,
+    fileMenu: () => fileMenu,
     async back() { router.back(); await settle(); },
     async forward() { router.forward(); await settle(); },
   };
 }
+
+test('resource overview opens the first application file manager and can switch its container', async t => {
+  const state = await harness({ initialRoute: '/app/appgroup/site/helm/detail', extraContainers: ['sidecar'] });
+  t.after(() => state.app.unmount());
+  const apps = [
+    { groupName: 'site', isHelm: true },
+    { groupName: 'another-group', kind: 'deployments', name: 'another-app' },
+    { groupName: 'site', kind: 'deployments', name: 'main-app' },
+    { groupName: 'site', kind: 'statefulsets', name: 'another-workload' },
+  ];
+  state.host.applist = apps;
+  await settle();
+  assert.equal(state.fileMenu(), undefined);
+  state.host.applist = [];
+  state.host.fileeditor = true;
+  await settle();
+  assert.equal(state.fileMenu(), undefined);
+  state.host.applist = apps;
+  await settle();
+
+  state.fileMenu().click();
+  await settle();
+  assert.equal(state.router.currentRoute.value.fullPath, '/app/appgroup/site/deployments/main-app/files?namespace=tenant');
+  assert.equal(state.resources.at(-1), '/apis/apps/v1/namespaces/tenant/deployments/main-app');
+  assert.equal(state.current().form.containerName, 'main-app-container');
+  state.selector().$emit('change', 'sidecar');
+  await settle();
+  assert.equal(state.current().form.containerName, 'sidecar');
+});
+
+test('file URLs default to the first declared container and hide the selector for explicit or single containers', async t => {
+  const state = await harness({ extraContainers: ['sidecar'], initialRoute: '/app/appgroup/site/deployments/worker/files?containerName=' });
+  t.after(() => state.app.unmount());
+  assert.equal(state.current().form.containerName, 'worker-container');
+  assert.equal(state.selector().modelValue, 'worker-container');
+
+  await state.router.push({ query: { containerName: 'sidecar' } });
+  await settle();
+  assert.equal(state.current().form.containerName, 'sidecar');
+  assert.equal(state.selector(), null);
+
+  await state.router.push({ query: { container: 'missing' } });
+  await settle();
+  assert.match(state.current().initializationError, /missing/);
+  assert.equal(state.current().form.containerName, '');
+  assert.equal(state.selector(), null);
+
+  await state.router.push({ query: {} });
+  await settle();
+  assert.equal(state.current().form.containerName, 'worker-container');
+  assert(state.selector());
+
+  const single = await harness();
+  t.after(() => single.app.unmount());
+  assert.equal(single.current().form.containerName, 'worker-container');
+  assert.equal(single.selector(), undefined);
+});
+
+test('container switching isolates old file reads and protects the editor and permanent drafts', async t => {
+  const slowList = deferred(), slowFile = deferred();
+  const state = await harness({ extraContainers: ['sidecar'], getDirectory: (directory, vm) => (
+    vm.form.containerName === 'sidecar' ? [{ name: 'sidecar-file', type: 'file' }] : slowList.promise
+  ) });
+  t.after(() => state.app.unmount());
+  const old = state.current();
+  old.readWebdavText = () => slowFile.promise;
+  await old.intoFile({ type: 'file', name: 'config', editable: true });
+  const tab = { modified: true };
+  old.file.openTabs = [tab];
+
+  state.selector().$emit('change', 'sidecar');
+  state.confirmation().onCancel();
+  await settle();
+  assert.equal(state.current(), old);
+  assert.equal(state.selector().modelValue, 'worker-container');
+  assert.equal(old.file.openTabs[0].modified, true);
+
+  const explicitNavigation = state.router.push({ query: { containerName: 'sidecar' } });
+  await settle();
+  state.confirmation().onCancel();
+  await explicitNavigation;
+  assert.equal(state.current(), old);
+  assert.equal(state.router.currentRoute.value.query.containerName, undefined);
+
+  old.mfEdit = true;
+  state.selector().$emit('change', 'sidecar');
+  await settle();
+  assert.equal(state.current(), old);
+  old.mfEdit = false;
+  old.savingFile = true;
+  state.selector().$emit('change', 'sidecar');
+  await settle();
+  assert.equal(state.current(), old);
+  old.savingFile = false;
+  state.selector().$emit('change', 'sidecar');
+  state.confirmation().onOk();
+  await settle();
+  assert.equal(state.current().form.containerName, 'sidecar');
+  assert.equal(state.router.currentRoute.value.query.containerName, undefined);
+  assert.equal(old.filesDisposed, true);
+  slowList.resolve([{ name: 'stale-file', type: 'file' }]);
+  slowFile.resolve('old content');
+  await settle();
+  assert.equal(old.file.dialog, false);
+  assert.equal(state.current().file.openTabs.length, 0);
+  assert.deepEqual(Array.from(state.current().fileList, item => item.name), ['sidecar-file']);
+});
+
+test('dialog file switching ignores a late PID and supports a locked URL', async t => {
+  const pending = deferred();
+  let oldPid;
+  const state = await harness({ extraContainers: ['sidecar'], initialRoute: '/dialog/appgroup/site/deployments/worker/files',
+    getPid: data => data.containerName === 'worker-container' ? (oldPid = data, pending.promise) : data });
+  t.after(() => state.app.unmount());
+  const old = state.current();
+  assert.equal(state.selector().modelValue, 'worker-container');
+  state.selector().$emit('change', 'sidecar');
+  await settle();
+  pending.resolve(oldPid);
+  await settle();
+  assert.equal(old.form.containerName, '');
+  assert.equal(state.current().form.containerName, 'sidecar');
+  await state.router.push({ query: { containerName: 'sidecar' } });
+  await settle();
+  assert.equal(state.current().form.containerName, 'sidecar');
+  assert.equal(state.selector(), null);
+});
 
 test('native file target changes remount only after matching workload data arrives', async t => {
   const pending = deferred();
@@ -244,4 +413,26 @@ test('a slow directory response is ignored and loading clears after the latest s
   await assert.rejects(request, /transport failed/);
   await settle();
   assert.equal(file.loading, false);
+});
+
+test('terminal menu selects the main workload from resource overview and keeps a selected child workload', () => {
+  const detail = component('src/views/app/apps/detail.vue');
+  const visits = [];
+  const context = {
+    namespaceActive: 'tenant', appname: 'helm-site',
+    $route: { params: { group: 'site' } },
+    $router: { push: target => visits.push(target) },
+    applist: [
+      { isHelm: true, key: 'helm-site' },
+      { kind: 'deployments', name: 'worker', key: 'deploymentsworker' },
+      { kind: 'deployments', name: 'site', key: 'deploymentssite' },
+    ],
+  };
+  detail.methods.changeKey.call(context, 'app-detail-pod-webshell');
+  assert.equal(visits[0].name, 'app-detail-pod-webshell');
+  assert.equal(visits[0].params.id, 'site');
+  assert.equal(visits[0].query.namespace, 'tenant');
+  context.$route.params = { group: 'site', kind: 'deployments', id: 'worker' };
+  detail.methods.changeKey.call(context, 'app-detail-pod-webshell');
+  assert.equal(visits[1].params.id, 'worker');
 });

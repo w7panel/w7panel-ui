@@ -72,7 +72,7 @@
                     </a-breadcrumb>
                 </div>
                 
-                <a-table :data="fileList" class="mt-20 filetable" :row-selection="rowSelection" v-model:selectedKeys="selectedKeys" :pagination="false">
+                <a-table :data="fileList" :loading="isInitializingFileList || loading" class="mt-20 filetable" :row-selection="rowSelection" v-model:selectedKeys="selectedKeys" :pagination="false">
                     <template #columns>
                         <a-table-column title="名称">
                             <template #cell="{ record }">
@@ -571,14 +571,15 @@ import { shell } from "@codemirror/legacy-modes/mode/shell"
 import { go } from "@codemirror/legacy-modes/mode/go"
 import { rust } from "@codemirror/legacy-modes/mode/rust"
 import { tags } from "@lezer/highlight"
-import { useNamespaceStore,useLoadingStore } from '@/store'
+import { useNamespaceStore } from '@/store'
 import { getToken } from '@/utils/auth';
 import { compressFiles, extractFiles } from '@/api/cluster';
 
 const fileRouteName = 'app-detail-files';
 
 export default {
-    props: ['data','title','origin','ip','is_component','componentData','appList','compact'],
+    props: ['data','title','origin','ip','is_component','componentData','appList','compact','targetContainer'],
+    emits: ['workload-ready', 'refresh'],
     components: {},
     data(){
         return {
@@ -599,6 +600,7 @@ export default {
             },
             selectedKeys: [],
             loading: false,
+            savingFile: false,
             
             contList: [],
             file:{
@@ -728,6 +730,7 @@ export default {
                 this.appData = this.data;
             }
             if(this.filesDisposed){ return; }
+            if(this.$route.name === 'dialog-files'){ this.$emit('workload-ready', this.appData); }
             this.getDataVm();
             await this.first();
             if(!this.filesDisposed){ this.getUserByWebDAV(); }
@@ -737,13 +740,13 @@ export default {
     },
     beforeUnmount() {
         this.filesDisposed = true;
-        if (this.editor) {
-            this.editor?.destroy();
-            this.editor = null;
-        }
+        this.doCloseEditor();
     },
     // components: { aShit },
     computed:{
+        workloadContainerName(){
+            return this.targetContainer || this.appData?.spec?.template?.spec?.containers?.[0]?.name;
+        },
         selectedRecord(){
             return this.fileList.find(f=>f.key===this.selectedKeys?.[0]) || null;
         },
@@ -789,6 +792,7 @@ export default {
             }
         },
         'form.path'(v,ov){
+            if(this.filesDisposed){ return; }
             // console.log(v);
             this.fileList = [];
             if(/\/\.(\/|$)/.test(v)){this.form.path = v.replace(/\/\.(\/|$)/,'$1') || '/'; return; }
@@ -877,7 +881,7 @@ export default {
         },
         async getMfContent(path){
             const mountPath = this.normalizeMountFilePath(path);
-            const res = await panelApi.get(`/mountfiles`, {params:{
+            const res = await panelApi.get(`/mountfiles`, {noAlert: true, params:{
                 name: this.appData.metadata.name,
                 namespace: this.appData.metadata.namespace,
                 apiVersion: this.appData.apiVersion,
@@ -886,6 +890,7 @@ export default {
             }});
             const mounts = res.data?.mounts || [];
             for(let idx=0; idx<mounts.length; idx++){
+                if(mounts[idx].containerName !== this.workloadContainerName){ continue; }
                 const files = mounts[idx]?.files || [];
                 const file = files.find(f=>this.normalizeMountFilePath(f.path) === mountPath);
                 if(file){
@@ -954,7 +959,7 @@ export default {
             if(typeof kind !== 'string' || !kind || typeof id !== 'string' || !id || !this.namespaceActive){
                 return Promise.reject(new Error('缺少文件管理工作负载信息'));
             }
-            return k8sproxy.get("/apis/apps/v1/namespaces/"+ encodeURIComponent(this.namespaceActive) +"/"+encodeURIComponent(kind)+"/"+encodeURIComponent(id) ).then(res=>{
+            return k8sproxy.get("/apis/apps/v1/namespaces/"+ encodeURIComponent(this.namespaceActive) +"/"+encodeURIComponent(kind)+"/"+encodeURIComponent(id), {noAlert: true}).then(res=>{
                 this.getFileWorkloadTarget(res?.data);
                 if(!this.filesDisposed){ this.appData = res.data; }
             })
@@ -967,8 +972,12 @@ export default {
                 || !data.kind || (expectedKind && `${data.kind.toLowerCase()}s` !== expectedKind)){
                 throw new Error('未获取到当前应用的有效工作负载信息');
             }
-            const containerName = data.spec?.template?.spec?.containers?.[0]?.name;
+            const containers = data.spec?.template?.spec?.containers;
+            const containerName = this.targetContainer || containers?.[0]?.name;
             if(typeof containerName !== 'string' || !containerName){ throw new Error('工作负载中未找到应用容器'); }
+            if(!containers?.some(container=>container.name === containerName)){
+                throw new Error(`工作负载中未找到容器 ${containerName}`);
+            }
             const selector = data.spec?.selector;
             if(!selector || typeof selector !== 'object' || Array.isArray(selector)){ throw new Error('未找到应用 Pod 选择器'); }
             const labels = [];
@@ -1041,6 +1050,7 @@ export default {
                     throw new Error(`HTTP ${response.status}`);
                 }
                 const data = await response.text();
+                if(this.filesDisposed){ return; }
                 if(data.includes('No such file') || data.includes('<!DOCTYPE') || data.includes('<html') || !data.includes(':') || data.length < 10){
                     console.warn('WebDAV returned invalid data for /etc/passwd');
                     return;
@@ -1259,7 +1269,7 @@ export default {
             const {labelSelector, containerName} = this.getFileWorkloadTarget();
             return k8sproxy.get("/api/v1/namespaces/"+ encodeURIComponent(this.namespaceActive) +"/pods",{
                 params: {labelSelector},
-                loading: true
+                noAlert: true,
             }).then(res=>{
                 let items = res?.data?.items || [];
                 let list = items.filter(item=>item?.metadata?.name && item.metadata.namespace === this.namespaceActive
@@ -1295,7 +1305,7 @@ export default {
                         containerName: d.containerName,
                         podName: d.name,
                     },
-                    loading: true,
+                    noAlert: true,
                 }).then(async res=>{
                     if(this.filesDisposed){ return; }
                     let origin = window.location.origin;
@@ -1361,27 +1371,18 @@ export default {
         },
         getDir(){
             let sendPropfindRequest = async (url)=>{
-                useLoadingStore().loading = true;
-                try {
-                    const response = await this.fetchWebdavUrl(url, {
-                        method: 'PROPFIND',
-                        headers: {
-                            'Content-Type': 'text/xml; charset=utf-8',
-                            Depth: '1'
-                        },
-                    });
-
-                    useLoadingStore().loading = false;
-                    
-                    if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
-                    const responseText = await response.text();
-                    
-                    return responseText;
-                }catch{
-                    useLoadingStore().loading = false;
-                }
+                const response = await this.fetchWebdavUrl(url, {
+                    method: 'PROPFIND',
+                    headers: {
+                        'Content-Type': 'text/xml; charset=utf-8',
+                        Depth: '1'
+                    },
+                });
+                if (!response.ok) { throw new Error(`HTTP error! status: ${response.status}`); }
+                return response.text();
             }
             return sendPropfindRequest(`${this.outEditorInfo.origin}${this.outEditorInfo.webdavUrl}${this.form.path}`).then(result =>{
+                if(this.filesDisposed){ return []; }
                 const parser = new DOMParser();
                 const xmlDoc = parser.parseFromString(result, 'application/xml');
                 const hrefElements = xmlDoc.getElementsByTagNameNS('DAV:', 'response');
@@ -1533,14 +1534,16 @@ export default {
             let mounts = [];
 
             let templateSpec = this.appData?.spec?.template?.spec;
-            let vm = templateSpec?.containers?.[0]?.volumeMounts || [];
+            const container = templateSpec?.containers?.find(item=>item.name === this.workloadContainerName);
+            if(!container){ return; }
+            let vm = container.volumeMounts || [];
             let volumes = templateSpec?.volumes || [];
 
             vm.forEach(m=>{
                 let find = volumes.find(v=>v.name==m.name);
                 
                 if(find?.configMap?.name || find?.secret?.secretName){
-                }else{
+                }else if(find){
                     // 挂载目录
                     mounts.push({
                         name: find.name,
@@ -1625,15 +1628,17 @@ export default {
             return result;
         },
         getMfList(){
-            return panelApi.get(`/mountfiles`,{params:{
+            return panelApi.get(`/mountfiles`,{noAlert: true, params:{
                 name: this.appData.metadata.name,
                 namespace: this.appData.metadata.namespace,
                 apiVersion: this.appData.apiVersion,
                 kind: this.appData.kind,
                 includeContent: false,
             }}).then(res=>{
+                if(this.filesDisposed){ return; }
                 let arr = [];
                 res.data?.mounts?.map?.(m=>{
+                    if(m.containerName !== this.workloadContainerName){ return; }
                     m?.files?.map?.(f=>{
                         arr.push({
                             name: this.getMountFileName(f.path),
@@ -1657,6 +1662,7 @@ export default {
                 content: content,
                 path: path,
                 mode: mode,
+                containerName: this.workloadContainerName,
             });
         },
         deleteMf(path){
@@ -1671,6 +1677,7 @@ export default {
         },
         // 点击文件
         async intoFile(row){
+            if(this.filesDisposed){ return; }
             if(row.type == 'directory'){
                 this.form.path = this.partPath + row.name;
             }else if(row.type == 'file' && row.editable === true){
@@ -1706,6 +1713,7 @@ export default {
                         }
                         try{
                             const data = await this.getMfContent(row.mf);
+                            if(this.filesDisposed){ return; }
                             this.file.dialog = true;
                             this.file.row = row;
                             this.file.title = row.name;
@@ -1718,7 +1726,7 @@ export default {
                             });
                             return;
                         }catch(err){
-                            this.$message.error('加载挂载文件失败');
+                            if(!this.filesDisposed){ this.$message.error('加载挂载文件失败'); }
                             return;
                         }
                     }
@@ -1726,6 +1734,7 @@ export default {
                 
                 // if(this.$route.name==fileRouteName){
                     this.readWebdavText(this.getTransportPath(row)).then(data=>{
+                        if(this.filesDisposed){ return; }
                         this.file.dialog = true;
                         this.file.row = row;
                         this.file.title = row.name;
@@ -1745,6 +1754,7 @@ export default {
                 const fp = this.getTransportPath(row);
                 if(row.is_dir){ this.form.path = fp; return; }
                 this.readWebdavText(fp).then(data=>{
+                    if(this.filesDisposed){ return; }
                     this.file.dialog = true;
                     this.file.row = row;
                     this.file.title = toname.replace(/^\//,'');
@@ -1773,7 +1783,7 @@ export default {
         },
         // 保存编辑的内容
         async savefile(){
-            if(!this.editor || !this.currentTab){return}
+            if(this.filesDisposed || this.savingFile || !this.editor || !this.currentTab){return}
             
             const currentTab = this.currentTab;
             
@@ -1824,6 +1834,7 @@ export default {
             }else if(this.currentTab.checkForever && !this.currentTab.isMount){
                 // 普通文件转永久文件
                 const deletePath = encodeURI(this.getTransportPath(currentTab.name, currentTab.is_symlink ? 'symlink' : 'file'));
+                this.savingFile = true;
                 axios.delete(`${this.outEditorInfo.origin}${this.outEditorInfo.webdavUrl}${deletePath}`).then(()=>{
                     this.getFileList();
                     this.fileCatch.push({
@@ -1838,6 +1849,8 @@ export default {
                     this.$message.success('保存成功');
                 }).catch(err=>{
                     this.$message.error('保存失败: ' + (err.response?.data?.message || err.message || '未知错误'));
+                }).finally(()=>{
+                    this.savingFile = false;
                 });
                 return;
             }
@@ -1847,6 +1860,7 @@ export default {
             // 使用当前标签的路径
             const savePath = currentTab.path.startsWith('/') ? encodeURI(currentTab.path) : encodeURI(this.partPath + currentTab.name);
 
+            this.savingFile = true;
             axios.put(`${this.outEditorInfo.origin}${this.outEditorInfo.webdavUrl}${savePath}`, txt, {
                 headers: {
                     "content-type": "application/octet-stream",
@@ -1862,6 +1876,8 @@ export default {
             }).catch(err=>{
                 this.loading = false;
                 this.$message.error('保存失败: ' + (err.response?.data?.message || err.message || '未知错误'));
+            }).finally(()=>{
+                this.savingFile = false;
             })
             return;
         },
@@ -1899,12 +1915,14 @@ export default {
             this.setupEditorShortcuts();
             
             this.$nextTick(()=>{
+                if(this.filesDisposed){ return; }
                 this.createEditor('');
                 callback && callback();
             })
         },
         // 创建编辑器
         createEditor(content, readOnly = false){
+            if(this.filesDisposed){ return; }
             if (this.editor) {
                 this.editor.destroy();
                 this.editor = null;
@@ -2564,6 +2582,7 @@ export default {
                 }
                 
                 const text = await response.text();
+                if(this.filesDisposed){ return; }
                 const files = this.parseWebDAVResponse(text, `${this.outEditorInfo.webdavUrl}${encodedPath}`);
                 
                 // 显示文件和子目录
@@ -2725,6 +2744,7 @@ export default {
                 }else{
                     content = await this.readWebdavText(filePath);
                 }
+                if(this.filesDisposed){ return; }
                 let readOnly = false;
                 // 挂载文件
                 const mf = this.findMfByPath(filePath)?.mountPath || '';
@@ -2756,6 +2776,7 @@ export default {
                     this.$message.warning('此文件是特殊文件，已设为只读');
                 }
             } catch (e) {
+                if(this.filesDisposed){ return; }
                 console.error('Failed to load file:', e);
                 this.$message.error('加载文件失败: ' + (e.message || '未知错误'));
             }

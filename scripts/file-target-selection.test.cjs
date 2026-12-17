@@ -21,7 +21,8 @@ function pod(name = 'site-pod', date = '2026-11-17T01:00:00Z') {
       { name: 'web', containerID: `containerd://${name}-web`, state: { running: {} } },
     ] } };
 }
-function harness({ resource = workload(), pods = [pod()], readError, readResource, component = true, origin = '', route = {} } = {}) {
+function harness({ resource = workload(), pods = [pod()], readError, readResource, component = true, origin = '', route = {},
+  targetContainer, mounts } = {}) {
   const calls = [], errors = [], lists = [];
   const api = {
     k8sproxy: { async get(url, options) {
@@ -33,6 +34,7 @@ function harness({ resource = workload(), pods = [pod()], readError, readResourc
     } },
     panelApi: { async get(url, options) {
       calls.push({ url, options: copy(options || {}) });
+      if (url === '/mountfiles') return { data: { mounts } };
       assert.equal(url, '/pid');
       return { data: { podName: options.params.podName || 'node-agent', containerName: options.params.containerName || 'agent',
         namespace: options.params.namespace, pid: 42, pwd: '/', webdavUrl: '/webdav/42/', webdavToken: 'test-token' } };
@@ -48,14 +50,14 @@ function harness({ resource = workload(), pods = [pod()], readError, readResourc
     },
   }, { filename });
   const definition = exports.default;
-  const ctx = { ...definition.data(), is_component: component, origin, data: resource,
+  const ctx = { ...definition.data(), is_component: component, origin, data: resource, targetContainer,
     componentData: { namespace: 'tenant', kind: 'deployments', id: 'site', path: '%2Fwww%2Fwwwroot' },
     $route: { name: component ? 'site-panel' : 'app-detail-files', params: { kind: 'deployments', id: 'site' }, query: {}, hash: '', ...route },
     $message: { error: message => errors.push(message) },
   };
   for (const [name, method] of Object.entries(definition.methods)) ctx[name] = method.bind(ctx);
   for (const [name, getter] of Object.entries(definition.computed)) Object.defineProperty(ctx, name, { get: getter.bind(ctx) });
-  ctx.getDataVm = () => {};
+  if (!mounts) ctx.getDataVm = () => {};
   ctx.getUserByWebDAV = () => {};
   ctx.getFileList = async () => { lists.push(ctx.form.path); };
   return { ctx, calls, errors, lists, definition, start: () => definition.created.call(ctx) };
@@ -104,6 +106,26 @@ test('file access matches the declared business container by name even when an i
   assert.equal(containerId, 'containerd://site-pod-web');
   assert.equal(state.ctx.form.containerName, 'web');
   assert.equal(state.ctx.form.path, '/www/wwwroot');
+});
+
+test('the selected container supplies its own mount directories and same-path ConfigMap file content', async () => {
+  const resource = workload();
+  const spec = resource.spec.template.spec;
+  spec.containers.push({ name: 'worker', volumeMounts: [{ name: 'work', mountPath: '/worker' }] });
+  spec.volumes = [{ name: 'work', persistentVolumeClaim: { claimName: 'worker' } }];
+  const running = pod();
+  running.spec.containers.push({ name: 'worker' });
+  running.status.containerStatuses.push({ name: 'worker', containerID: 'containerd://worker', state: { running: {} } });
+  const mounts = [
+    { containerName: 'web', files: [{ path: '/web-only' }, { path: '/config', content: 'web' }] },
+    { containerName: 'worker', files: [{ path: '/config', content: 'worker' }] },
+  ];
+  const state = harness({ resource, pods: [running], targetContainer: 'worker', mounts });
+  await state.start();
+  assert.equal(pidReads(state)[0].options.params.containerId, 'containerd://worker');
+  assert.deepEqual(Array.from(state.ctx.mfDirs, dir => dir.mountPath), ['/worker']);
+  assert.deepEqual(Array.from(state.ctx.mfList, file => file.mountPath), ['/config']);
+  assert.equal(await state.ctx.getMfContent('/config'), 'worker');
 });
 
 test('file access sends complete matchExpressions selectors instead of falling back to an empty selector', async () => {

@@ -1,124 +1,60 @@
 <template>
-
-    <div
-        class="bg-white padding-20"
-        style="height:100%;"
-        :style="{height:($route.name=='dialog-pod-webshell')?'100vh':'100%'}"
-    >
-        <a-tabs
-            v-if="show"
-            type="card-gutter"
-            class="webshell-tabs"
-            v-model:active-key="activeIndex"
-            :editable="true"
-            @add="handleAdd"
-            @delete="handleDelete"
-            show-add-button
-            auto-switch
-            justify
-        >
-            <a-tab-pane v-for="(item, index) of tabs" :key="item.key" :title="item.name" :closable="index!==0">
-                <web-shell
-                    :ref="(el) => setShellRef(item.key, el)"
-                    :show="item.key===activeIndex"
-                    :keep-alive-on-hide="true"
-                    :type="data.type"
-                    :api_token="token"
-                    :ip="data.ip"
-                    :pod="data.pod"
-                    :origin="data.origin"
-                    :namespace="data.namespace"
-                    :containerName="data.containerName"
-                    :defaultCommand="defaultCommand"
-                ></web-shell>
-            </a-tab-pane>
-        </a-tabs>
-    </div>
+    <main class="pod-webshell" :class="{ 'pod-webshell-dialog': $route.name === 'dialog-pod-webshell' }">
+        <pod-cli-tabs v-if="query.origin === 'nodes'" :ip="query.ip" :origin="query.origin" :type="query.type" />
+        <a-spin v-else-if="loading" tip="正在读取容器…" />
+        <a-alert v-else-if="error" type="error">{{ error }}<a-button type="text" @click="load">重试</a-button></a-alert>
+        <pod-terminal v-else-if="pod" :key="targetKey" :pod="pod" :namespace="query.namespace"
+            :requested-container="query.containerName" :initial-mode="query.mode" :shell="query.type" :command="query.command"
+            :auto-start="query.mode !== 'tui' && query.setup !== '1'">
+            <template #cli="{ container, command, type }">
+                <pod-cli-tabs :key="container" :pod="pod.metadata.name" :namespace="query.namespace"
+                    :container-name="container" :default-command="command" :type="type" />
+            </template>
+        </pod-terminal>
+    </main>
 </template>
 
 <script>
-import webShell from '@/components/web-shell.vue';
+import PodTerminal from '@/components/pod-terminal.vue';
+import PodCliTabs from '@/components/pod-cli-tabs.vue';
+import { k8sproxy } from '@/utils/api';
 
 export default {
-    data(){
-        return {
-            show: false,
-            token: '',
-            activeIndex: '',
-            tabs: [],
-            id: 1,
-            data: {
-                ip: '',
-                type: '',
-                pod: '',
-                origin: '',
-                namespace: '',
-                containerName: ''
-            },
-            defaultCommand: '',
-            shellRefs: {},
-        }
+    components: { PodTerminal, PodCliTabs },
+    data: () => ({ pod: null, loading: false, error: '', requestId: 0 }),
+    computed: {
+        query() { return this.$route.query; },
+        targetKey() { return this.$route.fullPath; },
     },
-    components: {webShell},
-    created(){
-        this.data = this.$route.query;
-        if(this.$route.query.api_token){
-            this.token = this.$route.query.api_token;
-        }
-        if(this.$route.query.command){
-            this.defaultCommand = this.$route.query.command;
-        }
-
-        this.tabs.push({
-            key: 'ws'+Date.now(),
-            name: 'webshell ' + this.id,
-        });
-        this.id ++;
-        this.activeIndex = this.tabs[0].key;
+    watch: {
+        targetKey: { immediate: true, handler() { this.load(); } },
     },
-    mounted(){
-        this.show = true;
-        // if(this.data.type && this.data.pod && this.data.namespace && this.data.containerName){
-        //     this.show = true;
-        // }
-    },
+    beforeUnmount() { this.requestId++; },
     methods: {
-        setShellRef(key, el){
-            if (el) {
-                this.shellRefs[key] = el;
-                return;
-            }
-            delete this.shellRefs[key];
-        },
-        closeShellByKey(key){
-            const shell = this.shellRefs[key];
-            if (shell && typeof shell.closeSocketGracefully === 'function') {
-                shell.closeSocketGracefully();
-            }
-            delete this.shellRefs[key];
-        },
-        handleAdd(){
-            this.tabs.push({
-                key: 'ws'+Date.now(),
-                name: 'webshell ' + this.id,
-            });
-            this.id ++;
-            this.activeIndex = this.tabs[this.tabs.length-1].key;
-        },
-        handleDelete(key){
-            this.closeShellByKey(key);
-            const index = this.tabs.findIndex(i => i.key === key);
-            if (index < 0) return;
-            const fallback = this.tabs.find(i => i.key !== key);
-            this.tabs.splice(index, 1);
-            if (fallback) {
-                this.activeIndex = fallback.key;
+        async load() {
+            const id = ++this.requestId;
+            const { origin, namespace, pod } = this.query;
+            this.pod = null;
+            this.error = '';
+            this.loading = origin !== 'nodes';
+            if (origin === 'nodes') return;
+            try {
+                if (typeof namespace !== 'string' || !namespace || typeof pod !== 'string' || !pod) {
+                    throw new Error('缺少终端的命名空间或 Pod');
+                }
+                const response = await k8sproxy.get(`/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(pod)}`, { noAlert: true });
+                if (id === this.requestId) this.pod = response.data;
+            } catch (error) {
+                if (id === this.requestId) this.error = error.response?.data?.message || error.message || '无法读取目标 Pod';
+            } finally {
+                if (id === this.requestId) this.loading = false;
             }
         },
     },
-}
+};
 </script>
 
-<style>
-.webshell-tabs .arco-tabs-content{padding-top:20px; padding:20px; background-color:rgb(31, 29, 69);}
+<style scoped>
+.pod-webshell { display: flex; flex-direction: column; box-sizing: border-box; height: 100%; padding: 20px; }
+.pod-webshell-dialog { height: 100vh; }
 </style>

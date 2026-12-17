@@ -114,12 +114,20 @@
                                         <icon-file />
                                     </span>
                                 </a-tooltip>
-                                 <!-- v-if="permission.includes('terminal')" -->
-                                <a-tooltip v-if="webshell=='true'" content="webshell">
-                                    <span class="opt-icon" @click="openWs(record)" :style="{opacity:record?.status?.toUpperCase()!='RUNNING'?0.5:1}">
-                                        <icon-code-square />
-                                    </span>
-                                </a-tooltip>
+                                <template v-if="webshell === 'true'">
+                                    <a-tooltip content="终端命令">
+                                        <a-button type="text" size="mini" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record)">
+                                            <template #icon><icon-code-square /></template>
+                                        </a-button>
+                                    </a-tooltip>
+                                    <a-tooltip v-if="record.tui" content="终端 TUI 交互">
+                                        <a-button type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, true)">
+                                            <template #icon>
+                                                <span class="tui-icon"><icon-code-square /><icon-plus class="tui-icon-plus" /></span>
+                                            </template>
+                                        </a-button>
+                                    </a-tooltip>
+                                </template>
                                 <a-popconfirm content="是否确定销毁容器并重建" @ok="deleteRow(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                     <a-tooltip content="销毁重建">
                                         <span class="opt-icon">
@@ -236,48 +244,15 @@
                 <div id="term"></div>
             </div>
         </a-modal> -->
-        <!-- @ok="openWebshell" -->
-        <a-modal title="webshell" v-model:visible="ws.dialog" width="500px"  @cancel="ws.dialog = false;" top="10vh" :popup-container="$popupContainer">
-            <template #title>webshell</template>
-            <div style="margin-top:-10px;">
-                <a-form :model="ws">
-                    <a-form-item label="Shell环境">
-                        <a-select v-model="ws.type" size="large" style="width:400px;" @change="ws.getLink" placeholder="请选择">
-                            <a-option label="bin/sh" value="bin/sh"></a-option>
-                            <a-option label="bin/bash" value="bin/bash"></a-option>
-                        </a-select>
-                    </a-form-item>
-                    <a-form-item label="容器">
-                        <a-select v-model="ws.container" size="large" style="width:400px;" @change="ws.getLink" placeholder="请选择">
-                            <a-option v-for="item in ws.containers" :key="item.name" :label="item.name" :value="item.name"></a-option>
-                        </a-select>
-                    </a-form-item>
-                </a-form>
-            </div>
-            <template #footer>
-                <a-button size="small" @click="ws.dialog=false;">取消</a-button>
-                <a :href="webshelllink" target="_blank" class="ml-10">
-                    <a-button size="small" type="primary" @click="ws.dialog=false;">确定</a-button>
-                </a>
-                <!-- <a-button v-if="inMicro" :href="webshelllink" target="_blank" size="small" type="primary" @click="ws.dialog=false;">确定</a-button> -->
-                <!-- <a-button v-else size="small" type="primary" @click="openWebshell">确定</a-button> -->
-            </template>
-        </a-modal>
-
-        <a-modal title="webshell" v-model:visible="wsd.show" width="1000px" :mask-closable="false" top="10vh" :footer="false" :popup-container="$popupContainer">
-            <template #title>webshell</template>
-            <web-shell
-                v-if="wsd.show"
-                :type="ws.type" 
-                :pod="wsd.pod"
-                :namespace="wsd.namespace"
-                :containerName="wsd.containerName"
-            ></web-shell>
-        </a-modal>
-
         <!-- <a-drawer :width="740" title="监控" :visible="charts.show" @cancel="charts.show=false;" :footer="false" :popup-container="$popupContainer">
             <pods-charts v-if="charts.show" :list="selectedKeys"></pods-charts>
         </a-drawer> -->
+
+        <a-modal title="终端 TUI 交互" :visible="!!tuiPod" width="min(1000px, 95vw)" :footer="false"
+            :mask-closable="false" :popup-container="$popupContainer" @cancel="tuiPod = null">
+            <pod-terminal v-if="tuiPod" :pod="tuiPod" :namespace="tuiPod.metadata.namespace" initial-mode="tui"
+                auto-start style="min-height: min(540px, 65vh)" />
+        </a-modal>
 
         <podLog :show="logCpn.show" :data="logCpn.data" @close="logCpn.show=false;"></podLog>
     </a-spin>
@@ -293,7 +268,8 @@ import yamlDrawer from '@/components/yaml-drawer.vue';
 // import '@xterm/xterm/css/xterm.css';
 // import { FitAddon } from '@xterm/addon-fit';
 
-import webShell from "@/components/web-shell.vue";
+import PodTerminal from '@/components/pod-terminal.vue';
+import { TUI_ANNOTATION } from '@/utils/pod-terminal';
 import podsCharts from '@/components/pods-charts.vue';
 import podLog from '@/components/pod-log.vue';
 import { getToken,getUserInfo } from '@/utils/auth';
@@ -305,7 +281,6 @@ export default {
     props: ['data','title'],
     data(){
         return {
-            webshelllink: "",
             expandable: {
                 title: '展开/收起',
                 width: 80,
@@ -335,17 +310,6 @@ export default {
             //     fullscreen: false,
             //     containerList: [],
             // },
-            ws: {
-                dialog: false,
-                type: 'bin/sh',
-                row: {},
-            },
-            wsd: {
-                show: false,
-                pod: '',
-                namespace: '',
-                containerName: '',
-            },
             eventLs: [],
             eventWatch: true,
             
@@ -365,6 +329,7 @@ export default {
             debug: false,
             permission: [],
             webshell: '',
+            tuiPod: null,
 
             statusController: null,
             watchController: null,
@@ -392,7 +357,7 @@ export default {
         this.stopRequestStatus();
         this.stopWatch();
     },
-    components: {yamlDrawer,webShell,podsCharts,podLog},
+    components: {yamlDrawer,podsCharts,podLog,PodTerminal},
     methods: {
         onekeyCopy(text){
             var textarea = document.createElement('textarea');
@@ -625,6 +590,7 @@ export default {
                 initContainers: item?.spec?.initContainers || [],
                 containerStatuses: containerStatuses,
                 containerName: item?.spec?.containers?.[0]?.name,
+                tui: Object.prototype.hasOwnProperty.call(item?.metadata?.annotations || {}, TUI_ANNOTATION) ? item : null,
                 creationTimestamp: window.formatDate(item?.metadata?.creationTimestamp),
                 hostIp: item?.status?.hostIP,
                 podIps: podips.join(' , '),
@@ -842,34 +808,17 @@ export default {
         //         this.openDialog();
         //     })
         // },
-        openWs(row){
-            if(row?.status?.toUpperCase()!='RUNNING'){return;}
-            this.ws.row = row;
-            this.ws.dialog = true;
-            this.ws.container = row.containerName;
-            this.ws.containers = (row?.containers||[]).concat(row?.initContainers||[]);
-            this.ws.getLink = ()=>{
-                if(this.inMicro){
-                    let token = getToken();
-                    this.webshelllink = window.microApp?.getData()?.originUrl || '';
-                    this.webshelllink = this.webshelllink.replace(/\/$/,'') + `/fp/pod-webshell?type=${this.ws.type}&pod=${row.name}&namespace=${row.namespace}&containerName=${this.ws.container}&api_token=${token}`;
-                }else{
-                    this.webshelllink = `/fp/pod-webshell?pod=${row.name}&namespace=${row.namespace}&containerName=${this.ws.container}&type=${this.ws.type}`;
-                }
+        openWs(row, tui = false){
+            if (row.status !== 'RUNNING' || this.webshell !== 'true') return;
+            const params = new URLSearchParams({ pod: row.name, namespace: row.namespace });
+            if (tui) {
+                this.tuiPod = row.tui;
+                return;
             }
-            this.ws.getLink();
+            params.set('setup', '1');
+            const origin = this.inMicro ? window.microApp?.getData()?.originUrl || '' : '';
+            window.open(origin.replace(/\/$/, '') + '/fp/pod-webshell?' + params, '_blank', 'noopener');
         },
-        // openWebshell(){
-        //     this.ws.dialog = false;
-        //     let row = this.ws.row;
-
-        //     this.wsd = {
-        //         show: !this.inMicro,
-        //         pod:row.name,
-        //         namespace: row.namespace,
-        //         containerName: row.containerName,
-        //     };
-        // },
         getEvents(row){
             this.eventLs = [];
             this.stopRequestStatus();
@@ -979,4 +928,9 @@ export default {
 .app-pod-table .arco-table-tr-expand>.arco-table-td{padding:10px; background:var(--color-bg-2);}
 .app-pod-table .arco-table-tr-expand:hover>.arco-table-td{background:var(--color-bg-2)!important;}
 .app-pod-table .arco-table-expand-btn{width:auto; height:auto; border: 0; outline: 0;}
+</style>
+
+<style scoped>
+.tui-icon { position: relative; display: inline-flex; }
+.tui-icon-plus { position: absolute; top: -3px; right: -4px; font-size: 9px; background: var(--color-bg-2); }
 </style>

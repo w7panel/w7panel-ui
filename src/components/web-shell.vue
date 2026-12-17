@@ -25,7 +25,7 @@ import { createPanelWebSocket } from '@/utils/panel-websocket';
 import { AdventureTime } from 'xterm-theme';
 
 export default {
-    props: ['api_token','type','pod','defaultCommand','namespace','containerName','show','origin','ip','keepAliveOnHide'],
+    props: ['api_token','type','pod','defaultCommand','namespace','containerName','show','origin','ip','keepAliveOnHide','disconnectOnly'],
     data(){
         return {
             socketUrl: '/panel-api/v1/exec',
@@ -37,7 +37,8 @@ export default {
             ready: false,
             decoder: null,
             token: '',
-            resizeHandler: null,
+            resizeObserver: null,
+            reportedSize: null,
             reconnectTimer: null,
             reconnectAttempts: 0,
             maxReconnectAttempts: 5,
@@ -65,25 +66,28 @@ export default {
             if(v === false){
                 if (this.keepAliveOnHide) return;
                 this.closeSocketGracefully();
-            } else if (v === true && this.socket) {
-                this.refreshTerminalSize();
-            } else if (v === true && !this.socket) {
-                this.$nextTick(()=>{
+            } else if (v === true) {
+                this.$nextTick(() => {
+                    if (!this.show) return;
                     if (!this.term) {
                         this.initTerm();
+                    } else {
+                        this.refreshTerminalSize();
+                        this.term.focus();
                     }
-                    this.initSocket();
-                })
+                    if (!this.socket) this.initSocket();
+                });
             }
         }
     },
     beforeUnmount(){
         this.closeSocketGracefully();
-        this.term?.dispose();
-        if (this.resizeHandler) {
-            window.removeEventListener('resize', this.resizeHandler);
-            this.resizeHandler = null;
+        if (this.resizeObserver) {
+            this.resizeObserver.disconnect();
+        } else {
+            window.removeEventListener('resize', this.refreshTerminalSize);
         }
+        this.term?.dispose();
     },
     methods: {
         stopHeartbeat(){
@@ -155,7 +159,7 @@ export default {
             this.clearAbnormalDisconnectHint();
             if(this.socket){
                 try {
-                    if (!this.socketClose && this.socket.readyState === WebSocket.OPEN) {
+                    if (!this.disconnectOnly && !this.socketClose && this.socket.readyState === WebSocket.OPEN) {
                         this.socket.send('exit\n');
                     }
                 } catch (e) {
@@ -180,7 +184,8 @@ export default {
             const shellPath = this.normalizeShellPath(this.type);
             return [shellPath, '-c', input];
         },
-        async initSocket(callback){
+        async initSocket(){
+            this.clearReconnectTimer();
             this.ready = false;
             this.manualClose = false;
 
@@ -225,24 +230,25 @@ export default {
                 params.set('api-token', this.token || '');
                 src = `${baseURL.replace(/\/$/,'')}${this.socketUrl}?${params.toString()}`;
             }
-            this.socket = await createPanelWebSocket(src);
-            // this.socket = new WebSocket("wss://iwd2s3pd-pfcthd7s-0dsjeiz8pcg0.c2.mcprev.cn/k8s/exec?podName=tradition-php-app-cfyqghij0a-66d4d6c8b9-vm7jd&namespace=default&containerName=app-cfyqghij0a&command=/bin/sh&tty=true");
-            this.socket.onopen = () => {
+            const socket = await createPanelWebSocket(src);
+            if (this.manualClose) {
+                socket.close();
+                return;
+            }
+            this.socket = socket;
+            this.messageSocket(socket);
+            socket.onopen = () => {
+                if (this.socket !== socket) return;
                 this.socketClose = false;
+                this.reportedSize = null;
                 this.reconnectAttempts = 0;
                 this.clearReconnectTimer();
                 this.clearAbnormalDisconnectHint();
-                this.messageSocket();
-                this.colrows(this.term.rows,this.term.cols);
+                this.refreshTerminalSize();
                 this.startHeartbeat();
-            }
-
+            };
         },
         initTerm(){
-            if (this.term) {
-                this.refreshTerminalSize();
-                return;
-            }
             const term = new Terminal({
                 theme: AdventureTime,
                 // cols: 122,
@@ -257,38 +263,28 @@ export default {
             const fitAddon = new FitAddon()
             this.xtermfit = fitAddon;
             term.loadAddon(fitAddon);
-            this.resizeHandler = () => {
-                if(this.show===false){return}
-                this.refreshTerminalSize();
-                // let xv = document.querySelector('#xtermcontent .xterm-viewport');
-                // xv && (xv.style.width = 'auto');
-            };
-            window.addEventListener('resize', this.resizeHandler);
-            
-            term.onResize((size) => {
-                // console.log("resize")
-                // console.log(size);
-                // console.log("resize end")
-                this.colrows(size.rows, size.cols);
-            });
-            term.focus();
             this.term = term;
+            if (typeof ResizeObserver !== 'undefined') {
+                this.resizeObserver = new ResizeObserver(this.refreshTerminalSize);
+                this.resizeObserver.observe(this.$refs.terminal);
+            } else {
+                window.addEventListener('resize', this.refreshTerminalSize);
+            }
             this.refreshTerminalSize();
+            term.focus();
         },
         refreshTerminalSize(){
-            this.$nextTick(() => {
-                window.requestAnimationFrame(() => {
-                    if (!this.term || !this.xtermfit || this.show === false) return;
-                    const el = this.$refs["terminal"];
-                    if (!el || !el.offsetWidth || !el.offsetHeight) return;
-                    try {
-                        this.xtermfit.fit();
-                        this.term.focus();
-                    } catch (e) {
-                        console.error(e);
-                    }
-                });
-            });
+            const el = this.$refs.terminal;
+            if (!el?.clientWidth || !el.clientHeight || this.show === false) return;
+
+            this.xtermfit.fit();
+            if (this.socketClose || this.socket?.readyState !== WebSocket.OPEN) return;
+
+            const { rows, cols } = this.term;
+            const size = `${rows}:${cols}`;
+            if (this.reportedSize === size) return;
+            this.colrows(rows, cols);
+            this.reportedSize = size;
         },
         colrows(rows,cols){
             const buffer = new ArrayBuffer(4); // 2 bytes per number, total 4 bytes  
@@ -302,14 +298,16 @@ export default {
             if(!this.socket || this.socketClose || this.socket.readyState !== WebSocket.OPEN){return}
             this.socket.send(message);
         },
-        messageSocket() {
-            this.socket.onmessage = (res) => {
+        messageSocket(socket) {
+            socket.onmessage = (res) => {
+                if (this.socket !== socket) return;
                 let data = res?.data;
                 this.ready = true;
                 this.term.write(data);
                 return;
             }
-            this.socket.onclose = ()=>{
+            socket.onclose = ()=>{
+                if (this.socket !== socket) return;
                 console.log('socket close')
                 this.stopHeartbeat();
                 this.socketClose = true;
@@ -320,7 +318,8 @@ export default {
                     this.scheduleReconnect();
                 }
             };
-            this.socket.onerror = ()=>{
+            socket.onerror = ()=>{
+                if (this.socket !== socket) return;
                 console.log('socket error')
                 this.stopHeartbeat();
                 this.socketClose = true;
