@@ -1,15 +1,17 @@
 <template>
     <section class="pod-terminal">
         <div class="pod-terminal-controls">
+            <!-- Keep the input labels while preventing a second click from label activation. -->
             <template v-if="!fixedContainer">
                 <label>容器
-                    <a-select v-model="container" :disabled="phase === 'ending'" placeholder="请选择容器" style="width: 180px">
+                    <a-select v-model="container" :disabled="phase === 'ending'" placeholder="请选择容器" style="width: 180px"
+                        @click.prevent>
                         <a-option v-for="name in containers" :key="name" :value="name">{{ name }}</a-option>
                     </a-select>
                 </label>
             </template>
             <label>终端模式
-                <a-select v-model="mode" :disabled="phase === 'ending'" style="width: 140px">
+                <a-select v-model="mode" :disabled="phase === 'ending'" style="width: 140px" @click.prevent>
                     <a-option value="cli">CLI 模式</a-option>
                     <a-option value="tui">TUI 模式</a-option>
                 </a-select>
