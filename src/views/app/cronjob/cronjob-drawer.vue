@@ -386,8 +386,8 @@ export default {
             data.metadata.annotations = data.metadata?.annotations || {};
             data.metadata.annotations.recordApp = JSON.stringify(this.form.recordApp);
             data.metadata.annotations.title = this.form.title;
-            const group = this.group || data.metadata.annotations['w7panel.com/appgroup'];
-            if(group) data.metadata.annotations['w7panel.com/appgroup'] = group;
+            const group = this.group || data.metadata.annotations['w7panel.com/group-name'];
+            if(group) data.metadata.annotations['w7panel.com/group-name'] = group;
 
 
             let {
@@ -457,7 +457,7 @@ export default {
             data.kind = this.form.runtype=='1'? 'CronJob' : 'Job';
             if(this.form.runtype=='1'){
                 data.spec = { ...data.spec, ...cronjobSpec };
-                if(group) data.spec.jobTemplate.metadata.annotations['w7panel.com/appgroup'] = group;
+                if(group) data.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'] = group;
                 data.spec.jobTemplate.metadata.labels['w7.cc/job-source'] = 'cronjob';
                 data.spec.schedule = this.form.schedule;
             }else{

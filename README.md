@@ -211,7 +211,7 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 ### 资源分组
 
-资源分组和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表与资源分组仅按创建时的 apps、batch 分类展示，组内资源变化不改变列表。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
+任务表单、CronJob 的任务模板、分组列表和镜像构建统一使用 `metadata.annotations["w7panel.com/group-name"]`。应用列表新建默认只写同名标签。资源分组和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表与资源分组仅按创建时的 apps、batch 分类展示，组内资源变化不改变列表。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
 
 分组表单在 `spec.scheduling` 中保存调度配置。编辑时沿用已有名称，包括 `nightly.v2` 这样的历史组名。只改配额时保留原容忍项顺序和 `tolerationSeconds`。勾选节点容忍选项时仅追加缺失的规则，取消勾选时保留其他自定义项。
 

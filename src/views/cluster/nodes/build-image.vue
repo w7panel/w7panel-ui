@@ -137,7 +137,7 @@ export default{
             const phases = new Map((group?.status?.scheduling?.items || [])
                 .filter(item => item.kind === 'Job').map(item => [item.uid, item.phase]));
             this.list = (jobs.data.items || [])
-                .filter(job => job.metadata.annotations?.['w7panel.com/appgroup'] === 'image-build')
+                .filter(job => job.metadata.annotations?.['w7panel.com/group-name'] === 'image-build')
                 .map(({metadata, spec, status}) => {
                     const terminal = status?.conditions?.find(condition =>
                         condition.status === 'True' && ['Complete', 'Failed'].includes(condition.type));

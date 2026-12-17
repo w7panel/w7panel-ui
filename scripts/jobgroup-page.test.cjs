@@ -13,7 +13,7 @@ let deleteOptions;
 const api = {
   post: async (_path, group) => { saved = group; },
   put: async (path, group) => { requestPath = path; saved = group; },
-  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/appgroup': 'batch' } }, spec: { replicas: 1 } } }),
+  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/group-name': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
 const component = new Function('k8sproxy', 'yamlDrawer', 'cronjobDrawer', 'jobLog', 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, () => ({}), () => [], ...Object.values(groupsApi));
@@ -178,7 +178,7 @@ test('associated resources can be edited and deleted in the group page', async (
 
   await model.openResourceYaml(record, true);
   const moved = structuredClone(model.yamlData.data);
-  moved.metadata.annotations['w7panel.com/appgroup'] = 'other';
+  moved.metadata.annotations['w7panel.com/group-name'] = 'other';
   requestPath = '';
   await model.saveResourceYaml(moved);
   assert.equal(requestPath, '');
@@ -198,11 +198,12 @@ test('task list excludes CronJob execution Jobs but retains logical tasks', () =
   global.window = { formatDate: () => '' };
   const { model } = pageModel();
   model.selectedName = 'batch';
-  const annotated = { annotations: { 'w7panel.com/appgroup': 'batch' } };
+  const annotated = { annotations: { 'w7panel.com/group-name': 'batch' } };
   const own = { metadata: { ...annotated, name: 'own' } };
+  const labelOnly = { metadata: { labels: { 'w7panel.com/group-name': 'batch' }, name: 'label-only' } };
   const child = { metadata: { ...annotated, name: 'child', ownerReferences: [{ kind: 'CronJob', name: 'cron' }] } };
   const manualRun = { metadata: { ...annotated, name: 'manual', labels: { 'w7.cc/job-source': 'cronjob' } } };
-  assert.deepEqual(model.taskRows([own, child, manualRun], 'jobs').map((item) => item.name), ['own']);
+  assert.deepEqual(model.taskRows([own, child, manualRun, labelOnly], 'jobs').map((item) => item.name), ['own']);
   assert.deepEqual(model.taskRows([{ metadata: { ...annotated, name: 'cron' } }], 'cronjobs').map((item) => item.name), ['cron']);
 });
 
@@ -245,13 +246,13 @@ test('new Job and CronJob round-trip through the group list before status arrive
     form.createName = () => 'demo';
     form.$refs = { appformcontainer: { formToData: () => ({ containers: [{ image: 'demo' }] }) } };
     const task = form.formTodata();
-    assert.equal(task.metadata.annotations['w7panel.com/appgroup'], 'batch');
+    assert.equal(task.metadata.annotations['w7panel.com/group-name'], 'batch');
     assert.equal(task.metadata.annotations['w7panel.com/jobgroup'], undefined);
-    if (runtype === '1') assert.equal(task.spec.jobTemplate.metadata.annotations['w7panel.com/appgroup'], 'batch');
+    if (runtype === '1') assert.equal(task.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'], 'batch');
     model.tasks = model.taskRows([task], runtype === '1' ? 'cronjobs' : 'jobs');
     assert.equal(component.computed.resources.call(model)[0].raw, task);
     form.group = '';
-    assert.equal(form.formTodata().metadata.annotations['w7panel.com/appgroup'], undefined);
+    assert.equal(form.formTodata().metadata.annotations['w7panel.com/group-name'], undefined);
   }
 });
 
@@ -316,7 +317,7 @@ test('build list and delete operate on individual Jobs, never aggregate Workload
   const group = groupsApi.newBatchGroup('team', 'image-build');
   group.spec.scheduling = {queueingStrategy:'StrictFIFO',resourceLimits:{resources:{pods:'1'}}};
   group.status = {scheduling:{items:[{kind:'Job',uid:'q',phase:'Queued'}]}};
-  const job = uid => ({metadata:{name:uid,uid,annotations:{'w7panel.com/appgroup':'image-build'}}});
+  const job = uid => ({metadata:{name:uid,uid,annotations:{'w7panel.com/group-name':'image-build'}}});
   const jobs = [job('q'), {...job('ok'),status:{conditions:[{type:'Complete',status:'True'}]}}, {metadata:{name:'other'}}];
   const deleted = [];
   const model = vueMethods('views/cluster/nodes/build-image', {

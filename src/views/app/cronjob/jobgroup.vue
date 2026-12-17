@@ -387,7 +387,7 @@
         // 创建和重建任务后，调度状态可能比 Job 列表晚一轮。
         for (const { raw, type } of this.tasks) {
           const kind = type === 'jobs' ? 'Job' : 'CronJob';
-          if (raw.metadata.annotations?.['w7panel.com/appgroup'] !== this.selectedName) continue;
+          if (raw.metadata.annotations?.['w7panel.com/group-name'] !== this.selectedName) continue;
           const { name, uid } = raw.metadata;
           const key = kind + '/' + name;
           const item = items.get(key);
@@ -439,7 +439,7 @@
         const original = this.yamlData.data;
         if (!this.yamlData.editable || data?.kind !== original.kind || data?.apiVersion !== original.apiVersion ||
             data?.metadata?.name !== original.metadata.name || data?.metadata?.namespace !== original.metadata.namespace ||
-            data?.metadata?.annotations?.['w7panel.com/appgroup'] !== this.selectedName) {
+            data?.metadata?.annotations?.['w7panel.com/group-name'] !== this.selectedName) {
           this.$message.error('不能修改资源身份或所属分组');
           return;
         }
@@ -452,7 +452,7 @@
         const path = this.resourcePath(record);
         if (!path) return;
         const current = (await k8sproxy.get(path)).data;
-        if (current.metadata?.uid !== record.uid || current.metadata?.annotations?.['w7panel.com/appgroup'] !== this.selectedName) {
+        if (current.metadata?.uid !== record.uid || current.metadata?.annotations?.['w7panel.com/group-name'] !== this.selectedName) {
           this.$message.error('关联资源已变化，请刷新后重试');
           return;
         }
@@ -539,7 +539,7 @@
         return items
           .filter(
             (item) =>
-              item.metadata?.annotations?.['w7panel.com/appgroup'] ===
+              item.metadata?.annotations?.['w7panel.com/group-name'] ===
                 this.selectedName &&
               (type !== 'jobs' || (
                 item.metadata?.labels?.['w7.cc/job-source'] !== 'cronjob' &&
