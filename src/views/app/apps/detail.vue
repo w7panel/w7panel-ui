@@ -2244,7 +2244,12 @@ export default {
                     id: app?.name,
                 };
             }
-            this.$router.push({name:val, params, query:{namespace:this.namespaceActive}});
+            this.$router.push({
+                name: val,
+                params,
+                query: {namespace: this.namespaceActive},
+                state: val === 'app-detail-pod-webshell' && this.webshell ? {podTerminalLaunch: performance.timeOrigin} : undefined,
+            });
         },
         toCopy(){
             if(!this.copying){

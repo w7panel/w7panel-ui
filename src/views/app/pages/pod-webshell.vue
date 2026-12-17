@@ -63,7 +63,7 @@ export default {
                 const requestedPod = this.$route.query.pod;
                 this.podName = this.pods.find(pod => pod.metadata.name === (this.podName || requestedPod))?.metadata.name
                     || this.pods[0]?.metadata.name || '';
-                this.autoStart = this.launchRequested && !!this.podName && this.podName === requestedPod;
+                this.autoStart = this.launchRequested && !!this.podName && (requestedPod === undefined || this.podName === requestedPod);
                 this.launchRequested = false;
                 if (this.autoStart) this.$nextTick(() => { this.autoStart = false; });
             } catch (error) {

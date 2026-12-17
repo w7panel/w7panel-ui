@@ -416,10 +416,10 @@ test('a slow directory response is ignored and loading clears after the latest s
 });
 
 test('terminal menu selects the main workload from resource overview and keeps a selected child workload', () => {
-  const detail = component('src/views/app/apps/detail.vue');
+  const detail = component('src/views/app/apps/detail.vue', {}, { performance: { timeOrigin: 42 } });
   const visits = [];
   const context = {
-    namespaceActive: 'tenant', appname: 'helm-site',
+    namespaceActive: 'tenant', appname: 'helm-site', webshell: true,
     $route: { params: { group: 'site' } },
     $router: { push: target => visits.push(target) },
     applist: [
@@ -432,9 +432,13 @@ test('terminal menu selects the main workload from resource overview and keeps a
   assert.equal(visits[0].name, 'app-detail-pod-webshell');
   assert.equal(visits[0].params.id, 'site');
   assert.equal(visits[0].query.namespace, 'tenant');
+  assert.equal(visits[0].state.podTerminalLaunch, 42);
   context.$route.params = { group: 'site', kind: 'deployments', id: 'worker' };
   detail.methods.changeKey.call(context, 'app-detail-pod-webshell');
   assert.equal(visits[1].params.id, 'worker');
+  assert.equal(visits[1].state.podTerminalLaunch, 42);
+  detail.methods.changeKey.call({ ...context, webshell: false }, 'app-detail-pod-webshell');
+  assert.equal(visits[2].state, undefined);
 });
 
 test('container list opens the selected workload terminal with a one-time launch', () => {
@@ -510,4 +514,22 @@ test('only the current navigation can launch the requested Pod after concurrent 
   await settle();
   assert.equal(context.podName, 'worker-2');
   assert.equal(launches.length, 1);
+
+  context.$route.query = {};
+  history.state.podTerminalLaunch = 42;
+  next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
+  await context.loadRoute();
+  await settle();
+  assert.deepEqual(launches, [['worker-1', 'tui'], ['worker-2', 'cli']]);
+
+  next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
+  await context.load();
+  assert.equal(launches.length, 2);
+
+  history.state.podTerminalLaunch = 42;
+  next.push(Promise.resolve({ data: { items: [] } }));
+  context.loadRoute();
+  await settle();
+  assert.equal(context.podName, '');
+  assert.equal(launches.length, 2);
 });
