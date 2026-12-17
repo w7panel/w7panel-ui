@@ -9,23 +9,28 @@
                 <app-files ref="files" :is_component="true" :componentData="fileData" :compact="true" />
             </div>
             <template v-else>
-                <div class="site-panel-toolbar">
-                    <label for="site-panel-pod">容器实例</label>
-                    <a-select id="site-panel-pod" v-model="podName" style="width:300px;max-width:100%" aria-label="容器实例" placeholder="请选择容器实例">
-                        <a-option v-for="pod in pods" :key="pod.metadata.uid || pod.metadata.name" :value="pod.metadata.name">{{ pod.metadata.name }} · {{ pod.status?.phase }}</a-option>
-                    </a-select>
-                    <template v-if="view === 'terminal' && selectedPod">
-                        <label for="site-panel-container">容器</label>
-                        <a-select id="site-panel-container" v-model="container" style="width:160px" aria-label="容器">
-                            <a-option v-for="name in terminalContainers" :key="name" :value="name">{{ name }}</a-option>
-                        </a-select>
+                <pod-terminal v-if="view === 'terminal' && selectedPod && container" :key="terminalKey" :pod="selectedPod"
+                    :namespace="namespace" :requested-container="container" :initial-mode="$route.query.mode" fixed-container :auto-start="$route.query.mode !== 'tui'">
+                    <template #before-selectors>
+                        <pod-instance-select v-model="podName" :pods="pods" show-phase />
+                        <label>容器
+                            <a-select v-model="container" style="width:160px" @click.prevent>
+                                <a-option v-for="name in terminalContainers" :key="name" :value="name">{{ name }}</a-option>
+                            </a-select>
+                        </label>
                     </template>
-                    <a-button :loading="refreshing" @click="load">刷新实例</a-button>
-                </div>
-                <a-empty v-if="!selectedPod" :description="view === 'terminal' ? '暂无运行中的应用容器' : '暂无可查看日志的容器实例'" />
-                <pod-terminal v-else-if="view === 'terminal' && container" :key="terminalKey" :pod="selectedPod"
-                    :namespace="namespace" :requested-container="container" :initial-mode="$route.query.mode" fixed-container :auto-start="$route.query.mode !== 'tui'" />
-                <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="namespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
+                    <template #actions>
+                        <a-button :loading="refreshing" @click="load">刷新实例</a-button>
+                    </template>
+                </pod-terminal>
+                <template v-else>
+                    <div class="site-panel-toolbar">
+                        <pod-instance-select v-model="podName" :pods="pods" show-phase />
+                        <a-button :loading="refreshing" @click="load">刷新实例</a-button>
+                    </div>
+                    <a-empty v-if="!selectedPod" :description="view === 'terminal' ? '暂无运行中的应用容器' : '暂无可查看日志的容器实例'" />
+                    <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="namespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
+                </template>
             </template>
         </template>
     </main>
@@ -33,6 +38,7 @@
 <script>
 import AppFiles from './files.vue';
 import PodTerminal from '@/components/pod-terminal.vue';
+import PodInstanceSelect from '@/components/pod-instance-select.vue';
 import { selectTerminalContainer } from '@/utils/pod-terminal';
 import PodLog from '@/components/pod-log.vue';
 import { k8sproxy } from '@/utils/api';
@@ -41,7 +47,7 @@ import { SITE_PANEL_VIEWS, sitePodSelector, sitePanelPods, siteTerminalContainer
 
 export default {
     name: 'SitePanelEmbed',
-    components: { AppFiles, PodTerminal, PodLog },
+    components: { AppFiles, PodTerminal, PodInstanceSelect, PodLog },
     data: () => ({ loading: false, refreshing: false, loadedScope: '', error: '', fileData: null, application: null, pods: [], podName: '', container: '', logReady: false, logHeight: 520, requestId: 0 }),
     computed: {
         view() { return this.$route.params.view; },

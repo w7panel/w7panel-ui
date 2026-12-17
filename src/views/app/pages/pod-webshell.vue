@@ -3,26 +3,26 @@
         <a-alert v-if="error" type="error">{{ error }}<a-button type="text" @click="load">重试</a-button></a-alert>
         <a-spin v-else-if="loading" tip="正在读取容器实例…" />
         <template v-else>
-            <label v-if="pods.length">容器实例
-                <a-select v-model="podName" style="width: 300px; max-width: 100%">
-                    <a-option v-for="pod in pods" :key="pod.metadata.uid" :value="pod.metadata.name">{{ pod.metadata.name }}</a-option>
-                </a-select>
-            </label>
             <a-empty v-if="!pod" description="暂无运行中的应用容器" />
             <pod-terminal v-else :key="pod.metadata.uid" :pod="pod" :namespace="namespace" :container-options="containerOptions"
-                :requested-container="$route.query.containerName" :initial-mode="$route.query.mode" />
+                :requested-container="$route.query.containerName" :initial-mode="$route.query.mode">
+                <template #before-selectors>
+                    <pod-instance-select v-model="podName" :pods="pods" />
+                </template>
+            </pod-terminal>
         </template>
     </main>
 </template>
 
 <script>
 import PodTerminal from '@/components/pod-terminal.vue';
+import PodInstanceSelect from '@/components/pod-instance-select.vue';
 import { k8sproxy } from '@/utils/api';
 import { sitePanelPods, sitePodSelector, siteTerminalContainers } from '@/utils/site-panel';
 
 export default {
     props: ['data'],
-    components: { PodTerminal },
+    components: { PodTerminal, PodInstanceSelect },
     data: () => ({ pods: [], podName: '', loading: false, requestId: 0, error: '' }),
     computed: {
         namespace() { return this.data?.metadata?.namespace; },
@@ -56,5 +56,5 @@ export default {
 </script>
 
 <style scoped>
-.workload-terminal { display: flex; flex-direction: column; gap: 12px; padding: 16px; min-height: min(550px, 75vh); }
+.workload-terminal { box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; padding: 16px; height: 100%; min-height: 0; }
 </style>

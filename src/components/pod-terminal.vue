@@ -1,21 +1,22 @@
 <template>
     <section class="pod-terminal">
         <div class="pod-terminal-controls">
-            <!-- Keep the input labels while preventing a second click from label activation. -->
-            <template v-if="!fixedContainer">
-                <label>容器
-                    <a-select v-model="container" :disabled="phase === 'ending'" placeholder="请选择容器" style="width: 180px"
-                        @click.prevent>
+            <div class="pod-terminal-selectors">
+                <slot name="before-selectors" />
+                <!-- Keep the input labels while preventing a second click from label activation. -->
+                <label v-if="!fixedContainer">容器
+                    <a-select v-model="container" :disabled="phase === 'ending'" placeholder="请选择容器" style="width: 180px" @click.prevent>
                         <a-option v-for="name in containers" :key="name" :value="name">{{ name }}</a-option>
                     </a-select>
                 </label>
-            </template>
-            <label>终端模式
-                <a-select v-model="mode" :disabled="phase === 'ending'" style="width: 140px" @click.prevent>
-                    <a-option value="cli">CLI 模式</a-option>
-                    <a-option value="tui">TUI 模式</a-option>
-                </a-select>
-            </label>
+                <label>终端模式
+                    <a-select v-model="mode" :disabled="phase === 'ending'" style="width: 140px" @click.prevent>
+                        <a-option value="cli">CLI 模式</a-option>
+                        <a-option value="tui">TUI 模式</a-option>
+                    </a-select>
+                </label>
+            </div>
+            <slot name="actions" />
             <a-button v-if="!connected && phase !== 'ending'" type="primary" :disabled="!container" :loading="!!phase" @click="connect">
                 打开终端
             </a-button>
@@ -26,12 +27,14 @@
         <a-alert v-if="phase" role="status">{{ phaseLabels[phase] }}</a-alert>
         <a-alert v-if="error" type="error">{{ error }}</a-alert>
         <div v-if="connected" class="pod-terminal-screen">
-            <slot v-if="mode === 'cli'" name="cli" :container="container" :command="cliCommand" :type="shellType">
-                <web-shell :key="container" :show="true" :pod="pod.metadata.name" :namespace="namespace"
-                    :container-name="container" :type="shellType" :default-command="cliCommand" />
-            </slot>
-            <web-shell v-else :show="true" :pod="pod.metadata.name" :namespace="namespace" :container-name="container"
-                :default-command="attachCommand" :disconnect-only="true" />
+            <div class="pod-terminal-viewport">
+                <slot v-if="mode === 'cli'" name="cli" :container="container" :command="cliCommand" :type="shellType">
+                    <web-shell :key="container" :show="true" :pod="pod.metadata.name" :namespace="namespace"
+                        :container-name="container" :type="shellType" :default-command="cliCommand" />
+                </slot>
+                <web-shell v-else :show="true" :pod="pod.metadata.name" :namespace="namespace" :container-name="container"
+                    :default-command="attachCommand" :disconnect-only="true" />
+            </div>
         </div>
     </section>
 </template>
@@ -142,7 +145,11 @@ async function endSession() {
 
 <style scoped>
 .pod-terminal { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
-.pod-terminal-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.pod-terminal-controls label { display: flex; align-items: center; gap: 8px; }
-.pod-terminal-screen { flex: 1; min-height: 240px; padding: 16px; background: #1f1d45; overflow: hidden; }
+.pod-terminal-controls { display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 12px; }
+.pod-terminal-selectors { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pod-terminal-selectors > :deep(label) { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+.pod-terminal-selectors :deep(.arco-select) { min-width: 0; }
+.pod-terminal-screen { position: relative; flex: 1; min-height: 0; background: #1f1d45; overflow: hidden; }
+/* Give WebShell a definite height even when a modal sizes the terminal with min-height. */
+.pod-terminal-viewport { position: absolute; inset: 16px; }
 </style>

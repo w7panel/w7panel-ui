@@ -119,6 +119,7 @@ src/api/*
 
 # Pod terminal modes and isolated regression tests.
 !src/components/pod-cli-tabs.vue
+!src/components/pod-instance-select.vue
 !src/components/pod-terminal.vue
 !src/utils/pod-terminal.ts
 !scripts/pod-terminal.test.cjs
