@@ -35,19 +35,20 @@ const nativeRoute = (name, directory = '/www/wwwroot', kind = 'deployments') => 
   `/app/appgroup/site/${kind}/${name}/files?do=__panel_site_files__&microapp=site-tool#path=${encodeURIComponent(encodeURIComponent(directory))}`
 );
 
-async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, getPid, extraContainers = [], pwd = '/' } = {}) {
+async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, getPid, extraContainers = [], replicas = 1, pwd = '/' } = {}) {
   const resources = [], pods = [], mounts = [], instances = [], lists = [];
-  let selector, confirmation, fileMenu;
+  let selector, podSelector, confirmation, fileMenu;
   const api = { async get(url, config) {
     if (url.includes('/pods')) {
       const selector = config.params.labelSelector;
       pods.push(selector);
       const name = selector.slice('app='.length);
       const containers = [`${name}-container`, ...extraContainers].reverse();
-      return { data: { items: [{ metadata: { name: `${name}-pod`, namespace: 'tenant' },
+      return { data: { items: Array.from({ length: replicas }, (_, index) => ({ metadata: {
+        name: index === 0 ? `${name}-pod` : `${name}-pod-${index}`, namespace: 'tenant' },
         spec: { containers: containers.map(name => ({ name })) }, status: { phase: 'Running', hostIP: '192.0.2.1',
           containerStatuses: containers.map(name => ({ name, containerID: `containerd://${name}`, state: { running: {} } })) },
-      }] } };
+      })) } };
     }
     resources.push(url);
     if (getResource) return getResource(url);
@@ -65,7 +66,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   });
   const firstMounted = file.mounted;
   file.mounted = function () { instances.push(this); if (firstMounted) firstMounted.call(this); };
-  file.render = () => null;
+  file.render = function () { return h('div', this.$slots.targets?.({ initializing: this.isInitializingFileList })); };
   file.methods = { ...file.methods,
     getDataVm() { mounts.push(this.appData.metadata.name); },
     getUserByWebDAV() {}, testForever() { return true; },
@@ -77,7 +78,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   };
   const filesRouteName = 'src/views/app/pages/files-route.vue';
   const filesRoute = component(filesRouteName, { './files.vue': { __esModule: true, default: file } });
-  const template = fs.readFileSync(path.join(root, filesRouteName), 'utf8').match(/<template>([\s\S]*?)<\/template>/)[1];
+  const template = fs.readFileSync(path.join(root, filesRouteName), 'utf8').match(/<template>([\s\S]*?)^<\/template>/m)[1];
   filesRoute.render = new Function('Vue', compile(template, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
   const detail = component('src/views/app/apps/detail.vue', { '@/utils/api': { k8sproxy: api } });
   const history = createMemoryHistory();
@@ -128,8 +129,8 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   });
   app.component('a-select', {
     emits: ['change'], props: ['modelValue', 'disabled'],
-    mounted() { selector = this; },
-    unmounted() { if (selector === this) selector = null; },
+    mounted() { if (this.$attrs['aria-label'] === '容器实例') podSelector = this; else selector = this; },
+    unmounted() { if (selector === this) selector = null; if (podSelector === this) podSelector = null; },
     render() { return h('select', this.$slots.default()); },
   });
   app.component('a-option', { render() { return h('option', this.$slots.default()); } });
@@ -141,6 +142,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   return { app, router, history, host, resources, pods, mounts, lists, instances,
     current: () => instances[instances.length - 1],
     selector: () => selector,
+    podSelector: () => podSelector,
     confirmation: () => confirmation,
     fileMenu: () => fileMenu,
     async back() { router.back(); await settle(); },
@@ -175,6 +177,29 @@ test('resource overview opens the first application file manager and can switch 
   state.selector().$emit('change', 'sidecar');
   await settle();
   assert.equal(state.current().form.containerName, 'sidecar');
+});
+
+test('instance switch protects drafts and remounts files for the selected Pod and locked container', async t => {
+  const state = await harness({ extraContainers: ['sidecar'], replicas: 2,
+    initialRoute: '/app/appgroup/site/deployments/worker/files?containerName=sidecar' });
+  t.after(() => state.app.unmount());
+  const before = state.current();
+  assert.equal(state.podSelector().modelValue, 'worker-pod');
+  before.file.openTabs = [{ modified: true }];
+  state.podSelector().$emit('change', 'worker-pod-1');
+  state.confirmation().onCancel();
+  await settle();
+  assert.equal(state.current(), before);
+  assert.equal(state.podSelector().modelValue, 'worker-pod');
+
+  state.podSelector().$emit('change', 'worker-pod-1');
+  state.confirmation().onOk();
+  await settle();
+  assert.equal(before.filesDisposed, true);
+  assert.equal(state.current().form.pod_name, 'worker-pod-1');
+  assert.equal(state.current().form.containerName, 'sidecar');
+  assert.equal(state.podSelector().modelValue, 'worker-pod-1');
+  assert.equal(state.selector(), undefined);
 });
 
 test('file URLs default to the first declared container and hide the selector for explicit or single containers', async t => {

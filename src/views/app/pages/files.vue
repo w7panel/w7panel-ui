@@ -1,70 +1,73 @@
 <template>
     <div>
         <!-- <div class="page-title df ai-c">文件管理</div> -->
-        <a-alert v-if="initializationError" type="error">{{ initializationError }}</a-alert>
-        <div v-else class="bg-white" :class="{'padding-20': !compact}">
+        <div class="bg-white" :class="{'padding-20': !compact}">
+            <div class="file-toolbar">
+                <div class="file-toolbar-items" :class="{ 'file-toolbar-with-targets': $slots.targets }">
+                    <a-button-group v-if="!initializationError && appStatus == 1" class="btn-groups" size="small" type="outline" status="normal">
+                        <a-button :disabled="isInitializingFileList || !outEditorInfo" @click="openUpload">上传文件</a-button>
+
+                        <a-dropdown>
+                            <a-button type="outline" :disabled="isInitializingFileList || !outEditorInfo">
+                                <span>新建</span>
+                                <icon-down class="ml-4"/>
+                            </a-button>
+                            <template #content>
+                                <a-doption @click="openCreateFile(false)">新建文件</a-doption>
+                                <!-- <a-doption @click="openCreateFile(true)">新建文件（永久）</a-doption> -->
+                                <a-doption @click="openCreateDir">新建文件夹</a-doption>
+                            </template>
+                        </a-dropdown>
+
+                    </a-button-group>
+                    <div v-if="$slots.targets" class="file-toolbar-items file-toolbar-targets">
+                        <slot name="targets" :initializing="isInitializingFileList" />
+                    </div>
+                </div>
+                <div v-if="!initializationError && appStatus == 1 && (fileCatch.length || mfEdit || selectedKeys.length || copy || shear)"
+                    class="file-toolbar-items file-toolbar-secondary">
+                    <div v-if="fileCatch.length || mfEdit" class="file-toolbar-items">
+                        <a-alert class="commit-alert">您提交的永久文件目前是预览模式，尚未生效，点击“立即生效”后等待几分钟生效！</a-alert>
+                        <a-button type="outline" size="small" @click="submitCatch">立即生效</a-button>
+                    </div>
+                    <a-button-group v-if="selectedKeys.length>0 || copy || shear" class="btn-groups file-selection-actions" size="small" type="outline" status="normal">
+                        <a-button v-if="selectedKeys.length>0" :disabled="selectedKeys.length!=1 || !canOperateNode(selectedRecord)" @click="copyAct({name:selectedKeys[0]})">
+                            <icon-copy />
+                            <span class="ml-4">复制</span>
+                        </a-button>
+                        <a-button v-if="selectedKeys.length>0" :disabled="selectedKeys.length!=1 || !canOperateNode(selectedRecord)" @click="shearAct({name:selectedKeys[0]})">
+                            <icon-scissor />
+                            <span class="ml-4">剪切</span>
+                        </a-button>
+                        <a-button v-if="copy||shear" @click="toPaste">
+                            <icon-paste />
+                            <span class="ml-4">粘贴</span>
+                        </a-button>
+                        <a-button v-if="selectedKeys.length>0" @click="compressAct(null, true)" :disabled="!allSelectedOperable">
+                            <icon-import />
+                            <span class="ml-4">压缩</span>
+                        </a-button>
+                        <a-button v-if="selectedKeys.length>0" @click="authorityEdit(null, true)" :disabled="!allSelectedOperable">
+                            <icon-user-group />
+                            <span class="ml-4">权限</span>
+                        </a-button>
+                        <a-popconfirm v-if="selectedKeys.length>0 && allSelectedOperable" :content="'确认要删除选中内容吗'" @ok="deleteFile(null, true)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
+                            <a-button><icon-delete /><span class="ml-4">删除</span></a-button>
+                        </a-popconfirm>
+                        <a-button v-else-if="selectedKeys.length>0" disabled><icon-delete /><span class="ml-4">删除</span></a-button>
+                    </a-button-group>
+                </div>
+            </div>
+            <a-alert v-if="initializationError" type="error">{{ initializationError }}</a-alert>
             <!-- <route-breadcrumb :data="{id:title}" /> -->
             
-            <div v-if="appStatus!=1" class="bg-white ">
+            <div v-else-if="appStatus!=1" class="bg-white ">
                 <div class="df df-c ai-c c-99 fs-18" style="margin-top:90px;">
                     <icon-exclamation-circle class="c-cc" style="font-size:60px;" />
                     <div class="mt-20">暂无数据</div>
                 </div>
             </div>
             <div v-else class="bg-white ">
-                <div class="df jc-b">
-                    <div class="df">
-                        <a-button-group class="btn-groups" size="small" type="outline" status="normal">
-                            <a-button @click="openUpload">上传文件</a-button>
-
-                            <a-dropdown>
-                                <a-button type="outline">
-                                    <span>新建</span>
-                                    <icon-down class="ml-4"/>
-                                </a-button>
-                                <template #content>
-                                    <a-doption @click="openCreateFile(false)">新建文件</a-doption>
-                                    <!-- <a-doption @click="openCreateFile(true)">新建文件（永久）</a-doption> -->
-                                    <a-doption @click="openCreateDir">新建文件夹</a-doption>
-                                </template>
-                            </a-dropdown>
-
-                        </a-button-group>
-                    </div>
-                    <div class="df">
-                        <div v-if="fileCatch.length || mfEdit" class="df ai-c ml-20">
-                            <a-alert class="commit-alert">您提交的永久文件目前是预览模式，尚未生效，点击“立即生效”后等待几分钟生效！</a-alert>
-                            <a-button type="outline" class="ml-20" size="small" @click="submitCatch">立即生效</a-button>
-                        </div>
-                        <a-button-group v-if="selectedKeys.length>0 || copy || shear" class="btn-groups ml-20" size="small" type="outline" status="normal">
-                            <a-button v-if="selectedKeys.length>0" :disabled="selectedKeys.length!=1 || !canOperateNode(selectedRecord)" @click="copyAct({name:selectedKeys[0]})">
-                                <icon-copy />
-                                <span class="ml-4">复制</span>
-                            </a-button>
-                            <a-button v-if="selectedKeys.length>0" :disabled="selectedKeys.length!=1 || !canOperateNode(selectedRecord)" @click="shearAct({name:selectedKeys[0]})">
-                                <icon-scissor />
-                                <span class="ml-4">剪切</span>
-                            </a-button>
-                            <a-button v-if="copy||shear" @click="toPaste">
-                                <icon-paste />
-                                <span class="ml-4">粘贴</span>
-                            </a-button>
-                            <a-button v-if="selectedKeys.length>0" @click="compressAct(null, true)" :disabled="!allSelectedOperable">
-                                <icon-import />
-                                <span class="ml-4">压缩</span>
-                            </a-button>
-                            <a-button v-if="selectedKeys.length>0" @click="authorityEdit(null, true)" :disabled="!allSelectedOperable">
-                                <icon-user-group />
-                                <span class="ml-4">权限</span>
-                            </a-button>
-                            <a-popconfirm v-if="selectedKeys.length>0 && allSelectedOperable" :content="'确认要删除选中内容吗'" @ok="deleteFile(null, true)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
-                                <a-button><icon-delete /><span class="ml-4">删除</span></a-button>
-                            </a-popconfirm>
-                            <a-button v-else-if="selectedKeys.length>0" disabled><icon-delete /><span class="ml-4">删除</span></a-button>
-                        </a-button-group>
-                    </div>
-                </div>
-                
                 <div class="df mt-20">
                     <a-breadcrumb separator="/" class="pathbox bg-white fc" style="overflow:hidden;">
                         <a-breadcrumb-item @click="toPath('root')" class="item cursor">根目录</a-breadcrumb-item>
@@ -578,8 +581,8 @@ import { compressFiles, extractFiles } from '@/api/cluster';
 const fileRouteName = 'app-detail-files';
 
 export default {
-    props: ['data','title','origin','ip','is_component','componentData','appList','compact','targetContainer'],
-    emits: ['workload-ready', 'refresh'],
+    props: ['data','title','origin','ip','is_component','componentData','appList','compact','targetContainer','targetPod'],
+    emits: ['workload-ready', 'instances-ready', 'refresh'],
     components: {},
     data(){
         return {
@@ -1289,11 +1292,13 @@ export default {
                     }).filter(item=>item?.hostIp);
                 list.sort((a,b)=>(Date.parse(b.creationTimestamp) || 0) - (Date.parse(a.creationTimestamp) || 0));
                 
-                let d = list?.[0] || null;
-                if(this.$route.query.ip){
-                    d = list?.find(i=>i.hostIp==this.$route.query.ip) || d;
-                }
-                return d;
+                if(this.filesDisposed){ return; }
+                const ip = this.$route.query.ip;
+                const target = this.targetPod
+                    ? list.find(item => item.name === this.targetPod)
+                    : (ip && list.find(item => item.hostIp == ip)) || list[0];
+                this.$emit('instances-ready', { names: list.map(item => item.name), current: target?.name });
+                return target;
             }).then(d=>{
                 if(this.filesDisposed){ return; }
                 if(!d || !d?.hostIp){ throw new Error('暂无可访问文件的运行中应用容器'); }
@@ -4379,6 +4384,14 @@ body:not([arco-theme='dark']) .cm-editor .tok-link { color: #0969da !important; 
 body:not([arco-theme='dark']) .cm-editor .tok-invalid { color: #cf222e !important; }
 </style>
 <style scoped>
+.file-toolbar,
+.file-toolbar-items { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.file-toolbar { justify-content: space-between; }
+.file-toolbar-with-targets { flex-basis: 100%; }
+.file-toolbar-targets,
+.file-toolbar-secondary { justify-content: flex-end; margin-inline-start: auto; }
+.file-toolbar-targets:empty { display: none; }
+.file-selection-actions { flex-wrap: wrap; }
 .commit-alert{line-height:26px; font-size:14px; padding:0 8px;}
 .cont{padding:10px;}
 .pathbox{padding:6px 10px; height:32px; box-sizing:border-box; line-height:20px; border:1px solid #ccc;}

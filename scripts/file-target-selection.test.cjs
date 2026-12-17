@@ -22,7 +22,7 @@ function pod(name = 'site-pod', date = '2026-11-17T01:00:00Z') {
     ] } };
 }
 function harness({ resource = workload(), pods = [pod()], readError, readResource, component = true, origin = '', route = {},
-  targetContainer, mounts } = {}) {
+  targetContainer, targetPod, mounts } = {}) {
   const calls = [], errors = [], lists = [];
   const api = {
     k8sproxy: { async get(url, options) {
@@ -50,10 +50,11 @@ function harness({ resource = workload(), pods = [pod()], readError, readResourc
     },
   }, { filename });
   const definition = exports.default;
-  const ctx = { ...definition.data(), is_component: component, origin, data: resource, targetContainer,
+  const ctx = { ...definition.data(), is_component: component, origin, data: resource, targetContainer, targetPod,
     componentData: { namespace: 'tenant', kind: 'deployments', id: 'site', path: '%2Fwww%2Fwwwroot' },
     $route: { name: component ? 'site-panel' : 'app-detail-files', params: { kind: 'deployments', id: 'site' }, query: {}, hash: '', ...route },
     $message: { error: message => errors.push(message) },
+    $emit() {},
   };
   for (const [name, method] of Object.entries(definition.methods)) ctx[name] = method.bind(ctx);
   for (const [name, getter] of Object.entries(definition.computed)) Object.defineProperty(ctx, name, { get: getter.bind(ctx) });
@@ -190,6 +191,14 @@ test('native file access preserves an explicit host IP preference among usable P
   await state.start();
   assert.equal(pidReads(state)[0].options.params.podName, 'preferred');
   assert.equal(pidReads(state)[0].options.params.HostIp, '192.0.2.20');
+});
+
+test('a selected Pod that becomes unavailable cannot redirect file operations to another Pod', async () => {
+  const state = harness({ component: false, targetPod: 'removed-pod' });
+  await state.start();
+  assert.equal(pidReads(state).length, 0);
+  assert.equal(state.lists.length, 0);
+  assert.match(state.ctx.initializationError, /暂无可访问文件/);
 });
 
 test('node file access keeps the existing host PID request without requiring a workload selector', async () => {
