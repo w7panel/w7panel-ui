@@ -473,21 +473,24 @@ test('container list opens the selected workload terminal with a one-time launch
   const context = {
     webshell: 'true', $route: { params }, $router: { push: target => visits.push(target) },
   };
-  const row = { name: 'worker-1', namespace: 'tenant', status: 'RUNNING' };
-  openWs.call(context, row);
-  assert.equal(visits[0].name, 'app-detail-pod-webshell');
-  assert.equal(visits[0].params, params);
-  assert.deepEqual({ ...visits[0].query }, { pod: 'worker-1', namespace: 'tenant' });
-  assert.equal(visits[0].state.podTerminalLaunch, 42);
-  openWs.call(context, { ...row, status: 'PENDING' });
-  openWs.call({ ...context, webshell: 'false' }, row);
-  assert.equal(visits.length, 1);
+  const row = { name: 'worker-1', namespace: 'tenant', status: 'RUNNING', tui: true };
+  for (const mode of ['cli', 'tui']) {
+    openWs.call(context, row, mode);
+    const visit = visits.at(-1);
+    assert.equal(visit.name, 'app-detail-pod-webshell');
+    assert.equal(visit.params, params);
+    assert.deepEqual({ ...visit.query }, { pod: 'worker-1', namespace: 'tenant' });
+    assert.deepEqual({ ...visit.state }, { podTerminalLaunch: 42, podTerminalMode: mode });
+    openWs.call(context, { ...row, status: 'PENDING' }, mode);
+    openWs.call({ ...context, webshell: 'false' }, row, mode);
+  }
+  assert.equal(visits.length, 2);
 });
 
 test('only the current navigation can launch the requested Pod after concurrent workload reads', async () => {
   const first = deferred();
   const current = deferred();
-  const history = { state: { podTerminalLaunch: 42, position: 2 }, replaceState(value) { history.state = value; } };
+  const history = { state: { podTerminalLaunch: 42, podTerminalMode: 'cli', position: 2 }, replaceState(value) { history.state = value; } };
   const next = [];
   const terminal = component('src/views/app/pages/pod-webshell.vue', {
     '@/utils/auth': { getWebshell: () => 'true' },
@@ -514,6 +517,7 @@ test('only the current navigation can launch the requested Pod after concurrent 
   terminal.created.call(context);
   const newerRead = context.load();
   assert.equal(history.state.podTerminalLaunch, null);
+  assert.equal(history.state.podTerminalMode, null);
   assert.equal(history.state.position, 2);
   first.resolve({ data: { items: [unavailable] } });
   await settle();
@@ -521,7 +525,7 @@ test('only the current navigation can launch the requested Pod after concurrent 
   assert.equal(launches.length, 0);
   current.resolve({ data: { items: [unavailable, annotated] } });
   await newerRead;
-  assert.deepEqual(launches, [['worker-1', 'tui']]);
+  assert.deepEqual(launches, [['worker-1', 'cli']]);
 
   // Reloading or following the history entry preserves selection without launching.
   history.state.podTerminalLaunch = 41;
@@ -533,28 +537,34 @@ test('only the current navigation can launch the requested Pod after concurrent 
   assert.equal(terminal.computed.initialMode.call(context), undefined);
   assert.equal(launches.length, 1);
 
+  history.state = { podTerminalLaunch: 42, podTerminalMode: 'tui' };
+  next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
+  context.loadRoute();
+  await settle();
+  assert.deepEqual(launches, [['worker-1', 'cli'], ['worker-1', 'tui']]);
+
   history.state.podTerminalLaunch = 42;
   next.push(Promise.resolve({ data: { items: [unavailable] } }));
   context.loadRoute();
   await settle();
   assert.equal(context.podName, 'worker-2');
-  assert.equal(launches.length, 1);
+  assert.equal(launches.length, 2);
 
   context.$route.query = {};
   history.state.podTerminalLaunch = 42;
   next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
   await context.loadRoute();
   await settle();
-  assert.deepEqual(launches, [['worker-1', 'tui'], ['worker-2', 'cli']]);
+  assert.deepEqual(launches, [['worker-1', 'cli'], ['worker-1', 'tui'], ['worker-2', 'cli']]);
 
   next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
   await context.load();
-  assert.equal(launches.length, 2);
+  assert.equal(launches.length, 3);
 
   history.state.podTerminalLaunch = 42;
   next.push(Promise.resolve({ data: { items: [] } }));
   context.loadRoute();
   await settle();
   assert.equal(context.podName, '');
-  assert.equal(launches.length, 2);
+  assert.equal(launches.length, 3);
 });

@@ -25,13 +25,14 @@ import { sitePanelPods, sitePodSelector, siteTerminalContainers } from '@/utils/
 export default {
     props: ['data'],
     components: { PodTerminal, PodInstanceSelect },
-    data: () => ({ pods: [], podName: '', loading: false, requestId: 0, error: '', launchRequested: false, autoStart: false }),
+    data: () => ({ pods: [], podName: '', loading: false, requestId: 0, error: '', launchRequested: false, launchMode: null, autoStart: false }),
     computed: {
         namespace() { return this.data?.metadata?.namespace; },
         pod() { return this.pods.find(pod => pod.metadata.name === this.podName); },
         containerOptions() { return siteTerminalContainers(this.data, this.pod); },
         initialMode() {
             if (!this.autoStart) return this.$route.query.mode;
+            if (this.launchMode === 'cli' || this.launchMode === 'tui') return this.launchMode;
             return hasTuiCommand(this.pod.metadata.annotations?.[TUI_ANNOTATION]) ? 'tui' : 'cli';
         },
     },
@@ -46,7 +47,10 @@ export default {
             const state = window.history.state;
             // History keeps the Pod query for refresh, but only this document can consume the launch.
             this.launchRequested = state?.podTerminalLaunch === performance.timeOrigin && getWebshell() === 'true';
-            if (state?.podTerminalLaunch) window.history.replaceState({ ...state, podTerminalLaunch: null }, '');
+            this.launchMode = this.launchRequested ? state.podTerminalMode : null;
+            if (state?.podTerminalLaunch) {
+                window.history.replaceState({ ...state, podTerminalLaunch: null, podTerminalMode: null }, '');
+            }
             this.podName = '';
             this.pods = [];
             this.load();

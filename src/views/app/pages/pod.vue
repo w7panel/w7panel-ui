@@ -116,14 +116,15 @@
                                 </a-tooltip>
                                 <template v-if="webshell === 'true'">
                                     <a-tooltip content="终端命令">
-                                        <a-button type="text" size="mini" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record)">
+                                        <a-button type="text" size="mini" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
                                             <template #icon><icon-code-square /></template>
                                         </a-button>
                                     </a-tooltip>
                                     <a-tooltip v-if="record.tui" content="终端 TUI 交互">
-                                        <a-button type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record)">
+                                        <a-button class="tui-button" type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
                                             <template #icon>
-                                                <span class="tui-icon"><icon-code-square /><icon-plus class="tui-icon-plus" /></span>
+                                                <icon-code-square />
+                                                <icon-plus class="tui-icon-plus" aria-hidden="true" />
                                             </template>
                                         </a-button>
                                     </a-tooltip>
@@ -810,13 +811,13 @@ export default {
         //         this.openDialog();
         //     })
         // },
-        openWs(row){
+        openWs(row, mode){
             if (row.status !== 'RUNNING' || this.webshell !== 'true') return;
             return this.$router.push({
                 name: 'app-detail-pod-webshell',
                 params: this.$route.params,
                 query: { namespace: row.namespace || this.namespaceActive, pod: row.name },
-                state: { podTerminalLaunch: performance.timeOrigin },
+                state: { podTerminalLaunch: performance.timeOrigin, podTerminalMode: mode },
             });
         },
         getEvents(row){
@@ -931,6 +932,6 @@ export default {
 </style>
 
 <style scoped>
-.tui-icon { position: relative; display: inline-flex; }
-.tui-icon-plus { position: absolute; top: -3px; right: -4px; font-size: 9px; background: var(--color-bg-2); }
+.tui-button { position: relative; }
+.tui-icon-plus { position: absolute; top: 2px; right: 2px; font-size: 9px; background: var(--color-bg-2); border-radius: 2px; }
 </style>
