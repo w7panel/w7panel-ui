@@ -114,23 +114,22 @@
                                         <icon-file />
                                     </span>
                                 </a-tooltip>
-                                <div v-if="webshell === 'true'" class="pod-terminal-actions">
-                                    <a-tooltip content="终端命令">
-                                        <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
-                                            <template #icon><icon-code-square /></template>
-                                        </a-button>
-                                    </a-tooltip>
-                                    <a-tooltip v-if="record.tui" content="终端 TUI 交互">
-                                        <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
-                                            <template #icon>
-                                                <span class="pod-tui-icon">
-                                                    <icon-code-square />
-                                                    <icon-plus class="tui-icon-plus" aria-hidden="true" />
-                                                </span>
-                                            </template>
-                                        </a-button>
-                                    </a-tooltip>
-                                </div>
+                                <a-tooltip v-if="webshell === 'true'" content="终端命令">
+                                    <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
+                                        <template #icon><icon-code-square /></template>
+                                    </a-button>
+                                </a-tooltip>
+                                <a-tooltip v-if="webshell === 'true' && record.tui" content="终端 TUI 交互">
+                                    <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
+                                        <template #icon>
+                                            <svg class="arco-icon arco-icon-code-square" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
+                                                <path d="M23.071 17 16 24.071l7.071 7.071m9.001-14.624-4.14 15.454" />
+                                                <path d="M32 6H9a1 1 0 0 0-1 1v34a1 1 0 0 0 1 1h30a1 1 0 0 0 1-1V14" />
+                                                <path d="M34 8h8M38 4v8" />
+                                            </svg>
+                                        </template>
+                                    </a-button>
+                                </a-tooltip>
                                 <a-popconfirm content="是否确定销毁容器并重建" @ok="deleteRow(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                     <a-tooltip content="销毁重建">
                                         <span class="opt-icon">
@@ -934,11 +933,7 @@ export default {
 </style>
 
 <style scoped>
-.pod-row-actions,
-.pod-terminal-actions { display: flex; align-items: center; gap: 4px; }
-.pod-row-actions { flex-wrap: wrap; }
+.pod-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .pod-row-actions > .opt-icon { margin-left: 0; }
-.pod-terminal-action { font-size: 16px; }
-.pod-tui-icon { display: inline-flex; align-items: flex-start; gap: 1px; }
-.tui-icon-plus { font-size: 9px; }
+.pod-terminal-action { flex: none; font-size: 16px; }
 </style>

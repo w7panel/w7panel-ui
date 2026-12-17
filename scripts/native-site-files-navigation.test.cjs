@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const Vue = require('vue');
 const { createRenderer, h, nextTick } = Vue;
-const { compile } = require('@vue/compiler-dom');
+const { compile, parse, NodeTypes } = require('@vue/compiler-dom');
 const { createRouter, createMemoryHistory } = require('vue-router');
 
 const root = path.resolve(__dirname, '..');
@@ -496,6 +496,30 @@ test('container list offers TUI when the exact Pod annotation key is present', (
   ]) {
     assert.equal(transformPodItem({ metadata: { annotations } }).tui, expected);
   }
+});
+
+test('container list terminal actions are siblings with a single TUI icon', () => {
+  const source = fs.readFileSync(path.join(root, 'src/views/app/pages/pod.vue'), 'utf8');
+  const actions = source.match(/<div class="pod-row-actions">[\s\S]*?(?=\s*<\/template>\s*<\/a-table-column>)/)[0];
+  const children = node => node.children.filter(child => child.type === NodeTypes.ELEMENT);
+  const attribute = (node, name) => node.props.find(prop => prop.name === name)?.value?.content;
+  const [row] = children(parse(actions));
+  const tooltips = children(row).filter(child => child.tag === 'a-tooltip');
+  const [cli, tui] = tooltips.flatMap(children).filter(child => child.tag === 'a-button');
+
+  assert.ok(tooltips.some(tooltip => attribute(tooltip, 'content') === '查看日志'));
+  assert.equal(attribute(cli, 'aria-label'), '终端命令');
+  assert.equal(attribute(tui, 'aria-label'), '终端 TUI 交互');
+  assert.deepEqual(children(children(cli)[0]).map(child => child.tag), ['icon-code-square']);
+  const icons = children(children(tui)[0]);
+  assert.deepEqual(icons.map(child => child.tag), ['svg']);
+  assert.equal(attribute(icons[0], 'viewBox'), '0 0 48 48');
+  assert.equal(attribute(icons[0], 'aria-hidden'), 'true');
+  assert.deepEqual(children(icons[0]).map(child => attribute(child, 'd')), [
+    'M23.071 17 16 24.071l7.071 7.071m9.001-14.624-4.14 15.454',
+    'M32 6H9a1 1 0 0 0-1 1v34a1 1 0 0 0 1 1h30a1 1 0 0 0 1-1V14',
+    'M34 8h8M38 4v8',
+  ]);
 });
 
 test('container list opens the selected workload terminal with a one-time launch', () => {
