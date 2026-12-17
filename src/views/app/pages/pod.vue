@@ -103,7 +103,7 @@
                     </a-table-column> -->
                     <a-table-column title="操作">
                         <template #cell="{ record }">
-                            <div class="nowrap">
+                            <div class="pod-row-actions">
                                 <a-tooltip v-if="debug" content="yaml">
                                     <span class="opt-icon" @click="openYaml(record)">
                                         <icon-code />
@@ -114,21 +114,23 @@
                                         <icon-file />
                                     </span>
                                 </a-tooltip>
-                                <template v-if="webshell === 'true'">
+                                <div v-if="webshell === 'true'" class="pod-terminal-actions">
                                     <a-tooltip content="终端命令">
-                                        <a-button type="text" size="mini" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
+                                        <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
                                             <template #icon><icon-code-square /></template>
                                         </a-button>
                                     </a-tooltip>
                                     <a-tooltip v-if="record.tui" content="终端 TUI 交互">
-                                        <a-button class="tui-button" type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
+                                        <a-button class="pod-terminal-action" type="text" size="small" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
                                             <template #icon>
-                                                <icon-code-square />
-                                                <icon-plus class="tui-icon-plus" aria-hidden="true" />
+                                                <span class="pod-tui-icon">
+                                                    <icon-code-square />
+                                                    <icon-plus class="tui-icon-plus" aria-hidden="true" />
+                                                </span>
                                             </template>
                                         </a-button>
                                     </a-tooltip>
-                                </template>
+                                </div>
                                 <a-popconfirm content="是否确定销毁容器并重建" @ok="deleteRow(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                     <a-tooltip content="销毁重建">
                                         <span class="opt-icon">
@@ -263,7 +265,7 @@ import yamlDrawer from '@/components/yaml-drawer.vue';
 // import '@xterm/xterm/css/xterm.css';
 // import { FitAddon } from '@xterm/addon-fit';
 
-import { TUI_ANNOTATION, hasTuiCommand } from '@/utils/pod-terminal';
+import { TUI_ANNOTATION } from '@/utils/pod-terminal';
 import { sitePodSelector } from '@/utils/site-panel';
 import podsCharts from '@/components/pods-charts.vue';
 import podLog from '@/components/pod-log.vue';
@@ -593,7 +595,7 @@ export default {
                 initContainers: item?.spec?.initContainers || [],
                 containerStatuses: containerStatuses,
                 containerName: item?.spec?.containers?.[0]?.name,
-                tui: hasTuiCommand(item?.metadata?.annotations?.[TUI_ANNOTATION]),
+                tui: Object.prototype.hasOwnProperty.call(item?.metadata?.annotations ?? {}, TUI_ANNOTATION),
                 creationTimestamp: window.formatDate(item?.metadata?.creationTimestamp),
                 hostIp: item?.status?.hostIP,
                 podIps: podips.join(' , '),
@@ -932,6 +934,11 @@ export default {
 </style>
 
 <style scoped>
-.tui-button { position: relative; }
-.tui-icon-plus { position: absolute; top: 2px; right: 2px; font-size: 9px; background: var(--color-bg-2); border-radius: 2px; }
+.pod-row-actions,
+.pod-terminal-actions { display: flex; align-items: center; gap: 4px; }
+.pod-row-actions { flex-wrap: wrap; }
+.pod-row-actions > .opt-icon { margin-left: 0; }
+.pod-terminal-action { font-size: 16px; }
+.pod-tui-icon { display: inline-flex; align-items: flex-start; gap: 1px; }
+.tui-icon-plus { font-size: 9px; }
 </style>

@@ -483,6 +483,21 @@ test('terminal menu selects the main workload from resource overview and keeps a
   assert.equal(visits[2].state, undefined);
 });
 
+test('container list offers TUI when the exact Pod annotation key is present', () => {
+  const key = 'app.w7panel.com/tui';
+  const { transformPodItem } = component('src/views/app/pages/pod.vue', {
+    '@/utils/pod-terminal': { TUI_ANNOTATION: key },
+  }, { window: { formatDate: () => '' } }).methods;
+  for (const [annotations, expected] of [
+    [undefined, false],
+    [{ [`${key}-other`]: 'echo ready' }, false],
+    [{ [key]: '' }, true],
+    [{ [key]: 'echo ready' }, true],
+  ]) {
+    assert.equal(transformPodItem({ metadata: { annotations } }).tui, expected);
+  }
+});
+
 test('container list opens the selected workload terminal with a one-time launch', () => {
   const { openWs } = component('src/views/app/pages/pod.vue', {}, { performance: { timeOrigin: 42 } }).methods;
   const visits = [];
