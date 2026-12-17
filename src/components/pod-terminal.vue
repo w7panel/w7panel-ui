@@ -26,7 +26,7 @@
         </div>
         <a-alert v-if="phase" role="status">{{ phaseLabels[phase] }}</a-alert>
         <a-alert v-if="error" type="error">{{ error }}</a-alert>
-        <div v-if="connected" class="pod-terminal-screen">
+        <div v-if="connected" class="pod-terminal-screen" :class="{ 'pod-terminal-screen--tui': mode === 'tui' }">
             <div class="pod-terminal-viewport">
                 <slot v-if="mode === 'cli'" name="cli" :container="container" :command="cliCommand" :type="shellType">
                     <web-shell :key="container" :show="true" :pod="pod.metadata.name" :namespace="namespace"
@@ -150,6 +150,8 @@ async function endSession() {
 .pod-terminal-selectors > :deep(label) { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
 .pod-terminal-selectors :deep(.arco-select) { min-width: 0; }
 .pod-terminal-screen { position: relative; flex: 1; min-height: 0; background: #1f1d45; overflow: hidden; }
+/* Keep xterm's scrollbar measurement stable when tmux switches buffers. */
+.pod-terminal-screen--tui :deep(.xterm-viewport) { overflow-y: auto; scrollbar-gutter: stable; }
 /* Give WebShell a definite height even when a modal sizes the terminal with min-height. */
 .pod-terminal-viewport { position: absolute; inset: 16px; }
 </style>
