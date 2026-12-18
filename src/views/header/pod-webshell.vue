@@ -5,10 +5,10 @@
         <a-alert v-else-if="error" type="error">{{ error }}<a-button type="text" @click="load">重试</a-button></a-alert>
         <pod-terminal v-else-if="pod" :key="targetKey" :pod="pod" :namespace="query.namespace"
             :requested-container="query.containerName" :initial-mode="query.mode" :shell="query.type" :command="query.command"
-            :auto-start="query.mode !== 'tui' && query.setup !== '1'">
-            <template #cli="{ container, command, type }">
+            :auto-start="query.mode !== 'tui' && query.setup !== '1'" :history-key="historyKey" :can-resume="canResumeTerminal">
+            <template #cli="{ container, command, type, onOpened }">
                 <pod-cli-tabs :key="container" :pod="pod.metadata.name" :namespace="query.namespace"
-                    :container-name="container" :default-command="command" :type="type" />
+                    :container-name="container" :default-command="command" :type="type" @opened="onOpened" />
             </template>
         </pod-terminal>
     </main>
@@ -18,6 +18,7 @@
 import PodTerminal from '@/components/pod-terminal.vue';
 import PodCliTabs from '@/components/pod-cli-tabs.vue';
 import { k8sproxy } from '@/utils/api';
+import { getWebshell } from '@/utils/auth';
 
 export default {
     components: { PodTerminal, PodCliTabs },
@@ -25,6 +26,8 @@ export default {
     computed: {
         query() { return this.$route.query; },
         targetKey() { return this.$route.fullPath; },
+        historyKey() { return JSON.stringify([this.$route.path, this.query.namespace, this.query.pod]); },
+        canResumeTerminal() { return getWebshell() !== 'false'; },
     },
     watch: {
         targetKey: { immediate: true, handler() { this.load(); } },

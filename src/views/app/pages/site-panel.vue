@@ -9,15 +9,10 @@
                 <app-files ref="files" :is_component="true" :componentData="fileData" :compact="true" />
             </div>
             <template v-else>
-                <pod-terminal v-if="view === 'terminal' && selectedPod && container" :key="terminalKey" :pod="selectedPod"
-                    :namespace="resourceNamespace" :requested-container="container" :initial-mode="$route.query.mode" fixed-container :auto-start="$route.query.mode !== 'tui'">
-                    <template #before-selectors>
-                        <label>容器
-                            <a-select v-model="container" style="width:160px" @click.prevent>
-                                <a-option v-for="name in terminalContainers" :key="name" :value="name">{{ name }}</a-option>
-                            </a-select>
-                        </label>
-                    </template>
+                <pod-terminal v-if="view === 'terminal' && selectedPod" :key="terminalKey" :pod="selectedPod"
+                    :namespace="resourceNamespace" :container-options="terminalContainers" :requested-container="container"
+                    :initial-mode="$route.query.mode" :auto-start="$route.query.mode !== 'tui'" :history-key="scopeKey"
+                    :can-resume="canResumeTerminal" @selection-change="selectTerminalTarget">
                     <template #actions>
                         <a-button :loading="refreshing" @click="load">刷新实例</a-button>
                     </template>
@@ -39,7 +34,8 @@ import { groupPath } from '@/utils/appgroup';
 import AppFiles from './files.vue';
 import PodTerminal from '@/components/pod-terminal.vue';
 import PodInstanceSelect from '@/components/pod-instance-select.vue';
-import { selectTerminalContainer } from '@/utils/pod-terminal';
+import { selectTerminalContainer, terminalSelection } from '@/utils/pod-terminal';
+import { getWebshell } from '@/utils/auth';
 import PodLog from '@/components/pod-log.vue';
 import { k8sproxy } from '@/utils/api';
 import { resolveSiteFileTarget } from '@/utils/site-file-menu';
@@ -59,6 +55,7 @@ export default {
             return JSON.stringify([this.view, this.group, this.namespace, pod === undefined ? [] : [pod]]);
         },
         hasLoaded() { return this.loadedScope === this.scopeKey; },
+        canResumeTerminal() { return getWebshell() !== 'false'; },
         selectedPod() { return this.pods.find(pod => pod.metadata.name === this.podName); },
         podKey() { return JSON.stringify([this.resourceNamespace, this.selectedPod?.metadata.uid || this.podName]); },
         terminalKey() {
@@ -72,9 +69,6 @@ export default {
     },
     watch: {
         '$route.fullPath': { immediate: true, handler() { this.load(); } },
-        podName() {
-            if (!this.terminalContainers.includes(this.container)) this.container = this.terminalContainers[0] || '';
-        },
         podKey(key) {
             this.logReady = false;
             // PodLog initializes its stream immediately; mount only after the frame has a layout.
@@ -102,6 +96,9 @@ export default {
         if (window.__W7_SITE_PANEL__ === this.frameBridge) delete window.__W7_SITE_PANEL__;
     },
     methods: {
+        selectTerminalTarget({ containerName }) {
+            if (containerName) this.container = containerName;
+        },
         logTargetKey(log) {
             if (!log?.currentContainer || !this.selectedPod) return '';
             const statuses = [...(this.selectedPod.status?.containerStatuses || []), ...(this.selectedPod.status?.initContainerStatuses || [])];
@@ -151,16 +148,19 @@ export default {
                 this.pods = sitePanelPods(data?.items || [], view)
                     .filter(pod => view !== 'terminal' || siteTerminalContainers(application, pod).length > 0);
                 const requestedPod = this.$route.query.pod;
+                const saved = view === 'terminal' ? terminalSelection(scope) : undefined;
                 if (view === 'terminal') {
-                    this.podName = selectTerminalPod(this.pods, requestedPod)?.metadata.name || '';
-                    if (requestedPod !== undefined && !this.podName) {
-                        this.error = `指定的 Pod「${requestedPod ?? ''}」不可用，请确认它属于当前工作负载且有运行中的应用容器。`;
+                    const targetPod = requestedPod === undefined ? saved?.podName : requestedPod;
+                    this.podName = selectTerminalPod(this.pods, targetPod)?.metadata.name || '';
+                    if (targetPod !== undefined && !this.podName) {
+                        this.error = `指定的 Pod「${targetPod ?? ''}」不可用，请确认它属于当前工作负载且有运行中的应用容器。`;
                     }
                 } else if (scope !== this.loadedScope || !this.pods.some(pod => pod.metadata.name === this.podName)) {
                     this.podName = this.pods.find(pod => pod.metadata.name === requestedPod)?.metadata.name || this.pods[0]?.metadata.name || '';
                 }
                 if (scope !== this.loadedScope || !this.terminalContainers.includes(this.container)) {
-                    this.container = selectTerminalContainer(this.terminalContainers, this.$route.query.containerName) || this.terminalContainers[0] || '';
+                    this.container = saved?.containerName
+                        || selectTerminalContainer(this.terminalContainers, this.$route.query.containerName);
                 }
                 this.loadedScope = scope;
                 const nextLogTarget = this.logTargetKey(log);

@@ -113,7 +113,8 @@ test('TUI bounds short attach failures, restores the retry budget after stable o
     const file = join(__dirname, '../src/components/web-shell.vue');
     const script = readFileSync(file, 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
     const module = {};
-    let timer, connections = 0, now = 0, ended = 0;
+    let timer, connections = 0, now = 0;
+    const events = [];
     const component = runInNewContext(script.replace(/^import .*$/gm, '').replace('export default', 'module.exports ='), {
         module, ...terminalHelpers, URLSearchParams,
         window: { location: { protocol: 'http:', host: 'test' } },
@@ -130,8 +131,7 @@ test('TUI bounds short attach failures, restores the retry budget after stable o
     const child = {
         ...component.data(), show: true, disconnectOnly: true,
         term: { write() {}, writeln() {} }, $refs: {}, $emit(name) {
-            assert.equal(name, 'session-ended');
-            ended++;
+            events.push(name);
         },
     };
     for (const [name, method] of Object.entries(component.methods)) child[name] = method.bind(child);
@@ -169,7 +169,7 @@ test('TUI bounds short attach failures, restores the retry budget after stable o
     socket.onmessage({ data: '\r\n' + marker.slice(0, 10) });
     socket.onmessage({ data: marker.slice(10) + '\r\n' });
     socket.onclose();
-    assert.equal(ended, 1);
+    assert.deepEqual(events, [...Array(8).fill('opened'), 'session-ended']);
     assert.equal(child.socket, null);
     assert.equal(timer, null);
 });

@@ -39,13 +39,18 @@ const pod = (name = 'site-pod', uid = name, id = 'container-1') => ({
     ] },
 });
 
-function mountPanel(view, mode, resourceNamespace, workloadTerminal) {
+function mountPanel(view, mode, resourceNamespace, options = {}) {
+    const workloadTerminal = options.entry === 'workload';
+    const headerTerminal = options.entry === 'header';
+    const history = { state: options.history, replaceState(next) { this.state = next; } };
+    const window = { history, location: { protocol: 'https:', host: 'panel.example' }, removeEventListener() {} };
     const application = { metadata: { namespace: resourceNamespace }, spec: { selector: { matchLabels: { app: 'site' } }, template: { spec: { containers: [{ name: 'web' }, { name: 'sidecar' }] } } } };
-    const state = { pods: workloadTerminal?.pods || [pod()], requests: [], blocked: null, exits: [], closes: 0, streams: 0, aborts: 0, prepares: [], ends: [], shellCommands: [], targets: [] };
+    const state = { pods: options.pods || [pod()], requests: [], blocked: null, exits: [], closes: 0, streams: 0, aborts: 0, prepares: [], ends: [], shellCommands: [], targets: [], sockets: [] };
     const api = { async get(url) {
         state.requests.push(url);
         if (url.includes('/appgroups/')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: url.split('/').pop().replace(/^tenant\./, ''), namespace: resourceNamespace }] } } } };
         if (url.includes('/deployments/')) return { data: application };
+        if (headerTerminal && url.includes('/pods/')) return { data: state.pods[0] };
         if (url.endsWith('/pods')) {
             const block = state.blocked;
             if (block) return block.promise;
@@ -53,12 +58,25 @@ function mountPanel(view, mode, resourceNamespace, workloadTerminal) {
         }
         throw new Error(url);
     } };
-    const shell = load('src/components/web-shell.vue').exports.default;
-    shell.created = function () {
-        state.targets.push([this.namespace, this.pod, this.containerName, this.disconnectOnly === true]);
-        state.shellCommands.push(this.defaultCommand);
-        this.socket = { readyState: 1, send: value => state.exits.push(value), close: () => state.closes++ };
-    };
+    const terminalHelpers = load('src/utils/pod-terminal.ts', {}, { window }).exports;
+    const shell = load('src/components/web-shell.vue', {
+        '@/utils/pod-terminal': terminalHelpers,
+        '@/utils/auth': { getToken: () => '' },
+        '@/utils/panel-websocket': { async createPanelWebSocket(url) {
+            const { searchParams } = new URL(url);
+            const command = searchParams.getAll('command').at(-1);
+            state.targets.push([...['namespace', 'podName', 'containerName'].map(key => searchParams.get(key)), command.includes('attach-session')]);
+            state.shellCommands.push(command);
+            const socket = Vue.markRaw({ readyState: 1, send: value => state.exits.push(value), close: () => state.closes++ });
+            state.sockets.push(socket);
+            setImmediate(() => {
+                socket.onopen();
+                if (options.output !== false) socket.onmessage({ data: 'terminal output' });
+            });
+            return socket;
+        } },
+    }, { window }).exports.default;
+    shell.methods.initTerm = function () { this.term = { write() {}, dispose() {} }; };
     shell.render = () => Vue.h('div');
     const log = load('src/components/pod-log.vue', {
         '@xterm/xterm': { Terminal: class { open() {} loadAddon() {} dispose() {} reset() {} } },
@@ -68,21 +86,23 @@ function mountPanel(view, mode, resourceNamespace, workloadTerminal) {
     // Keep production initialization, DOM-ref timing, and teardown; mock the transport and xterm backend.
     log.methods.streamLog = function () { state.streams++; this.controller = { abort: () => state.aborts++ }; };
     log.render = () => Vue.h('div', { ref: 'terminal' });
-    const terminalHelpers = load('src/utils/pod-terminal.ts').exports;
     terminalHelpers.prepareTui = async (target, socket, annotation) => state.prepares.push({ target, socket, annotation });
     terminalHelpers.endTui = async (target, socket) => state.ends.push({ target, socket });
     const terminal = load('src/components/pod-terminal.vue', {
         vue: Vue, '@/utils/pod-terminal': terminalHelpers, '@/components/web-shell.vue': { default: shell },
     }).exports.default;
-    const loaded = load(workloadTerminal ? 'src/views/app/pages/pod-webshell.vue' : 'src/views/app/pages/site-panel.vue', {
+    const tabs = load('src/components/pod-cli-tabs.vue', { './web-shell.vue': { default: shell } }).exports.default;
+    tabs.render = function () {
+        return Vue.h(shell, { ...this.$props, show: true, onOpened: () => this.$emit('opened') });
+    };
+    const file = workloadTerminal ? 'app/pages/pod-webshell' : headerTerminal ? 'header/pod-webshell' : 'app/pages/site-panel';
+    const loaded = load(`src/views/${file}.vue`, {
         '@/utils/appgroup': load('src/utils/appgroup.ts').exports,
         '@/utils/site-panel': helpers, '@/utils/api': { k8sproxy: api }, '@/utils/pod-terminal': terminalHelpers,
         '@/components/pod-terminal.vue': { default: terminal }, '@/components/pod-log.vue': { default: log },
-        '@/utils/auth': { getWebshell: () => workloadTerminal?.permission ?? 'true' },
-    }, workloadTerminal ? {
-        performance: { timeOrigin: 1 },
-        window: { history: { state: workloadTerminal?.history, replaceState(next) { this.state = next; } } },
-    } : {});
+        '@/components/pod-cli-tabs.vue': { default: tabs },
+        '@/utils/auth': { getWebshell: () => options.permission ?? 'true' },
+    }, { performance: { timeOrigin: 1 }, window });
     const component = loaded.exports.default;
     component.mounted = () => {};
     component.render = new Function('Vue', compile(parse(loaded.source).descriptor.template.content, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
@@ -95,7 +115,7 @@ function mountPanel(view, mode, resourceNamespace, workloadTerminal) {
         nextSibling(child) { return child?.parent?.children[child.parent.children.indexOf(child) + 1] || null; },
     });
     const app = renderer.createApp(component, workloadTerminal ? { data: application } : undefined);
-    const route = Vue.reactive({ params: { group: 'site', view }, query: workloadTerminal?.query || { namespace: 'tenant', mode }, path: `/site/${view}`, fullPath: `/site/${view}`, hash: '' });
+    const route = Vue.reactive({ params: { group: 'site', view }, query: options.query || { namespace: 'tenant', mode }, path: `/site/${view}`, fullPath: `/site/${view}`, hash: '' });
     const resolve = ({ path, query, hash }) => ({ fullPath: `${path}?${new URLSearchParams(query)}${hash}` });
     app.config.globalProperties.$router = {
         resolve,
@@ -114,7 +134,10 @@ function mountPanel(view, mode, resourceNamespace, workloadTerminal) {
         }
         return walk(instance.subTree);
     }
-    return { state, ctx, route, app, child };
+    const mountAgain = (overrides = {}) => mountPanel(view, mode, resourceNamespace, {
+        ...options, query: { ...route.query }, history: structuredClone(history.state), ...overrides,
+    });
+    return { state, ctx, route, app, child, mountAgain, history };
 }
 
 const openWs = load('src/views/app/pages/pod.vue').exports.default.methods.openWs;
@@ -126,45 +149,77 @@ function rowTerminalLink(mode, containerName, webshell = 'true', status = 'RUNNI
     }, { name: 'older-pod', namespace: 'workloads', status }, mode);
 }
 
+const openTerminal = h => h.child('a-button', button => button.$attrs.type === 'primary').$attrs.onClick();
+const pickTerminalOption = (h, current, next) =>
+    h.child('a-select', control => control.$attrs.modelValue === current).$attrs['onUpdate:modelValue'](next);
+
+async function checkReload(page, target) {
+    const reloaded = page.mountAgain();
+    try {
+        await tick();
+        assert.deepEqual(reloaded.state.targets, target ? [target] : []);
+        assert.deepEqual(reloaded.state.prepares, [], 'reload never runs the TUI preparation or initial command');
+        return reloaded;
+    } catch (error) {
+        reloaded.app.unmount();
+        throw error;
+    }
+}
+
 for (const mode of ['cli', 'tui']) {
-    test(`container list ${mode} opens once and reloads the explicit target without history state`, async () => {
+    const nextMode = mode === 'cli' ? 'tui' : 'cli';
+    test(`container list ${mode} restores the open target once and keeps a mode switch manual until opened`, async t => {
         const location = rowTerminalLink(mode, 'sidecar');
         assert.equal(location.name, 'app-detail-pod-webshell');
-        assert.deepEqual(Array.from(Object.values(location.params)), ['site', 'deployments', 'site']);
         assert.equal(location.state, undefined);
-        const url = new URL('https://panel.example/app/appgroup/site/deployments/site/pod-webshell');
-        url.search = new URLSearchParams(location.query);
-        for (const query of [location.query, Object.fromEntries(new URL(url.href).searchParams)]) {
-            const h = mountPanel('terminal', undefined, 'workloads', { query, pods: [pod(), pod('older-pod')] });
-            try {
-                await tick();
-                assert.deepEqual(h.state.requests, ['/api/v1/namespaces/workloads/pods']);
-                assert.deepEqual(h.state.targets, [['workloads', 'older-pod', 'sidecar', mode === 'tui']]);
-                assert.equal(h.state.prepares.length, mode === 'tui' ? 1 : 0);
-                await h.ctx.load(); await tick();
-                assert.equal(h.state.targets.length, 1, 'a workload refresh does not reconnect');
-                const select = h.child('a-select', control => control.$attrs.modelValue === mode);
-                const nextMode = mode === 'cli' ? 'tui' : 'cli';
-                select.$attrs['onUpdate:modelValue'](nextMode);
-                await tick();
-                assert.equal(h.state.closes, 1);
-                assert.equal(h.state.targets.length, 1, 'changing mode leaves the next connection manual');
-                assert.equal(h.child('a-select', control => control.$attrs.modelValue === nextMode), select);
-                assert.equal(h.state.requests.length, 2, 'saving selection does not look up Pods again');
-                assert.deepEqual({ ...h.route.query }, { ...query, mode: nextMode });
-                const restored = mountPanel('terminal', undefined, 'workloads', {
-                    query: Object.fromEntries(new URL(h.route.fullPath, url.origin).searchParams), pods: [pod(), pod('older-pod')],
-                });
-                try {
-                    await tick();
-                    assert.deepEqual(restored.state.targets, [['workloads', 'older-pod', 'sidecar', nextMode === 'tui']]);
-                } finally {
-                    restored.app.unmount();
-                }
-            } finally {
-                h.app.unmount();
-            }
-        }
+        const h = mountPanel('terminal', undefined, 'workloads', {
+            entry: 'workload', query: location.query, pods: [pod(), pod('older-pod')],
+        });
+        t.after(() => h.app.unmount());
+        await tick();
+        const target = ['workloads', 'older-pod', 'sidecar'];
+        assert.deepEqual(h.state.targets, [[...target, mode === 'tui']]);
+        assert.equal(h.state.prepares.length, mode === 'tui' ? 1 : 0);
+        (await checkReload(h, [...target, mode === 'tui'])).app.unmount();
+        await h.ctx.load(); await tick();
+        assert.equal(h.state.targets.length, 1, 'refreshing the Pod list keeps its open connection');
+        pickTerminalOption(h, mode, nextMode);
+        await tick();
+        assert.equal(h.state.closes, 1);
+        assert.equal(h.state.targets.length, 1);
+        assert.equal(h.state.requests.length, 2, 'saving selection does not look up Pods again');
+        assert.deepEqual({ ...h.route.query }, { ...location.query, mode: nextMode });
+        (await checkReload(h)).app.unmount();
+        openTerminal(h); await tick();
+        (await checkReload(h, [...target, nextMode === 'tui'])).app.unmount();
+    });
+
+    test(`sidebar ${mode} restores after opening, including after a switch from ${nextMode}`, async t => {
+        const annotated = pod();
+        if (mode === 'tui') annotated.metadata.annotations = { 'app.w7panel.com/tui': 'echo ready' };
+        const options = { entry: 'workload', query: { namespace: 'tenant', resourceNamespace: 'workloads' }, pods: [annotated] };
+        const h = mountPanel('terminal', undefined, 'workloads', { entry: 'workload', ...options });
+        t.after(() => h.app.unmount());
+        await tick();
+        assert.deepEqual(h.state.targets, [], 'ordinary navigation without launch intent waits for a click');
+        if (mode === 'tui') pickTerminalOption(h, 'cli', 'tui');
+        pickTerminalOption(h, 'web', 'sidecar');
+        await tick();
+        (await checkReload(h)).app.unmount();
+        openTerminal(h); await tick();
+        assert.deepEqual(h.state.targets, [['workloads', 'site-pod', 'sidecar', mode === 'tui']]);
+        (await checkReload(h, ['workloads', 'site-pod', 'sidecar', mode === 'tui'])).app.unmount();
+
+        const firstVisit = mountPanel('terminal', undefined, 'workloads', { ...options, history: { podTerminalLaunch: 1 } });
+        t.after(() => firstVisit.app.unmount());
+        await tick();
+        assert.deepEqual(firstVisit.state.targets, [['workloads', 'site-pod', 'web', mode === 'tui']]);
+        (await checkReload(firstVisit, ['workloads', 'site-pod', 'web', mode === 'tui'])).app.unmount();
+        pickTerminalOption(firstVisit, mode, nextMode);
+        await tick();
+        (await checkReload(firstVisit)).app.unmount();
+        openTerminal(firstVisit); await tick();
+        (await checkReload(firstVisit, ['workloads', 'site-pod', 'web', nextMode === 'tui'])).app.unmount();
     });
 }
 
@@ -182,7 +237,7 @@ test('app terminal restore requires permission, a matching namespace, and a usab
         [{ query: { ...query, pod: undefined }, pods }],
         [{ query, pods: [pod()] }, /指定的 Pod「older-pod」不可用/],
     ]) {
-        const h = mountPanel('terminal', undefined, 'workloads', options);
+        const h = mountPanel('terminal', undefined, 'workloads', { entry: 'workload', ...options });
         try {
             await tick();
             assert.deepEqual(h.state.targets, []);
@@ -194,51 +249,92 @@ test('app terminal restore requires permission, a matching namespace, and a usab
     }
 });
 
-test('ordinary app terminal menu launch remains one-shot', async () => {
-    const query = { namespace: 'workloads' };
-    const podWithCommand = pod();
-    podWithCommand.metadata.annotations = { [load('src/utils/pod-terminal.ts').exports.TUI_ANNOTATION]: 'echo ready' };
-    for (const history of [{ podTerminalLaunch: 1 }, { podTerminalLaunch: 2 }, undefined]) {
-        const h = mountPanel('terminal', undefined, 'workloads', { query, history, pods: [podWithCommand] });
-        try {
+test('an open TUI becomes manual after ending or discovering that its session is gone', async t => {
+    const query = rowTerminalLink('tui', 'sidecar').query;
+    const h = mountPanel('terminal', undefined, 'workloads', { entry: 'workload', query, pods: [pod('older-pod')] });
+    t.after(() => h.app.unmount());
+    await tick();
+    const resumed = h.mountAgain({ output: false });
+    t.after(() => resumed.app.unmount());
+    await tick();
+    assert.equal(resumed.state.targets.length, 1);
+    resumed.state.sockets[0].onmessage({ data: '\n__W7PANEL_TUI_SESSION_ENDED__\n' });
+    await tick();
+    assert.equal(resumed.state.ends.length, 0);
+    (await checkReload(resumed)).app.unmount();
+    h.child('a-popconfirm').$attrs.onOk();
+    await tick();
+    assert.equal(h.state.ends.length, 1);
+    (await checkReload(h)).app.unmount();
+    openTerminal(h); await tick();
+    assert.equal(h.state.prepares.length, 2, 'an explicit reopen may start a new session');
+});
+
+test('an open terminal does not restore with lost permission or a changed target', async t => {
+    const query = rowTerminalLink('cli', 'sidecar').query;
+    const h = mountPanel('terminal', undefined, 'workloads', { entry: 'workload', query, pods: [pod('older-pod')] });
+    t.after(() => h.app.unmount());
+    await tick();
+    assert.equal(h.state.targets.length, 1);
+    const unavailableContainer = pod('older-pod');
+    unavailableContainer.status.containerStatuses.pop();
+    for (const overrides of [
+        { permission: 'false' },
+        { pods: [pod()] },
+        { pods: [pod('older-pod', 'replacement')] },
+        { pods: [unavailableContainer] },
+    ]) {
+        const reloaded = h.mountAgain(overrides);
+        t.after(() => reloaded.app.unmount());
+        await tick();
+        assert.deepEqual(reloaded.state.targets, []);
+        if (overrides.permission) {
+            openTerminal(reloaded);
             await tick();
-            assert.equal(h.state.prepares.length, history?.podTerminalLaunch === 1 ? 1 : 0);
-            if (history?.podTerminalLaunch === 1) {
-                const pick = (current, next) => h.child('a-select', control => control.$attrs.modelValue === current).$attrs['onUpdate:modelValue'](next);
-                pick('tui', 'cli');
-                await tick();
-                pick('web', 'sidecar');
-                await tick();
-                assert.equal(h.state.closes, 1);
-                assert.equal(h.state.requests.length, 1);
-                assert.deepEqual({ ...h.route.query }, { namespace: 'workloads', pod: 'site-pod', containerName: 'sidecar', mode: 'cli' });
-                const restored = mountPanel('terminal', undefined, 'workloads', { query: h.route.query, pods: [pod('another-pod'), podWithCommand] });
-                try {
-                    await tick();
-                    assert.equal(restored.state.targets.length, 0, 'a menu refresh still waits for the user to connect');
-                    assert(restored.child('a-select', control => control.$attrs.modelValue === 'cli'));
-                    restored.child('a-button', button => button.$attrs.type === 'primary').$attrs.onClick();
-                    await tick();
-                    assert.deepEqual(restored.state.targets, [['workloads', 'site-pod', 'sidecar', false]]);
-                } finally {
-                    restored.app.unmount();
-                }
-            }
-        } finally {
-            h.app.unmount();
+            assert.deepEqual(reloaded.state.targets, []);
         }
     }
 });
 
+test('refresh before interactive output does not restore a requested launch', async t => {
+    const query = rowTerminalLink('cli', 'sidecar').query;
+    const h = mountPanel('terminal', undefined, 'workloads', { entry: 'workload', query, pods: [pod('older-pod')], output: false });
+    t.after(() => h.app.unmount());
+    await tick();
+    assert.equal(h.state.targets.length, 1);
+    (await checkReload(h)).app.unmount();
+});
+
+for (const entry of ['site', 'header']) {
+    test(`${entry} terminal remembers its mode and container and attaches on refresh`, async t => {
+        const h = mountPanel('terminal', 'tui', 'workloads', {
+            entry, query: { namespace: entry === 'site' ? 'tenant' : 'workloads', pod: 'site-pod', mode: 'tui' },
+        });
+        t.after(() => h.app.unmount());
+        await tick();
+        assert.deepEqual(h.state.targets, []);
+        pickTerminalOption(h, 'web', 'sidecar'); await tick();
+        openTerminal(h); await tick();
+        assert.equal(h.state.prepares.length, 1);
+        (await checkReload(h, ['workloads', 'site-pod', 'sidecar', true])).app.unmount();
+        pickTerminalOption(h, 'tui', 'cli'); await tick();
+        (await checkReload(h)).app.unmount();
+        openTerminal(h); await tick();
+        (await checkReload(h, ['workloads', 'site-pod', 'sidecar', false])).app.unmount();
+    });
+}
+
 test('changing the app terminal route during a Pod lookup discards the old launch', async t => {
     const first = rowTerminalLink('cli', 'web').query;
-    const h = mountPanel('terminal', undefined, 'workloads', { query: first, pods: [pod(), pod('older-pod')] });
+    const h = mountPanel('terminal', undefined, 'workloads', { entry: 'workload', query: first, pods: [pod(), pod('older-pod')] });
     t.after(() => h.app.unmount());
     await tick();
     const block = h.state.blocked = deferred();
+    h.history.state = null;
     h.route.query = { ...first, pod: 'site-pod' };
     await tick();
     h.state.blocked = null;
+    h.history.state = null;
     h.route.query = { ...first, mode: 'tui', containerName: 'sidecar' };
     await tick();
     block.resolve({ data: { items: [pod()] } });
@@ -249,6 +345,7 @@ test('changing the app terminal route during a Pod lookup discards the old launc
     ]);
     assert.equal(h.state.closes, 1);
     assert.equal(h.ctx.error, '');
+    h.history.state = null;
     h.route.query = { ...first, pod: undefined, autoStart: undefined };
     await tick();
     assert.equal(h.ctx.podName, 'site-pod');
@@ -295,7 +392,7 @@ test('TUI URL selects the mode, a click connects, and only explicit end closes t
     assert.deepEqual(h.state.exits, [], 'closing an attached TUI must not send exit to its pane');
     open().$attrs.onClick();
     await tick();
-    h.ctx.container = 'sidecar';
+    pickTerminalOption(h, 'web', 'sidecar');
     await tick();
     assert.equal(h.state.closes, 2);
     assert.deepEqual(h.state.exits, []);
@@ -349,6 +446,8 @@ test('replacing, restarting, switching, or removing a terminal target tears down
     const h = mountPanel('terminal', undefined, 'workloads'); t.after(() => h.app.unmount()); await tick();
     h.state.pods = [pod('site-pod', 'replacement')]; await h.ctx.load(); await tick();
     assert.equal(h.state.closes, 1, 'a new Pod UID with the same name is a new target');
+    assert.equal(h.state.targets.length, 1, 'a replacement Pod waits for a manual open');
+    openTerminal(h); await tick();
     h.state.pods = [pod('site-pod', 'replacement', 'container-2')]; await h.ctx.load(); await tick();
     assert.equal(h.state.closes, 2, 'a restarted container needs a new connection');
     h.state.pods.push(pod('other-pod'));
