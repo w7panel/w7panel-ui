@@ -275,44 +275,24 @@
                             <div v-if="complete.message" class="mt-12">{{complete.message}}</div>
                         </div>
                     </div>
-                    <a-tabs v-model:active-key="complete.activeKey" type="card-gutter mt-20" class="zpkinstalltabs">
-                        <a-tab-pane v-for="item in complete.items" :key="item.identifie" :title="item.title">
-                            <div class="task">
-                                
-                                <div v-for="(diItem,index) in item.resources" :key="index" class="item df ai-c">
-                                    <div class="fc df ai-c" style="overflow:hidden;">
-                                        <span class="df-s0" @click="openLog(diItem)" :class="{'c-blue':diItem.kind=='Job',cursor:diItem.kind=='Job'||diItem.kind=='Deployment' }">{{diItem.deployTitle}}</span>
-                                        
-                                        <span v-if="diItem.kind=='Job'" class="fc ml-20 c-99 txt-overhidden cursor" :title="[diItem.jobState?.text, diItem.jobState?.reason, diItem.log].filter(Boolean).join(' · ')" @click="openLog(diItem)">
-                                            <span :class="{'c-red':diItem.jobState?.error}">{{ diItem.jobState?.text || (diItem.status==1 ? '已完成' : diItem.status==2 ? '任务失败' : '等待任务启动') }}</span>
-                                            <span v-if="diItem.jobState?.reason && (diItem.jobState.error || !diItem.log)"> · {{ diItem.jobState.reason }}</span>
-                                            <span v-if="diItem.log"> · {{ diItem.log }}</span>
-                                        </span>
-                                        <span v-if="diItem.kind=='Deployment'" class="fc ml-20 c-99 txt-overhidden">{{diItem.message}}</span>
-                                        <span v-if="diItem.kind=='Ingress'" class="fc ml-20 c-99 txt-overhidden">
-                                            <a :href="'http://'+diItem.domain" target="_blank" class="c-blue">{{diItem.domain}}</a>
-                                            <span v-if="diItem.domainParseType=='A'">，记录类型：A，记录值：{{diItem.ips}}</span>
-                                            <span v-if="diItem.domainParseType=='cname'">，记录类型：cname，记录值：{{ diItem.cname }}</span>
-                                            <span v-if="!diItem.domainParseType">，记录类型：A，记录值：{{diItem.ip}}</span>
-                                            <a-tooltip content="添加域名后，请在您持有域名的DNS解析后台添加对应的域名解析记录">
-                                                <IconQuestionCircle class="ml-4 c-orange" />
-                                            </a-tooltip>
-                                        </span>
-                                    </div>
-                                    <div class="df-s0 ml-20">
-                                        <icon-check-circle-fill v-if="diItem.status==1" class="c-green" />
-                                        <span v-if="diItem.status==1" class="ml-6">正常</span>
-                                        <icon-close-circle-fill v-if="diItem.status==2" class="c-red" />
-                                        <span v-if="diItem.status==2 && diItem.kind!='Ingress'" class="ml-6">失败</span>
-                                        <span v-if="diItem.status==2 && diItem.kind=='Ingress'" class="ml-6">检测失败</span>
-                                        <icon-loading v-if="diItem.status==3" />
-                                        <span v-if="diItem.status==3" class="ml-6">执行中...</span>
-                                        <span v-if="diItem.status==4" class="ml-6">结果未知</span>
-                                    </div>
-                                </div>
+                    <div class="task mt-20">
+                        <div v-if="complete.job" class="item df ai-c">
+                            <div class="fc df ai-c" style="overflow:hidden;">
+                                <span class="txt-overhidden c-blue cursor" :title="complete.job.name" @click="openLog(complete.job)">Helm 安装 · {{ complete.job.name }}</span>
+                                <span class="fc ml-20 c-99 txt-overhidden cursor" :title="[complete.job.jobState?.text, complete.job.jobState?.reason, complete.job.log].filter(Boolean).join(' · ')" @click="openLog(complete.job)">
+                                    <span :class="{'c-red':complete.job.jobState?.error}">{{ complete.job.jobState?.text || (complete.job.phase === 'deployed' ? '已完成' : complete.job.phase === 'failed' ? '任务失败' : '等待任务启动') }}</span>
+                                    <span v-if="complete.job.jobState?.reason && (complete.job.jobState.error || !complete.job.log)"> · {{ complete.job.jobState.reason }}</span>
+                                    <span v-if="complete.job.log"> · {{ complete.job.log }}</span>
+                                </span>
                             </div>
-                        </a-tab-pane>
-                    </a-tabs>
+                            <div class="df-s0 ml-20">
+                                <icon-check-circle-fill v-if="complete.job.phase === 'deployed'" class="c-green" />
+                                <icon-close-circle-fill v-else-if="complete.job.phase === 'failed'" class="c-red" />
+                                <span v-else-if="complete.job.phase === 'unknown'">结果未知</span>
+                                <icon-loading v-else />
+                            </div>
+                        </div>
+                    </div>
                     <div class="mt-20 df ai-c jc-c">
                         <a-button type="outline" @click="$router.push('/app/appgroup/'+appGroup+(isHelm?'/helm/detail':''))">管理应用</a-button>
                         <a-button type="primary" class="ml-20" @click="goBackList" >返回列表</a-button>
@@ -418,8 +398,7 @@ export default {
             ingressclassList: [],
 
             complete: {
-                activeKey: "",
-                items: null,
+                job: null,
             },
             installationName: '',
             installationReference: null,
@@ -939,16 +918,8 @@ export default {
             }
             return true;
         },
-        openLog(diItem){
-            if(diItem.kind=="Deployment"){
-                this.$router.push('/app/appgroup/'+ this.appGroup + (this.isHelm?'/helm/detail':''))
-            }else if(diItem.kind=='Job'){
-                this.logs = {
-                    show: true,
-                    name: diItem.name,
-                    namespace: diItem.namespace || this.namespaceActive,
-                }
-            }
+        openLog(job){
+            this.logs = {show:true, name:job.name, namespace:job.namespace || this.namespaceActive};
         },
         getAppgroups(){
             return k8sproxy.get(groupListPath(this.namespaceActive)).then(res=>{
@@ -1838,19 +1809,16 @@ export default {
             const group = await k8sproxy.get(groupPath(namespace, name), {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
             const annotations = group?.metadata?.annotations;
-            const groupId = annotations?.['w7panel.com/install-id'];
+            const install = group?.status?.install;
             let source;
             try { source = JSON.parse(annotations?.['w7panel.com/addon-record'] || 'null'); } catch {}
             const recordName = source?.resource === 'installs' && source.namespace === params.namespace ? source.name : name;
             const record = await k8sproxy.get(`/apis/addon.w7panel.com/v1alpha1/namespaces/${namespace}/installs/${encodeURIComponent(recordName)}`, {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
-            const previousJobs = (group?.status?.install?.items || []).flatMap(item=>
-                (item.resources || []).filter(resource=>resource.kind === 'Job').map(resource=>resource.name)
-            );
             return {
-                previousId: record?.status?.installId || groupId,
+                previousId: record?.status?.installId || install?.id,
                 previousGeneration: record?.metadata?.generation,
-                previousJobs,
+                previousJob: install?.job,
             };
         },
         async submitInstall(params){
@@ -1872,7 +1840,7 @@ export default {
             this.installationReference = null;
             this.installationName = installationName || '';
             this.releaseName = releaseName;
-            this.complete = {activeKey:'',items:[],status:3,message:'',...previous};
+            this.complete = {job:null,status:3,message:'',...previous};
             this.step = 3;
             if(this.is_component){
                 this.$emit('installed', this.identifie);
@@ -1892,8 +1860,7 @@ export default {
             const complete = this.complete;
             const isCurrent = () => this.statusRequest === request && this.complete === complete;
             const clearDetails = () => {
-                complete.items = [];
-                complete.activeKey = '';
+                complete.job = null;
                 complete.installId = '';
                 if(this.logs?.show) this.logs.show = false;
             };
@@ -1947,41 +1914,34 @@ export default {
                 this.setAppManifestType(res?.data);
                 this.isHelm = res?.data?.spec?.install?.isHelm;
                 // Install 先更新，AppGroup 的部署明细可能仍属于上一次执行。
-                const groupId = res.data?.metadata?.annotations?.['w7panel.com/install-id'];
+                const install = res.data?.status?.install;
                 const installId = installation?.status?.installId;
                 const matches = installId
-                    ? installId === groupId && installId !== complete.previousId
+                    ? installId === install?.id && installId !== complete.previousId
                     : !complete.previousId && !complete.previousGeneration && (phase === 'Ready' || phase === 'Failed');
                 const showDetails = !reference || (['Installing', 'Ready', 'Failed'].includes(phase) && matches);
-                const attempt = installId || groupId || '';
+                const attempt = installId || install?.id || '';
                 if(!showDetails || complete.installId !== attempt) clearDetails();
-                let installItems = showDetails ? res.data?.status?.install?.items || [] : [];
-                if(complete.previousJobs?.length){
-                    installItems = installItems.map(item=>({
-                        ...item,
-                        resources:(item.resources || []).filter(resource=>
-                            resource.kind !== 'Job' || !complete.previousJobs.includes(resource.name)
-                        ),
-                    })).filter(item=>item.resources.length);
-                }
                 if(!reference){
-                    const deployStatus = res?.data?.status?.install?.phase;
+                    const deployStatus = install?.phase;
                     this.complete.status = deployStatus === 'deployed' ? 1 : deployStatus === 'failed' ? 2 : deployStatus === 'unknown' ? 4 : 3;
                 }
                 if(this.is_component && this.complete.status === 1){this.$emit('installedStatusSuccess', this.identifie)}
                 if(showDetails) {
                     complete.installId = attempt;
-                    this.complete.items = installItems.map(item => ({...item, resources: (item.resources || []).map(resource => {
-                        const previous = this.complete.items?.find(entry => entry.identifie === item.identifie)?.resources?.find(entry => entry.name === resource.name && entry.kind === resource.kind);
-                        return {...previous, ...resource};
-                    })}));
-                    this.complete.activeKey = this.complete.activeKey || installItems?.[0]?.identifie;
+                    const job = install?.job;
+                    const sameJob = other => job?.name && job.name === other?.name && job.namespace === other.namespace;
+                    const current = sameJob(complete.job);
+                    if(!current && this.logs?.show) this.logs.show = false;
+                    complete.job = job?.name && !sameJob(complete.previousJob)
+                        ? {...(current ? complete.job : {}), ...job, phase:install.phase}
+                        : null;
                     if(!this.is_component && !this.$route.query.domain){
                         let domains = [];
                         try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7panel.com/domains'] ?? '[]')}catch{}
                         this.domain = domains?.[0] || '';
                     }
-                    await this.getStatusApp();
+                    if(complete.job) await this.getStatusApp();
                 }
             } catch(error) {
                 if(!isCurrent()) return;
@@ -2001,144 +1961,67 @@ export default {
             }
             if(!isCurrent()) return;
             if([1,4].includes(this.complete.status)){return}
-            const waitingForDetails = phase === 'Installing' && !complete.items?.length;
+            const waitingForDetails = phase === 'Installing' && !complete.job;
             this.interval = setTimeout(()=>this.getStatus(name), waitingForDetails ? 1000 : 6000);
         },
         async getStatusApp(){
-            const jobChecks = [];
-            const items = this.complete.items;
-            let getDomain = async (item,i,j)=>{
-                let { data:d } = await k8sproxy.get(`/apis/networking.k8s.io/v1/namespaces/${this.namespaceActive}/ingresses/${item.name}`).catch(()=>({}));
-                let domain = d?.spec?.rules?.[0]?.host || '';
-                items[i].resources[j].domain = domain;
-
-                let domainParse = {};
-                await panelApi.get('/domain-parse',{noAlert:true}).then(res=>{
-                    domainParse = res?.data?.spec || {};
-                }).catch(()=>{})
-
-                if(domainParse.type){
-                    items[i].resources[j].domainParseType = domainParse.type;
-                    if(domainParse.type=='A'){
-                        items[i].resources[j].ips = (domainParse.ips || []).join(',');
-                    }
-                    if(domainParse.type=='cname'){
-                        items[i].resources[j].cname = domainParse.cname;
-                    }
-                }else{
-                    let { data:ipData } = await k8sproxy.get('/api/v1/nodes')
-                    let ip = ipData?.items?.[0]?.metadata?.labels?.['w7.public-ip'] || '';
-                    items[i].resources[j].ip = ip;
-                    if(!ip){
-                        let { data:myip } = await panelApi.get('/myip',{params:{domain:domain},noAlert:true});
-                        items[i].resources[j].ip = myip?.ip;
-                    }
-                }
-
-                if(domainParse?.type=='cname'){
-                    let {data:checkcname} = await panelApi.get('/dns-cname',{params:{domain:domainParse.cname},noAlert:true}).catch(()=>({}))
-                    if(items[i].resources[j].cname != checkcname?.[0]){
-                        items[i].resources[j].status = 2;
-                    }
-                }else{
-                    let item = items[i].resources[j];
-                    let { data:checkip } = await panelApi.get('/dnsip',{params:{domain:domain},noAlert:true}).catch(()=>({}));
-                    if(!domainParse.type && item.ip != checkip?.[0]){
-                        items[i].resources[j].status = 2;
-                    }
-                    if(domainParse.type=='A' && !item.ips.split(',').includes(checkip?.[0])){
-                        items[i].resources[j].status = 2;
-                    }
-                }
-            }
-
-            let getApp = async (item,i,j)=>{
-                let { data } = await k8sproxy.get(`/apis/apps/v1/namespaces/${this.namespaceActive}/deployments/${item.name}`);
-                let query = `involvedObject.kind=Deployment,involvedObject.uid=${data.metadata.uid},involvedObject.name=${data.metadata.name},involvedObject.namespace=${this.namespaceActive}`;
-                await k8sproxy.get(`/api/v1/namespaces/${this.namespaceActive}/events?fieldSelector=${encodeURIComponent(query)}`).then(res=>{
-                    items[i].resources[j].message = res?.data?.items?.[0]?.message || '';
-                })
-            }
-
+            const item = this.complete.job;
+            if(!item) return;
             const releaseName = this.appGroup;
-            let getBuild = async (item,i,j)=>{
-                const namespace = item.namespace || this.namespaceActive;
-                const update = values => {
-                    if (this.appGroup !== releaseName || this.complete.items !== items) return;
-                    const target = items[i]?.resources?.[j];
-                    if (target?.name === item.name) Object.assign(target, values);
-                };
-                try {
-                    const [jobResult, podsResult] = await Promise.all([
-                        k8sproxy.get(`/apis/batch/v1/namespaces/${namespace}/jobs/${item.name}`, { noAlert: true }),
-                        k8sproxy.get(`/api/v1/namespaces/${namespace}/pods`, { params: { labelSelector: 'job-name='+item.name }, noAlert: true }),
-                    ]);
-                    const job = jobResult?.data;
-                    const pod = [...(podsResult?.data?.items || [])].sort((a,b) => new Date(b.metadata?.creationTimestamp || 0) - new Date(a.metadata?.creationTimestamp || 0))[0];
-                    update({ missingJobCount: 0 });
-                    update({ jobState: installJobStatus(job, pod) });
-                    // 容器未启动时查询事件，补充资源不足、创建失败等具体原因。
-                    const states = [...(pod?.status?.initContainerStatuses || []), ...(pod?.status?.containerStatuses || [])];
-                    if (!pod || pod.status?.phase === 'Pending' || states.some(c => c.state?.waiting)) {
-                        const resources = [job, pod].filter(r => r?.metadata?.uid);
-                        const results = await Promise.all(resources.map(resource => k8sproxy.get(`/api/v1/namespaces/${namespace}/events`, {
-                            params: { fieldSelector: `involvedObject.uid=${resource.metadata.uid}` }, noAlert: true,
-                        }).catch(() => null)));
-                        update({ jobState: installJobStatus(job, pod, results.flatMap(r => r?.data?.items || [])) });
-                    }
-                    if (!pod) { update({ log: '' }); return; }
-                    const containers = [...(pod.spec?.containers || []), ...(pod.spec?.initContainers || [])];
-                    for (const container of containers) {
-                        const state = states.find(c => c.name === container.name)?.state;
-                        if (!state?.running && !state?.terminated) continue;
-                        try {
-                            const res = await k8sproxy.get(`/api/v1/namespaces/${namespace}/pods/${pod.metadata.name}/log`, {
-                                params: { container: container.name, tailLines: 50 }, noAlert: true,
-                            });
-                            const lines = String(res.data || '').split('\n').filter(line => line.trim());
-                            update({ log: (lines[lines.length-1] || '').replace(/\u001b\[\d{1,3}(;1)?m/g, '') });
-                            return;
-                        } catch { /* 当前容器日志不可用时继续尝试其他容器。 */ }
-                    }
-                    update({ log: '' });
-                } catch (error) {
-                    if (this.complete.items !== items) return;
-                    if (error?.response?.status === 404) {
-                        const target = items[i]?.resources?.[j];
-                        if (target?.name !== item.name) return;
-                        target.missingJobCount = (target.missingJobCount || 0) + 1;
-                        if (target.phase === 'deployed' || target.phase === 'failed') {
-                            update({ jobState: { text: target.phase === 'deployed' ? '已完成，任务记录已清理' : '任务失败，记录已清理', error: target.phase === 'failed' }, log: '' });
-                        } else if (target.missingJobCount >= 3 || target.phase === 'unknown') {
-                            update({ status: 4, jobState: { text: '任务记录已消失', error: true, reason: '安装结果无法确认，请检查应用后重新部署' }, log: '' });
-                            if (!this.installationName && !this.installationReference && this.complete.status === 3) this.complete.status = 4;
-                        } else {
-                            update({ jobState: { text: '正在确认任务状态', error: false }, log: '' });
-                        }
+            const namespace = item.namespace || this.namespaceActive;
+            const update = values => {
+                if (this.appGroup !== releaseName || this.complete.job !== item) return;
+                Object.assign(item, values);
+            };
+            try {
+                const [jobResult, podsResult] = await Promise.all([
+                    k8sproxy.get(`/apis/batch/v1/namespaces/${namespace}/jobs/${item.name}`, { noAlert: true }),
+                    k8sproxy.get(`/api/v1/namespaces/${namespace}/pods`, { params: { labelSelector: 'job-name='+item.name }, noAlert: true }),
+                ]);
+                const job = jobResult?.data;
+                const pod = [...(podsResult?.data?.items || [])].sort((a,b) => new Date(b.metadata?.creationTimestamp || 0) - new Date(a.metadata?.creationTimestamp || 0))[0];
+                update({ missingJobCount: 0 });
+                update({ jobState: installJobStatus(job, pod) });
+                // 容器未启动时查询事件，补充资源不足、创建失败等具体原因。
+                const states = [...(pod?.status?.initContainerStatuses || []), ...(pod?.status?.containerStatuses || [])];
+                if (!pod || pod.status?.phase === 'Pending' || states.some(c => c.state?.waiting)) {
+                    const resources = [job, pod].filter(r => r?.metadata?.uid);
+                    const results = await Promise.all(resources.map(resource => k8sproxy.get(`/api/v1/namespaces/${namespace}/events`, {
+                        params: { fieldSelector: `involvedObject.uid=${resource.metadata.uid}` }, noAlert: true,
+                    }).catch(() => null)));
+                    update({ jobState: installJobStatus(job, pod, results.flatMap(r => r?.data?.items || [])) });
+                }
+                if (!pod) { update({ log: '' }); return; }
+                const containers = [...(pod.spec?.containers || []), ...(pod.spec?.initContainers || [])];
+                for (const container of containers) {
+                    const state = states.find(c => c.name === container.name)?.state;
+                    if (!state?.running && !state?.terminated) continue;
+                    try {
+                        const res = await k8sproxy.get(`/api/v1/namespaces/${namespace}/pods/${pod.metadata.name}/log`, {
+                            params: { container: container.name, tailLines: 50 }, noAlert: true,
+                        });
+                        const lines = String(res.data || '').split('\n').filter(line => line.trim());
+                        update({ log: (lines[lines.length-1] || '').replace(/\u001b\[\d{1,3}(;1)?m/g, '') });
                         return;
-                    }
-                    update({ jobState: { text: '状态获取失败', error: true, reason: '请点击任务查看详情，稍后自动重试' } });
+                    } catch { /* 当前容器日志不可用时继续尝试其他容器。 */ }
                 }
-            }
-
-            for(let i in items){
-                let resources = items[i]?.resources || [];
-                for(let j in resources){
-                    let item = resources[j];
-                    items[i].resources[j].status = item.phase=='deployed'? 1 : (item.phase=='failed'?2:(item.phase=='unknown'?4:3));
-                    if(item.kind=='Ingress'){
-                        item.deployTitle = item?.deployTitle || '域名解析';
-                        try{ getDomain(item, i, j); } catch {}
+                update({ log: '' });
+            } catch (error) {
+                if (this.complete.job !== item) return;
+                if (error?.response?.status === 404) {
+                    item.missingJobCount = (item.missingJobCount || 0) + 1;
+                    if (item.phase === 'deployed' || item.phase === 'failed') {
+                        update({ jobState: { text: item.phase === 'deployed' ? '已完成，任务记录已清理' : '任务失败，记录已清理', error: item.phase === 'failed' }, log: '' });
+                    } else if (item.missingJobCount >= 3 || item.phase === 'unknown') {
+                        update({ phase: 'unknown', jobState: { text: '任务记录已消失', error: true, reason: '安装结果无法确认，请检查应用后重新部署' }, log: '' });
+                        if (!this.installationName && !this.installationReference && this.complete.status === 3) this.complete.status = 4;
+                    } else {
+                        update({ jobState: { text: '正在确认任务状态', error: false }, log: '' });
                     }
-                    if(item.kind=='Deployment'){
-                        try{ getApp(item, i, j); } catch {}
-                    }
-                    if(item.kind=='Job'){
-                        jobChecks.push(getBuild(item, i, j));
-                    }
+                    return;
                 }
+                update({ jobState: { text: '状态获取失败', error: true, reason: '请点击任务查看详情，稍后自动重试' } });
             }
-            await Promise.all(jobChecks);
         },
         // 存储
         getStorage(selectedName){
@@ -2267,7 +2150,6 @@ export default {
 .progress .line{border-top:1px solid #cccccc; width:80px; margin:0 20px;}
 .progress .line.active{border-color:#2D5FFF;}
 
-.task .item.title{background:#f0f3fa; font-weight:bold;}
 .task .item{padding:20px; border-bottom:1px solid var(--color-neutral-3);}
 .task .item:last-child{border-bottom:none;}
 

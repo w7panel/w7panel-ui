@@ -197,15 +197,15 @@ bash compress-ui-test.sh all
 
 ### 安装任务与部署详情
 
-安装页直接读取新版 AppGroup 的 `status.install.items[].resources[]`，按记录中的任务名称和命名空间查看 Job 状态与日志。Job 清理后依据已记录的 `phase` 展示完成、失败或结果待确认，已清理任务没有完整日志。无安装声明的应用使用 AppGroup.status.install.phase 判断整体状态。
+安装页读取 AppGroup 的 `status.install.job`，按实际空间和任务名查看主 Job 的状态与日志。任务清理后保留安装结果。直接调用 Helm SDK 的应用没有主 Job，只展示安装结果。没有安装声明时读取 `status.install.phase`。
 
 构建验证：`npm run build`。
 
 ### 安装表单与 Addon
 
-表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场安装使用 Install.status.appGroup.name 查询 AppGroup，使用 releaseName 打开应用。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.status.install.items。
+表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场安装使用 Install.status.appGroup.name 查询 AppGroup，使用 releaseName 打开应用。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.status.install.job。
 
-更新及强制重装前读取原 Install 代次和安装 ID，进度页在地址中保留这两个值。仅当新执行 ID 与 AppGroup 匹配时读取任务，过滤提交前记录的旧 Job。
+更新及强制重装前读取原 Install 代次和安装 ID，进度页在地址中保留这两个值。仅当安装声明的 `status.installId` 与 AppGroup 的 `status.install.id` 匹配时读取任务，过滤提交前记录的旧 Job。
 
 OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内网 Issuer 和发现地址。SDK 配置使用 Issuer，制品库 `${system.oidc_endpoint}` 使用完整发现地址。
 
