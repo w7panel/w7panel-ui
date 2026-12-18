@@ -2,7 +2,7 @@
     <div>
         <app-files ref="files" :key="sessionKey" v-bind="$attrs" :data="data"
             :target-container="lockedContainer || selectedContainer"
-            :target-pod="selectedPod?.name" :target-pod-uid="selectedPod?.uid"
+            :target-pod="selectedPod" :target-pod-uid="$route.query.filePodUid || undefined"
             @workload-ready="loadedWorkload = $event" @instances-ready="setInstances">
             <template #targets="{ initializing }">
                 <div v-if="instances.length > 1 || (instances.length && selectedPod && !currentPod)"
@@ -29,6 +29,10 @@
 <script>
 import AppFiles from './files.vue';
 
+function sameQueryValue(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+}
+
 function routeContainer({query}) {
     for (const value of [query.containerName, query.container].flat()) {
         if (typeof value === 'string' && value.trim()) return value.trim();
@@ -41,23 +45,28 @@ export default {
     components: { AppFiles },
     props: ['data'],
     data() {
-        return { selectedContainer: '', loadedWorkload: null, confirmingSwitch: false,
-            instances: [], currentPod: null, selectedPod: null };
+        return { loadedWorkload: null, confirmingSwitch: false, instances: [], currentPod: null };
     },
     computed: {
         lockedContainer() {
             return routeContainer(this.$route);
+        },
+        selectedContainer() {
+            return this.$route.query.fileContainer || '';
+        },
+        selectedPod() {
+            return this.$route.query.filePod || '';
         },
         containers() {
             return (this.data || this.loadedWorkload)?.spec?.template?.spec?.containers
                 ?.map(container => container.name).filter(Boolean) || [];
         },
         workloadKey() {
-            return JSON.stringify([this.$route.path, this.$route.query.namespace]);
+            return JSON.stringify([this.$route.path, this.$route.query.namespace, this.$route.query.resourceNamespace]);
         },
         sessionKey() {
             return JSON.stringify([this.workloadKey, this.$route.query.ip,
-                this.lockedContainer || this.selectedContainer, this.selectedPod]);
+                this.lockedContainer || this.selectedContainer, this.selectedPod, this.$route.query.filePodUid]);
         },
     },
     watch: {
@@ -65,22 +74,20 @@ export default {
             this.instances = [];
             this.currentPod = null;
         },
-        '$route.query.ip'() {
-            this.selectedPod = null;
-        },
         workloadKey() {
-            this.selectedContainer = '';
-            this.selectedPod = null;
             this.loadedWorkload = null;
-        },
-        lockedContainer() {
-            this.selectedContainer = '';
-            this.selectedPod = null;
         },
     },
     beforeRouteUpdate(to, from) {
-        if (to.path === from.path && routeContainer(to) !== routeContainer(from)) {
+        if (to.path !== from.path || !sameQueryValue(to.query.namespace, from.query.namespace)
+            || !sameQueryValue(to.query.resourceNamespace, from.query.resourceNamespace)) return;
+        const lock = routeContainer(to);
+        if (lock !== routeContainer(from) || (!lock && !sameQueryValue(to.query.fileContainer, from.query.fileContainer))) {
             return this.confirmTargetSwitch('容器');
+        }
+        if (!sameQueryValue(to.query.filePod, from.query.filePod)
+            || !sameQueryValue(to.query.filePodUid, from.query.filePodUid)) {
+            return this.confirmTargetSwitch('实例');
         }
     },
     methods: {
@@ -88,22 +95,24 @@ export default {
             this.instances = pods;
             this.currentPod = current;
         },
-        async switchPod(name) {
+        switchPod(name) {
             const pod = this.instances.find(item => item.name === name);
             if (!pod || name === this.currentPod?.name) return;
-            const session = this.sessionKey;
-            if (await this.confirmTargetSwitch('实例') && session === this.sessionKey) {
-                this.selectedPod = pod;
-            }
+            return this.$router.replace({
+                query: { ...this.$route.query, filePod: pod.name, filePodUid: pod.uid },
+                hash: this.$route.hash,
+            });
         },
-        async switchContainer(name) {
+        switchContainer(name) {
             if (this.lockedContainer || !this.containers.includes(name)
                 || name === (this.selectedContainer || this.containers[0])) return;
-            const session = this.sessionKey;
-            if (await this.confirmTargetSwitch('容器') && session === this.sessionKey) {
-                this.selectedPod = this.currentPod || this.selectedPod;
-                this.selectedContainer = name;
+            const pod = this.currentPod;
+            const query = { ...this.$route.query, fileContainer: name };
+            if (pod) {
+                query.filePod = pod.name;
+                query.filePodUid = pod.uid;
             }
+            return this.$router.replace({ query, hash: this.$route.hash });
         },
         async confirmTargetSwitch(target) {
             if (this.confirmingSwitch) return false;

@@ -7,7 +7,7 @@
             <span class="ws-status-text">终端连接已中断（{{ disconnectReasonText }}），输入暂不可用</span>
             <a-button size="mini" type="primary" @click="manualReconnect">重新连接</a-button>
         </div>
-        <div ref="terminal" style="height:100%; width: 100%"></div>
+        <div ref="terminal" class="web-shell-output" style="height:100%; width: 100%"></div>
         <!-- <iframe id="term" src="/testxterm.html" style="height:100%; width: 100%; border: 0" border=0></iframe> -->
     </div>
    

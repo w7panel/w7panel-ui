@@ -56,6 +56,7 @@ const props = defineProps({
     command: String,
     containerOptions: Array,
 });
+const emit = defineEmits(['selection-change']);
 const podContainers = computed(() => [...(props.pod.spec?.containers || []), ...(props.pod.spec?.initContainers || [])].map(item => item.name));
 const containers = computed(() => props.containerOptions || podContainers.value);
 const container = ref(selectTerminalContainer(containers.value, props.requestedContainer));
@@ -84,7 +85,10 @@ function cancel() {
     sessionEnded.value = false;
 }
 
-watch([container, mode], cancel, { flush: 'sync' });
+watch([container, mode], () => {
+    cancel();
+    emit('selection-change', { ...target(), mode: mode.value });
+}, { flush: 'sync' });
 onBeforeUnmount(cancel);
 onMounted(() => {
     if (props.autoStart && container.value) connect();

@@ -818,15 +818,17 @@ export default {
             if (row.status !== 'RUNNING' || this.webshell !== 'true') return;
             const resourceNamespace = row.namespace || this.namespaceActive;
             const namespace = this.$route.query?.namespace || resourceNamespace;
-            const query = { namespace, pod: row.name };
+            const query = { namespace, pod: row.name, mode, autoStart: '1' };
             if (resourceNamespace !== namespace || this.$route.query?.resourceNamespace) {
                 query.resourceNamespace = resourceNamespace;
+            }
+            if (this.$route.query?.containerName !== undefined) {
+                query.containerName = this.$route.query.containerName;
             }
             return this.$router.push({
                 name: 'app-detail-pod-webshell',
                 params: this.$route.params,
                 query,
-                state: { podTerminalLaunch: performance.timeOrigin, podTerminalMode: mode },
             });
         },
         getEvents(row){
