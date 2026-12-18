@@ -115,20 +115,22 @@
                                     </span>
                                 </a-tooltip>
                                 <a-tooltip v-if="webshell === 'true'" content="终端命令">
-                                    <a-button class="pod-terminal-action" type="text" size="mini" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
-                                        <template #icon><icon-code-square /></template>
-                                    </a-button>
+                                    <span class="pod-terminal-action" role="button" aria-label="终端命令"
+                                        :aria-disabled="record.status !== 'RUNNING'" :tabindex="record.status === 'RUNNING' ? 0 : -1"
+                                        @click="openWs(record, 'cli')" @keydown.space.prevent @keyup.enter.space.prevent="openWs(record, 'cli')">
+                                        <icon-code-square />
+                                    </span>
                                 </a-tooltip>
                                 <a-tooltip v-if="webshell === 'true' && record.tui" content="终端 TUI 交互">
-                                    <a-button class="pod-terminal-action" type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
-                                        <template #icon>
-                                            <svg class="arco-icon arco-icon-code-square" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
-                                                <path d="M23.071 17 16 24.071l7.071 7.071m9.001-14.624-4.14 15.454" />
-                                                <path d="M32 6H9a1 1 0 0 0-1 1v34a1 1 0 0 0 1 1h30a1 1 0 0 0 1-1V14" />
-                                                <path d="M34 8h8M38 4v8" />
-                                            </svg>
-                                        </template>
-                                    </a-button>
+                                    <span class="pod-terminal-action" role="button" aria-label="终端 TUI 交互"
+                                        :aria-disabled="record.status !== 'RUNNING'" :tabindex="record.status === 'RUNNING' ? 0 : -1"
+                                        @click="openWs(record, 'tui')" @keydown.space.prevent @keyup.enter.space.prevent="openWs(record, 'tui')">
+                                        <svg class="arco-icon arco-icon-code-square" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
+                                            <path d="M23.071 17 16 24.071l7.071 7.071m9.001-14.624-4.14 15.454" />
+                                            <path d="M32 6H9a1 1 0 0 0-1 1v34a1 1 0 0 0 1 1h30a1 1 0 0 0 1-1V14" />
+                                            <path d="M34 8h8M38 4v8" />
+                                        </svg>
+                                    </span>
                                 </a-tooltip>
                                 <a-popconfirm content="是否确定销毁容器并重建" @ok="deleteRow(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                     <a-tooltip content="销毁重建">
@@ -935,5 +937,24 @@ export default {
 <style scoped>
 .pod-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .pod-row-actions > .opt-icon { margin-left: 0; }
-.pod-terminal-action { flex: none; font-size: 16px; }
+.pod-terminal-action {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: var(--border-radius-small);
+    color: rgb(var(--primary-6));
+    font-size: 16px;
+    cursor: pointer;
+}
+.pod-terminal-action:hover { background-color: var(--color-fill-2); }
+.pod-terminal-action:active { background-color: var(--color-fill-3); }
+.pod-terminal-action:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.pod-terminal-action[aria-disabled='true'] {
+    color: var(--color-primary-light-3);
+    background-color: transparent;
+    cursor: not-allowed;
+}
 </style>

@@ -515,20 +515,28 @@ test('container list offers TUI when the exact Pod annotation key is present', (
   }
 });
 
-test('container list terminal actions are siblings with a single TUI icon', () => {
-  const source = fs.readFileSync(path.join(root, 'src/views/app/pages/pod.vue'), 'utf8');
-  const actions = source.match(/<div class="pod-row-actions">[\s\S]*?(?=\s*<\/template>\s*<\/a-table-column>)/)[0];
+const podRowActions = fs.readFileSync(path.join(root, 'src/views/app/pages/pod.vue'), 'utf8')
+  .match(/<div class="pod-row-actions">[\s\S]*?(?=\s*<\/template>\s*<\/a-table-column>)/)[0];
+
+test('container list action triggers are spans with a single TUI icon', () => {
   const children = node => node.children.filter(child => child.type === NodeTypes.ELEMENT);
   const attribute = (node, name) => node.props.find(prop => prop.name === name)?.value?.content;
-  const [row] = children(parse(actions));
-  const tooltips = children(row).filter(child => child.tag === 'a-tooltip');
-  const [cli, tui] = tooltips.flatMap(children).filter(child => child.tag === 'a-button');
+  const [row] = children(parse(podRowActions));
+  const [yamlTip, logTip, cliTip, tuiTip, confirm] = children(row);
+  assert.equal(confirm.tag, 'a-popconfirm');
+  const tooltips = [yamlTip, logTip, cliTip, tuiTip, ...children(confirm)];
+  assert.deepEqual(tooltips.map(tooltip => tooltip.tag), Array(5).fill('a-tooltip'));
+  assert.deepEqual(tooltips.map(tooltip => attribute(tooltip, 'content')),
+    ['yaml', '查看日志', '终端命令', '终端 TUI 交互', '销毁重建']);
+  const triggers = tooltips.flatMap(children);
+  assert.deepEqual(triggers.map(trigger => trigger.tag), Array(5).fill('span'));
+  const [,, cli, tui] = triggers;
 
-  assert.ok(tooltips.some(tooltip => attribute(tooltip, 'content') === '查看日志'));
   assert.equal(attribute(cli, 'aria-label'), '终端命令');
   assert.equal(attribute(tui, 'aria-label'), '终端 TUI 交互');
-  assert.deepEqual(children(children(cli)[0]).map(child => child.tag), ['icon-code-square']);
-  const icons = children(children(tui)[0]);
+  for (const trigger of [cli, tui]) assert.equal(attribute(trigger, 'role'), 'button');
+  assert.deepEqual(children(cli).map(child => child.tag), ['icon-code-square']);
+  const icons = children(tui);
   assert.deepEqual(icons.map(child => child.tag), ['svg']);
   assert.equal(attribute(icons[0], 'viewBox'), '0 0 48 48');
   assert.equal(attribute(icons[0], 'aria-hidden'), 'true');
@@ -539,7 +547,7 @@ test('container list terminal actions are siblings with a single TUI icon', () =
   ]);
 });
 
-test('container list opens the selected workload terminal with a one-time launch', () => {
+test('container list terminal actions support click and keyboard with a one-time launch', async () => {
   const { openWs } = component('src/views/app/pages/pod.vue', {}, { performance: { timeOrigin: 42 } }).methods;
   const visits = [];
   const params = { group: 'site', kind: 'statefulsets', id: 'worker' };
@@ -547,17 +555,60 @@ test('container list opens the selected workload terminal with a one-time launch
     webshell: 'true', $route: { params }, $router: { push: target => visits.push(target) },
   };
   const row = { name: 'worker-1', namespace: 'tenant', status: 'RUNNING', tui: true };
-  for (const mode of ['cli', 'tui']) {
-    openWs.call(context, row, mode);
-    const visit = visits.at(-1);
-    assert.equal(visit.name, 'app-detail-pod-webshell');
-    assert.equal(visit.params, params);
-    assert.deepEqual({ ...visit.query }, { pod: 'worker-1', namespace: 'tenant' });
-    assert.deepEqual({ ...visit.state }, { podTerminalLaunch: 42, podTerminalMode: mode });
-    openWs.call(context, { ...row, status: 'PENDING' }, mode);
-    openWs.call({ ...context, webshell: 'false' }, row, mode);
+  const triggers = new Map();
+  const renderer = createRenderer({
+    createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+    setText() {}, setElementText() {}, parentNode() {}, nextSibling() {}, insert() {}, remove() {},
+    patchProp(el, key, oldValue, value) {
+      el[key] = value;
+      if (key === 'aria-label') triggers.set(value, el);
+    },
+  });
+  const render = new Function('Vue', compile(podRowActions, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
+  const app = renderer.createApp({
+    render,
+    data: () => ({ record: row, webshell: 'true', debug: false }),
+    methods: { openWs(record, mode) { return openWs.call(context, record, mode); } },
+  });
+  for (const name of ['a-tooltip', 'a-popconfirm']) {
+    app.component(name, { inheritAttrs: false, render() { return this.$slots.default(); } });
   }
-  assert.equal(visits.length, 2);
+  for (const name of ['icon-code', 'icon-file', 'icon-code-square', 'icon-delete']) {
+    app.component(name, { render: () => h('svg') });
+  }
+  const host = app.mount({});
+  for (const [label, mode] of [['终端命令', 'cli'], ['终端 TUI 交互', 'tui']]) {
+    const trigger = triggers.get(label);
+    assert.equal(trigger['aria-disabled'], false);
+    assert.equal(trigger.tabindex, 0);
+    let spacePrevented = false;
+    trigger.onKeydown({ key: ' ', preventDefault() { spacePrevented = true; } });
+    assert.equal(spacePrevented, true);
+    trigger.onKeyup({ key: 'Escape' });
+    for (const activate of [
+      () => trigger.onClick(),
+      () => trigger.onKeyup({ key: 'Enter', preventDefault() {} }),
+      () => trigger.onKeyup({ key: ' ', preventDefault() {} }),
+    ]) {
+      activate();
+      const visit = visits.pop();
+      assert.equal(visit.name, 'app-detail-pod-webshell');
+      assert.equal(visit.params, params);
+      assert.deepEqual({ ...visit.query }, { pod: 'worker-1', namespace: 'tenant' });
+      assert.deepEqual({ ...visit.state }, { podTerminalLaunch: 42, podTerminalMode: mode });
+      assert.equal(visits.length, 0);
+    }
+  }
+  host.record.status = 'PENDING';
+  await nextTick();
+  for (const trigger of triggers.values()) {
+    assert.equal(trigger['aria-disabled'], true);
+    assert.equal(trigger.tabindex, -1);
+    trigger.onClick();
+    for (const key of ['Enter', ' ']) trigger.onKeyup({ key, preventDefault() {} });
+  }
+  openWs.call({ ...context, webshell: 'false' }, { ...row, status: 'RUNNING' }, 'cli');
+  assert.equal(visits.length, 0);
 });
 
 test('only the current navigation can launch the requested Pod after concurrent workload reads', async () => {
