@@ -181,7 +181,7 @@
                 </a-tabs>
                 <div ref="nativeContentScroller" class="bg-white routerviewbox fc" >
                     <router-view v-if="$route.name=='app-detail-micro'" :url="appLocation" :data="data" @refresh="dataDetail" />
-                    <router-view v-else-if="nativePageData||isHelmPage" v-bind="isSiteFilesPage ? {compact: true} : {}" :key="nativeWorkloadKey || undefined" :data="nativePageData" :identifie="identifie" :appList="applist" :title="title" @refresh="dataDetail" @editApp="openForm()"/>
+                    <router-view v-else-if="nativePageData||isHelmPage" v-bind="isSiteFilesPage ? {compact: true} : {}" :key="nativeWorkloadKey || undefined" :data="nativePageData" :identifie="identifie" :appList="applist" :title="title" @refresh="dataDetail" @group-info-saved="applyGroupInfo" @editApp="openForm()"/>
                 </div>
                 </a-layout-content>
             </a-layout>
@@ -209,6 +209,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupPath } from '@/utils/appgroup';
 import { namespaceMicroAppBackend } from '@/utils/app-instance';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
@@ -478,14 +479,14 @@ export default {
         },
         nativeWorkloadKey(){
             if(!['app-detail-files', 'app-detail-pod', 'app-detail-pod-webshell'].includes(this.$route.name)){ return ''; }
-            return JSON.stringify([this.entryGroup, this.$route.params.kind, this.$route.params.id]);
+            return JSON.stringify([this.entryGroup, this.$route.params.kind, this.$route.params.id, this.$route.query.resourceNamespace]);
         },
         nativePageData(){
             if(!this.nativeWorkloadKey){ return this.data; }
             const {kind, id} = this.$route.params;
             const resource = this.data;
             if(resource?.metadata?.name !== id || `${resource?.kind?.toLowerCase()}s` !== kind){ return null; }
-            if(resource.metadata.namespace && resource.metadata.namespace !== this.namespaceActive){ return null; }
+            if(resource.metadata.namespace && resource.metadata.namespace !== (this.$route.query.resourceNamespace || this.namespaceActive)){ return null; }
             return resource;
         },
         selectedAppMenu: {
@@ -693,7 +694,7 @@ export default {
                     this.$router.push({
                         name: value,
                         params: {group: this.entryGroup, kind: app.kind, id: app.name},
-                        query: {namespace: this.namespaceActive},
+                        query: {namespace: this.namespaceActive, resourceNamespace: app.namespace},
                     });
                 }
             }else{
@@ -1842,7 +1843,7 @@ export default {
                 let item = this.applist.find(i=>i.key==v);
                 this.$router.push({
                     name: 'app-detail-detail',
-                    query: {namespace:this.namespaceActive},
+                    query: {namespace:this.namespaceActive,resourceNamespace:item.namespace},
                     params:{
                         ...this.$route.params,
                         group: item.groupName,
@@ -1895,7 +1896,7 @@ export default {
                 name: item.title,
                 ok: ()=>{
                     this.checkDelete.show = false;
-                    k8sproxy.delete("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ item.kind +"/"+item.name).then(async res=>{
+                    k8sproxy.delete("/apis/apps/v1/namespaces/"+ (item.namespace || this.namespaceActive) +"/"+ item.kind +"/"+item.name).then(async res=>{
                         if(!res?.data){return}
                         // let rls = this.applist.find(i=>i.name==name);
                         // if(rls?.releaseName){
@@ -1903,7 +1904,7 @@ export default {
                         //         namespace: rls.namespace,
                         //     },noAlert:true});
                         // }
-                        k8sproxy.delete("/api/v1/namespaces/"+ this.namespaceActive +"/services/"+ item.name+'-lb',{noAlert:true}).finally(()=>{
+                        k8sproxy.delete("/api/v1/namespaces/"+ (item.namespace || this.namespaceActive) +"/services/"+ item.name+'-lb',{noAlert:true}).finally(()=>{
                             this.$message.success('操作成功');
                             if(this.$route.params.id==item.name && this.$route.params.kind==item.kind){
                                 this.appname = '';
@@ -1960,18 +1961,28 @@ export default {
             if(v){ this.getData(); }
         },
         // 只刷新data
+        applyGroupInfo(group){
+            this.groupTitle = getAppGroupTitle(group);
+            const { helmTab, list } = this.arrangeList(group);
+            this.isHelmApp = Boolean(helmTab?.length);
+            this.applist = helmTab.concat(list);
+            this.syncActiveAppTitle();
+        },
         dataDetail(){
             if(this.isHelmPage){ return Promise.resolve({}); }
             if(!this.$route.params.kind || !this.$route.params.id){return Promise.resolve({}); }
             const {kind, id} = this.$route.params;
             const group = this.entryGroup;
-            const namespace = this.namespaceActive;
+            const selected = this.applist.find(item => item.kind === kind && item.name === id
+                && (!this.$route.query.resourceNamespace || item.namespace === this.$route.query.resourceNamespace));
+            const namespace = selected?.namespace || this.namespaceActive;
+            if(selected) this.appname = selected.key;
             const requestId = ++this.dataRequestId;
             return new Promise((resolve,reject)=>{
                 return k8sproxy.get("/apis/apps/v1/namespaces/"+ namespace +"/"+kind+"/"+id ).then(res=>{
                     let data = res?.data || {};
                     if(!this.microDisposed && requestId === this.dataRequestId
-                        && group === this.entryGroup && namespace === this.namespaceActive
+                        && group === this.entryGroup && namespace === (this.$route.query.resourceNamespace || selected?.namespace || this.namespaceActive)
                         && kind === this.$route.params.kind && id === this.$route.params.id){
                         this.data = data;
                     }
@@ -1990,12 +2001,12 @@ export default {
             // console.log('watch', status)
             if(status==1){return;}
             this.watchInterval = setInterval(()=>{
-                k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group).then(async res=>{
-                    let items = filterAppGroupWorkloadItems(res?.data?.status?.items || []);
+                k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group)).then(async res=>{
+                    let items = filterAppGroupWorkloadItems(res?.data?.status?.runtime?.items || []);
                     let status = 1;
                     for(let i in items){
                         let kind = items[i]?.kind?.toLowerCase() + 's';
-                        let a = this.applist.find(app=>app.name==items[i].name && app.kind==kind);
+                        let a = this.applist.find(app=>app.name==items[i].name && app.kind==kind && app.namespace===(items[i].namespace || this.namespaceActive));
                         if(!a){continue;}
                         let is = items[i].isZeroReplicas? 0 : ( items[i].ready?1:2);
                         a.status = is;
@@ -2012,13 +2023,13 @@ export default {
             let helmTab = [];
             let list = [];
             
-            let items = filterAppGroupWorkloadItems(data?.status?.items || []);
-            if(data?.spec?.isHelm){
+            let items = filterAppGroupWorkloadItems(data?.status?.runtime?.items || []);
+            if(data?.spec?.install?.isHelm){
                 helmTab.push({
-                    title: (data?.spec?.addon?.title || data?.spec?.title || data?.metadata?.annotations?.title || data?.metadata?.name || '') + '资源概览',
+                    title: getAppGroupTitle(data) + '资源概览',
                     isHelm: true,
-                    groupName: data.metadata?.name,
-                    key: 'helm-' + data.metadata?.name,
+                    groupName: this.$route.params.group,
+                    key: 'helm-' + this.$route.params.group,
                     suffix: data?.spec?.suffix || '',
                 });
             }
@@ -2028,13 +2039,15 @@ export default {
                 let name = groupItem.name;
                 let kind = groupItem?.kind?.toLowerCase() + 's';
                 list.push({
-                    key: kind + name,
+                    key: (groupItem.namespace && groupItem.namespace !== this.namespaceActive ? groupItem.namespace + '/' : '') + kind + name,
+                    namespace: groupItem.namespace || this.namespaceActive,
                     name: name,
                     kind: kind,
-                    title: groupItem.title || name,
+                    title: groupItem.namespace && groupItem.namespace !== this.namespaceActive
+                        ? (groupItem.title || name) + ' (' + groupItem.namespace + ')' : groupItem.title || name,
                     status: groupItem.isZeroReplicas? 0 : (groupItem.ready?1:2),
                     suffix: data?.spec?.suffix || '', // || data?.metadata?.labels?.['w7panel.com/suffix'] || '',
-                    groupName: data.metadata?.name,
+                    groupName: this.$route.params.group,
                     canedit: true,
                 })
                 if(this.$route.params.id==groupItem.name && this.$route.params.kind==kind){
@@ -2157,18 +2170,12 @@ export default {
                 this.getFront(microApps);
                 return true;
             }).catch(()=>false);
-            await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.$route.params.group, {
+            await k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group), {
             }).then(async res=>{
                 this.groupManager = res?.data?.spec?.manager || null;
                 this.appManifestType = getAppGroupApplicationType(res?.data);
-                this.groupTitle = res?.data?.spec?.info?.title || res?.data?.spec?.addon?.title || res?.data?.spec?.title
-                        || res?.data?.metadata?.annotations?.title
-                        || this.groupTitle;
-                const {helmTab,list} = this.arrangeList(res?.data);
                 this.identifie = getAppGroupIdentifie(res?.data);
-                this.isHelmApp = Boolean(helmTab?.length);
-                this.applist = helmTab.concat(list);
-                this.syncActiveAppTitle();
+                this.applyGroupInfo(res?.data);
                 const hasMicroApp = await microAppRequest;
                 if(!hasMicroApp && this.$route.params.group === currentGroup && this.isMicroPage){
                     this.noMicroJump();
@@ -2181,8 +2188,9 @@ export default {
                 new Promise((resolve,reject)=>{
                     if(!this.isMicroPage && !this.isAppDirectPage && !this.appname && (!this.$route.params.kind || !this.$route.params.id)){
                         let app = this.applist.find(i=>i.kind&&i.name);
-                        this.appname = app.kind + app.name;
-                        this.$router.push({query:{namespace:this.namespaceActive}, params:{
+                        if(!app){ resolve(); return; }
+                        this.appname = app.key;
+                        this.$router.push({query:{namespace:this.namespaceActive,resourceNamespace:app.namespace}, params:{
                             kind: app.kind,
                             id: app.name,
                         }}).then(()=>{
@@ -2226,6 +2234,7 @@ export default {
         },
         changeKey(val){
             let params = this.$route.params;
+            let resourceNamespace = this.$route.query?.resourceNamespace;
             if(val == 'group-app-direct'){
                 params = {group: this.$route.params.group};
             }else if(val.startsWith('app-detail-') && (!params.kind || !params.id)){
@@ -2238,6 +2247,7 @@ export default {
                     this.$message.warning('暂无可打开终端的应用');
                     return;
                 }
+                resourceNamespace = app?.namespace;
                 params = {
                     group: this.$route.params.group,
                     kind: app?.kind,
@@ -2247,7 +2257,7 @@ export default {
             this.$router.push({
                 name: val,
                 params,
-                query: {namespace: this.namespaceActive},
+                query: {namespace: this.namespaceActive, resourceNamespace},
                 state: val === 'app-detail-pod-webshell' && this.webshell ? {podTerminalLaunch: performance.timeOrigin} : undefined,
             });
         },
@@ -2273,7 +2283,7 @@ export default {
         },
         copyApp(key){
             let app = this.applist.find(i=>i.key==key);
-            return k8sproxy.get("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ app.kind +"/"+ app.name ).then(res=>{
+            return k8sproxy.get("/apis/apps/v1/namespaces/"+ (app.namespace || this.namespaceActive) +"/"+ app.kind +"/"+ app.name ).then(res=>{
                 if(!res?.data){return}
                 let data = res?.data;
                 let pn = this.applist.find(i=>!i.isHelm && i.name);

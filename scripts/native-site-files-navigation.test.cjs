@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const Vue = require('vue');
 const { createRenderer, h, nextTick } = Vue;
-const { compile, parse, NodeTypes } = require('@vue/compiler-dom');
+const { compile, parse, NodeTypes } = require(require.resolve('@vue/compiler-dom', { paths: [path.dirname(require.resolve('vue/package.json'))] }));
 const { createRouter, createMemoryHistory } = require('vue-router');
 
 const root = path.resolve(__dirname, '..');
@@ -39,13 +39,14 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   const resources = [], pods = [], pidTargets = [], mounts = [], instances = [], lists = [];
   let selector, podSelector, confirmation, fileMenu;
   const api = { async get(url, config) {
+    const namespace = url.match(/\/namespaces\/([^/]+)/)?.[1];
     if (url.includes('/pods')) {
       const selector = config.params.labelSelector;
       pods.push(selector);
       const name = selector.slice('app='.length);
       const containers = [`${name}-container`, ...extraContainers].reverse();
       return { data: { items: Array.from({ length: replicas }, (_, index) => ({ metadata: {
-        name: index === 0 ? `${name}-pod` : `${name}-pod-${index}`, namespace: 'tenant' },
+        name: index === 0 ? `${name}-pod` : `${name}-pod-${index}`, namespace },
         spec: { containers: containers.map(name => ({ name })) }, status: { phase: 'Running', hostIP: '192.0.2.1',
           containerStatuses: containers.map(name => ({ name, containerID: `containerd://${name}`, state: { running: {} } })) },
       })) } };
@@ -53,12 +54,14 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
     resources.push(url);
     if (getResource) return getResource(url);
     const kind = url.includes('/statefulsets/') ? 'StatefulSet' : 'Deployment';
-    return { data: resource(url.split('/').pop(), kind, extraContainers) };
+    const data = resource(url.split('/').pop(), kind, extraContainers);
+    data.metadata.namespace = namespace;
+    return { data };
   } };
   const panelApi = { async get(url, config) {
     assert.equal(url, '/pid');
     pidTargets.push([config.params.podName, config.params.containerName]);
-    const data = { podName: config.params.podName, containerName: config.params.containerName, namespace: 'tenant',
+    const data = { podName: config.params.podName, containerName: config.params.containerName, namespace: config.params.namespace,
       pwd, pid: 1, webdavUrl: '/webdav/', webdavToken: 'token' };
     return { data: getPid ? await getPid(data) : data };
   } };
@@ -180,6 +183,20 @@ test('resource overview opens the first application file manager and can switch 
   await settle();
   assert.equal(state.current().form.containerName, 'sidecar');
   assert.deepEqual(state.pidTargets, [['main-app-pod', 'main-app-container'], ['main-app-pod', 'sidecar']]);
+});
+
+test('resource overview keeps the group namespace and opens files in the workload namespace', async t => {
+  const state = await harness({ initialRoute: '/app/appgroup/site/helm/detail' });
+  t.after(() => state.app.unmount());
+  state.host.fileeditor = true;
+  state.host.applist = [{ groupName: 'site', kind: 'deployments', name: 'site', namespace: 'workloads' }];
+  await settle();
+  state.fileMenu().click();
+  await settle();
+  assert.equal(state.router.currentRoute.value.query.namespace, 'tenant');
+  assert.equal(state.router.currentRoute.value.query.resourceNamespace, 'workloads');
+  assert.equal(state.resources.at(-1), '/apis/apps/v1/namespaces/workloads/deployments/site');
+  assert.equal(state.current().form.namespace, 'workloads');
 });
 
 test('instance switch protects drafts and remounts files for the selected Pod and locked container', async t => {
@@ -484,17 +501,20 @@ test('terminal menu selects the main workload from resource overview and keeps a
     applist: [
       { isHelm: true, key: 'helm-site' },
       { kind: 'deployments', name: 'worker', key: 'deploymentsworker' },
-      { kind: 'deployments', name: 'site', key: 'deploymentssite' },
+      { kind: 'deployments', name: 'site', key: 'workloads/deploymentssite', namespace: 'workloads' },
     ],
   };
   detail.methods.changeKey.call(context, 'app-detail-pod-webshell');
   assert.equal(visits[0].name, 'app-detail-pod-webshell');
   assert.equal(visits[0].params.id, 'site');
   assert.equal(visits[0].query.namespace, 'tenant');
+  assert.equal(visits[0].query.resourceNamespace, 'workloads');
   assert.equal(visits[0].state.podTerminalLaunch, 42);
   context.$route.params = { group: 'site', kind: 'deployments', id: 'worker' };
+  context.$route.query = { namespace: 'tenant', resourceNamespace: 'workers' };
   detail.methods.changeKey.call(context, 'app-detail-pod-webshell');
   assert.equal(visits[1].params.id, 'worker');
+  assert.equal(visits[1].query.resourceNamespace, 'workers');
   assert.equal(visits[1].state.podTerminalLaunch, 42);
   detail.methods.changeKey.call({ ...context, webshell: false }, 'app-detail-pod-webshell');
   assert.equal(visits[2].state, undefined);
@@ -609,6 +629,9 @@ test('container list terminal actions support click and keyboard with a one-time
   }
   openWs.call({ ...context, webshell: 'false' }, { ...row, status: 'RUNNING' }, 'cli');
   assert.equal(visits.length, 0);
+  context.$route.query = { namespace: 'tenant', resourceNamespace: 'workers' };
+  openWs.call(context, { ...row, namespace: 'workers', status: 'RUNNING' }, 'tui');
+  assert.deepEqual({ ...visits[0].query }, { pod: 'worker-1', namespace: 'tenant', resourceNamespace: 'workers' });
 });
 
 test('only the current navigation can launch the requested Pod after concurrent workload reads', async () => {

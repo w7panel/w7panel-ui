@@ -154,7 +154,7 @@ bash compress-ui-test.sh all
 
 ## 安装资源参数（2026-11-26）
 
-安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。
+安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
 ## 应用安装脚本命名
 
@@ -197,14 +197,30 @@ bash compress-ui-test.sh all
 
 ### 安装任务与部署详情
 
-安装页直接读取新版 AppGroup 的 `status.deployInfo[].resourcesList[]`，按记录中的任务名称和命名空间查看 Job 状态与日志。Job 清理后依据已记录的 deployStatus 展示完成、失败或结果待确认，已清理任务没有完整日志。无安装声明的应用使用 AppGroup.deployStatus 判断整体状态。
+安装页直接读取新版 AppGroup 的 `status.install.items[].resources[]`，按记录中的任务名称和命名空间查看 Job 状态与日志。Job 清理后依据已记录的 `phase` 展示完成、失败或结果待确认，已清理任务没有完整日志。无安装声明的应用使用 AppGroup.status.install.phase 判断整体状态。
 
 构建验证：`npm run build`。
 
 ### 安装表单与 Addon
 
-表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场返回的实际应用名称从 Install.status.appGroup 获取。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.deployInfo。
+表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场返回的实际应用名称从 Install.status.appGroup 获取。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.status.install.items。
 
 更新及强制重装前读取原 Install 代次和安装 ID，进度页在地址中保留这两个值。仅当新执行 ID 与 AppGroup 匹配时读取任务，过滤提交前记录的旧 Job。
 
 OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内网 Issuer 和发现地址。SDK 配置使用 Issuer，制品库 `${system.oidc_endpoint}` 使用完整发现地址。
+
+### 资源分组
+
+资源分组页面新增 Job、CronJob 时根据放置策略生成 Pod 模板。集中放置写入组标签和同节点亲和性，打散分布不添加条件。编辑和立即执行保留原模板的并行数、完成次数、服务账号、节点条件、挂载和资源配置。新 Job 清理旧控制器标识和暂停快照。没有配置上限时显示“未设置配额”。`image-build` 从镜像管理发起构建，分组页隐藏普通任务新增入口。
+
+任务表单、CronJob 的任务模板、分组列表和镜像构建统一使用 `metadata.annotations["w7panel.com/group-name"]`。资源分组页的 `getSchedulingGroup` 优先使用显式组名，未显式归组的业务任务和工作负载按同空间 Helm 发布名匹配。资源顶层未声明归属或跳过标记时，继续检查 Job 和 Pod 模板。标有 `w7panel.com/skip-appgroup-scheduling: "true"` 的安装任务跳过发布名匹配。应用列表新建默认只写同名标签。资源分组和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表与资源分组仅按创建时的 apps、batch 分类展示，组内资源变化不改变列表。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
+
+分组表单在 `spec.scheduling` 中保存调度配置。编辑时沿用已有名称，包括 `nightly.v2` 这样的历史组名。只改配额时保留原容忍项顺序和 `tolerationSeconds`。勾选节点容忍选项时仅追加缺失的规则，取消勾选时保留其他自定义项。
+
+### 应用归属
+
+普通应用列表固定使用 `w7panel.com/namespace=default`，保留应用类型筛选。Seller 交付到其他空间的应用按入口提供的空间和原始 release 名定位。集群级 AppGroup 的详情地址、列表选择器和批处理创建参数复用 `src/utils/appgroup.ts`。工作负载读取使用 `status.runtime.items[].namespace`。
+
+### AppGroup 展示和编辑
+
+应用标题统一通过 `src/utils/appgroup.ts` 的 `getAppGroupTitle` 读取。列表改名只写 `/spec/info/title`，详情合并更新 `spec.info`。原始制品信息来自 `spec.addon`。Helm 详情显示 `status.install.version`，目标 `spec.install.version` 不同时单列。批处理配置使用 `spec.scheduling`，结果使用 `status.scheduling`。升级时应先完成配套服务端的 AppGroup 字段迁移。

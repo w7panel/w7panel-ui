@@ -816,10 +816,16 @@ export default {
         // },
         openWs(row, mode){
             if (row.status !== 'RUNNING' || this.webshell !== 'true') return;
+            const resourceNamespace = row.namespace || this.namespaceActive;
+            const namespace = this.$route.query?.namespace || resourceNamespace;
+            const query = { namespace, pod: row.name };
+            if (resourceNamespace !== namespace || this.$route.query?.resourceNamespace) {
+                query.resourceNamespace = resourceNamespace;
+            }
             return this.$router.push({
                 name: 'app-detail-pod-webshell',
                 params: this.$route.params,
-                query: { namespace: row.namespace || this.namespaceActive, pod: row.name },
+                query,
                 state: { podTerminalLaunch: performance.timeOrigin, podTerminalMode: mode },
             });
         },

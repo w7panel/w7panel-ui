@@ -14,11 +14,11 @@
                 <a-table-column title="状态" :width="110">
                     <template #cell="{ record }">
                         <span :class="record.statusClass">{{record.statusTxt}}</span>
-                        <span v-if="record.maxRetries" class="fs-12 c-99 ml-6">{{record.retryCount}}/{{record.maxRetries}}</span>
+                        <span v-if="record.retryCount" class="fs-12 c-99 ml-6">{{record.retryCount}}/{{record.maxRetries}}</span>
                     </template>
                 </a-table-column>
                 <a-table-column title="创建时间" :width="180">
-                    <template #cell="{ record }">{{record.completedAt || '-'}}</template>
+                    <template #cell="{ record }">{{record.createdAt || '-'}}</template>
                 </a-table-column>
                 <a-table-column title="原因" :width="200">
                     <template #cell="{ record }"><div class="task-reason" :title="record.reason">{{record.reasonTxt}}</div></template>
@@ -75,6 +75,7 @@
 import { useNamespaceStore } from '@/store'
 import buildImageDrawer from '@/components/build-image-drawer.vue'
 import jobLog from '@/components/job-log.vue'
+import { getImageBuildGroup } from '@/utils/appgroup'
 import { k8sproxy } from '@/utils/api'
 import { getPermission, getUserInfo } from '@/utils/auth'
 
@@ -127,19 +128,35 @@ export default{
         jobLog,
     },
     methods: {
-        getList(){
-            k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/workloads`).then(res=>{
-                this.list = (res?.data?.items || []).filter(i=>i?.metadata?.annotations?.['w7panel.com/jobgroup']==='image-build').map(i=>({
-                    name: i.metadata.name,
-                    address: i.metadata?.annotations?.['w7panel.com/target-image'] || '',
-                    statusTxt: {Queued:'排队中',Admitted:'执行中',Succeeded:'成功',Failed:'失败',Inactive:'已停止'}[i.status?.phase] || '排队中',
-                    statusClass: {Admitted:'c-blue',Succeeded:'c-green',Failed:'c-red'}[i.status?.phase] || 'c-99',
-                    reasonTxt: i.status?.reason || '-',
-                    completedAt: window.formatDate(i.metadata?.creationTimestamp || ''),
-                    jobName: i.metadata.name,
-                    data: i,
-                }))
-            })
+        async getList(){
+            if (this.hideList) return;
+            const [jobs, group] = await Promise.all([
+                k8sproxy.get('/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs'),
+                getImageBuildGroup(k8sproxy, this.namespaceActive),
+            ]);
+            const phases = new Map((group?.status?.scheduling?.items || [])
+                .filter(item => item.kind === 'Job').map(item => [item.uid, item.phase]));
+            this.list = (jobs.data.items || [])
+                .filter(job => job.metadata.annotations?.['w7panel.com/group-name'] === 'image-build')
+                .map(({metadata, spec, status}) => {
+                    const terminal = status?.conditions?.find(condition =>
+                        condition.status === 'True' && ['Complete', 'Failed'].includes(condition.type));
+                    const phase = terminal?.type || (status?.active ? 'Running' : phases.get(metadata.uid))
+                        || (spec?.suspend ? 'Queued' : 'Pending');
+                    const reason = terminal?.message || terminal?.reason || '';
+                    return {
+                        uid: metadata.uid,
+                        name: metadata.name,
+                        jobName: metadata.name,
+                        address: metadata.annotations['w7panel.com/target-image'] || '',
+                        statusTxt: {Queued:'排队中', Suspended:'已暂停', Admitted:'已准入', Running:'执行中', Complete:'成功', Failed:'失败', Finished:'已完成'}[phase] || '待调度',
+                        statusClass: {Running:'c-blue', Complete:'c-green', Failed:'c-red'}[phase] || 'c-99',
+                        reason, reasonTxt: reason || '-',
+                        retryCount: status?.failed || 0,
+                        maxRetries: spec?.backoffLimit ?? 6,
+                        createdAt: window.formatDate(metadata.creationTimestamp || ''),
+                    };
+                });
         },
         showLog(record){
             this.logModal.show = true;
@@ -150,9 +167,12 @@ export default{
             this.biModal.data = null;
         },
         delItem(record){
-            k8sproxy.delete(`/apis/batch/v1/namespaces/${this.namespaceActive}/jobs/${record.name}`,{noAlert:true}).catch(err=>{
+            return k8sproxy.delete(`/apis/batch/v1/namespaces/${this.namespaceActive}/jobs/${record.name}`, {
+                noAlert: true,
+                data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: record.uid } },
+            }).catch(err=>{
                 if(err?.response?.status !== 404){throw err}
-            }).then(()=>k8sproxy.delete(`/apis/w7panel.com/v1alpha1/namespaces/${this.namespaceActive}/workloads/${record.name}`)).then(()=>{
+            }).then(()=>{
                 this.$message.success('删除成功');
                 this.getList();
             }).catch(()=>this.$message.error('删除失败'));

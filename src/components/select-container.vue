@@ -39,6 +39,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
 import { filterAppGroupWorkloadItems } from '@/utils/appgroup';
@@ -65,10 +66,10 @@ export default {
     methods: {
         getGroupList() {
             this.groupLoading = true;
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/' + this.namespaceActive + '/appgroups').then(res => {
-                let list = (res?.data?.items || []).filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
+            k8sproxy.get(groupListPath(this.namespaceActive)).then(res => {
+                let list = (res?.data?.items || []);
                 this.groupList = list.map(i => ({
-                    title: i?.spec?.title || i.metadata.name,
+                    title: getAppGroupTitle(i),
                     groupName: i.metadata.name,
                 }));
             }).catch(() => {
@@ -96,8 +97,8 @@ export default {
         },
         getAppList(groupName) {
             this.appLoading = true;
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/' + this.namespaceActive + '/appgroups/' + groupName, { noAlert: true }).then(async res => {
-                let items = filterAppGroupWorkloadItems(res?.data?.status?.items || []);
+            k8sproxy.get(groupPath(this.namespaceActive, groupName), { noAlert: true }).then(async res => {
+                let items = filterAppGroupWorkloadItems(res?.data?.status?.runtime?.items || []);
                 this.appList = items.map(i => ({
                     key: (i.kind?.toLowerCase() + 's') + i.name,
                     name: i.name,

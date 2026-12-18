@@ -5,8 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const Vue = require('vue');
-const { compile } = require('@vue/compiler-dom');
-const { compileScript, parse } = require('@vue/compiler-sfc');
+const { compile } = require(require.resolve('@vue/compiler-dom', { paths: [path.dirname(require.resolve('vue/package.json'))] }));
+const { compileScript, parse } = require('vue/compiler-sfc');
 const root = path.resolve(__dirname, '..');
 
 function load(relative, dependencies = {}) {
@@ -38,12 +38,12 @@ const pod = (name = 'site-pod', uid = name, id = 'container-1') => ({
     ] },
 });
 
-function mountPanel(view, mode) {
+function mountPanel(view, mode, resourceNamespace) {
     const state = { pods: [pod()], requests: [], blocked: null, exits: [], closes: 0, streams: 0, aborts: 0, prepares: [], ends: [], shellCommands: [] };
     const api = { async get(url) {
         state.requests.push(url);
-        if (url.includes('/appgroups/')) return { data: { status: { items: [{ kind: 'Deployment', name: url.split('/').pop() }] } } };
-        if (url.includes('/deployments/')) return { data: { spec: { selector: { matchLabels: { app: 'site' } }, template: { spec: { containers: [{ name: 'web' }, { name: 'sidecar' }] } } } } };
+        if (url.includes('/appgroups/')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: url.split('/').pop().replace(/^w7ns\.tenant\./, ''), namespace: resourceNamespace }] } } } };
+        if (url.includes('/deployments/')) return { data: { metadata: { namespace: resourceNamespace }, spec: { selector: { matchLabels: { app: 'site' } }, template: { spec: { containers: [{ name: 'web' }, { name: 'sidecar' }] } } } } };
         if (url.endsWith('/pods')) {
             const block = state.blocked;
             if (block) return block.promise;
@@ -72,6 +72,7 @@ function mountPanel(view, mode) {
         vue: Vue, '@/utils/pod-terminal': terminalHelpers, '@/components/web-shell.vue': { default: shell },
     }).exports.default;
     const loaded = load('src/views/app/pages/site-panel.vue', {
+        '@/utils/appgroup': load('src/utils/appgroup.ts').exports,
         '@/utils/site-panel': helpers, '@/utils/api': { k8sproxy: api }, '@/utils/pod-terminal': terminalHelpers,
         '@/components/pod-terminal.vue': { default: terminal }, '@/components/pod-log.vue': { default: log },
     });
@@ -121,12 +122,16 @@ test('refreshing the same terminal target preserves its socket while pending, su
 
 
 test('TUI URL selects the mode, a click connects, and only explicit end closes the tmux session', async t => {
-    const h = mountPanel('terminal', 'tui'); t.after(() => h.app.unmount()); await tick();
+    const h = mountPanel('terminal', 'tui', 'workloads'); t.after(() => h.app.unmount()); await tick();
+    assert.match(h.state.requests[0], /\/appgroups\/w7ns\.tenant\.site$/);
+    assert.equal(h.state.requests[1], '/apis/apps/v1/namespaces/workloads/deployments/site');
+    assert.equal(h.state.requests[2], '/api/v1/namespaces/workloads/pods');
     assert.equal(h.state.prepares.length, 0, 'a URL alone must not start container commands');
     const open = () => h.child('a-button', button => button.$attrs.type === 'primary');
     open().$attrs.onClick();
     await tick();
     assert.equal(h.state.prepares.length, 1);
+    assert.equal(h.state.prepares[0].target.namespace, 'workloads');
     assert.match(h.state.shellCommands[0], /attach-session -t =terminal\n/);
     const confirm = h.child('a-popconfirm');
     confirm.$attrs.onOk();
@@ -145,8 +150,9 @@ test('TUI URL selects the mode, a click connects, and only explicit end closes t
 });
 
 test('refreshing logs retains the selected container, follow mode, tail count, and stream', async t => {
-    const h = mountPanel('logs'); t.after(() => h.app.unmount()); await tick();
+    const h = mountPanel('logs', undefined, 'workloads'); t.after(() => h.app.unmount()); await tick();
     const log = h.child('PodLog'); assert(log);
+    assert.equal(log.namespace, 'workloads');
     assert(log.term, 'the real terminal initialization waits until its DOM ref exists');
     log.currentContainer = 'sidecar'; log.follow = false; log.currentTailLines = 500;
     const streams = h.state.streams;
@@ -187,7 +193,7 @@ test('a selected log container restart reconnects the stream while preserving th
 });
 
 test('replacing, restarting, switching, or removing a terminal target tears down only the old session', async t => {
-    const h = mountPanel('terminal'); t.after(() => h.app.unmount()); await tick();
+    const h = mountPanel('terminal', undefined, 'workloads'); t.after(() => h.app.unmount()); await tick();
     h.state.pods = [pod('site-pod', 'replacement')]; await h.ctx.load(); await tick();
     assert.equal(h.state.closes, 1, 'a new Pod UID with the same name is a new target');
     h.state.pods = [pod('site-pod', 'replacement', 'container-2')]; await h.ctx.load(); await tick();
@@ -195,6 +201,7 @@ test('replacing, restarting, switching, or removing a terminal target tears down
     h.state.pods.push(pod('other-pod'));
     h.route.query.pod = 'other-pod'; h.route.fullPath += '?pod=other-pod'; await tick();
     assert.equal(h.ctx.podName, 'other-pod');
+    assert.equal(h.state.requests.at(-1), '/api/v1/namespaces/workloads/pods');
     assert.equal(h.state.closes, 3);
     h.state.pods.pop(); await h.ctx.load(); await tick();
     assert.equal(h.state.closes, 4);

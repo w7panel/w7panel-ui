@@ -10,7 +10,7 @@
             </div>
             <template v-else>
                 <pod-terminal v-if="view === 'terminal' && selectedPod && container" :key="terminalKey" :pod="selectedPod"
-                    :namespace="namespace" :requested-container="container" :initial-mode="$route.query.mode" fixed-container :auto-start="$route.query.mode !== 'tui'">
+                    :namespace="resourceNamespace" :requested-container="container" :initial-mode="$route.query.mode" fixed-container :auto-start="$route.query.mode !== 'tui'">
                     <template #before-selectors>
                         <label>容器
                             <a-select v-model="container" style="width:160px" @click.prevent>
@@ -28,13 +28,14 @@
                         <a-button :loading="refreshing" @click="load">刷新实例</a-button>
                     </div>
                     <a-empty v-if="!selectedPod" :description="view === 'terminal' ? '暂无运行中的应用容器' : '暂无可查看日志的容器实例'" />
-                    <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="namespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
+                    <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="resourceNamespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
                 </template>
             </template>
         </template>
     </main>
 </template>
 <script>
+import { groupPath } from '@/utils/appgroup';
 import AppFiles from './files.vue';
 import PodTerminal from '@/components/pod-terminal.vue';
 import PodInstanceSelect from '@/components/pod-instance-select.vue';
@@ -52,13 +53,14 @@ export default {
         view() { return this.$route.params.view; },
         group() { return this.$route.params.group; },
         namespace() { return typeof this.$route.query.namespace === 'string' ? this.$route.query.namespace : 'default'; },
+        resourceNamespace() { return this.application?.metadata?.namespace || this.namespace; },
         scopeKey() {
             const pod = this.view === 'terminal' ? this.$route.query.pod : undefined;
             return JSON.stringify([this.view, this.group, this.namespace, pod === undefined ? [] : [pod]]);
         },
         hasLoaded() { return this.loadedScope === this.scopeKey; },
         selectedPod() { return this.pods.find(pod => pod.metadata.name === this.podName); },
-        podKey() { return JSON.stringify([this.namespace, this.selectedPod?.metadata.uid || this.podName]); },
+        podKey() { return JSON.stringify([this.resourceNamespace, this.selectedPod?.metadata.uid || this.podName]); },
         terminalKey() {
             const status = this.selectedPod?.status?.containerStatuses?.find(item => item.name === this.container);
             return JSON.stringify([this.podKey, this.container, status?.containerID || '', this.$route.query.mode]);
@@ -136,10 +138,10 @@ export default {
                     this.loadedScope = scope;
                     return;
                 }
-                const ns = encodeURIComponent(namespace), group = encodeURIComponent(groupName);
-                const appGroup = (await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${ns}/appgroups/${group}`, { noAlert: true })).data;
-                const main = (appGroup.status?.items || []).filter(item => item.kind === 'Deployment' && item.name === groupName);
+                const appGroup = (await k8sproxy.get(groupPath(namespace, groupName), { noAlert: true })).data;
+                const main = (appGroup.status?.runtime?.items || []).filter(item => item.kind === 'Deployment' && item.name === groupName);
                 if (main.length !== 1) throw new Error('未找到唯一的站点主应用');
+                const ns = encodeURIComponent(main[0].namespace || namespace);
                 const application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main[0].name)}`, { noAlert: true })).data;
                 const { data } = await k8sproxy.get(`/api/v1/namespaces/${ns}/pods`, { params: { labelSelector: sitePodSelector(application) }, noAlert: true });
                 if (requestId !== this.requestId) return;

@@ -237,6 +237,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import axios from 'axios';
@@ -369,9 +370,9 @@ export default {
             this.$router.push({ name: this.appMarketRouteName });
         },
         submitEditTitle(){
-            k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.editTitle.appgroup,[{
-                op: 'replace',
-                path: '/spec/title',
+            return k8sproxy.patch(groupPath(this.namespaceActive, this.editTitle.appgroup),[{
+                op: 'add',
+                path: '/spec/info/title',
                 value: this.editTitle.title
             }],{
                 headers: {'Content-Type': 'application/json-patch+json'},
@@ -433,25 +434,25 @@ export default {
             let group = item.groupName || app?.group;
             if(!group){return}
             if(item.isHelm){
-                this.$router.push({name:'group-helm-detail', params:{group}});
+                this.$router.push({name:'group-helm-detail', params:{group},query:{namespace:'default'}});
                 return;
             }
-            this.$router.push({name:'app-detail',params:{group, id:app?.name, kind:app?.kind}});
+            this.$router.push({name:'app-detail',params:{group, id:app?.name, kind:app?.kind},query:{namespace:'default',resourceNamespace:app?.namespace}});
         },
         toAppMenu(item,pathName){
             let app = item?.childrenApp?.[0];
             let group = item.groupName || app?.group;
             if(!group){return}
             if(item.isHelm && pathName=='app-detail-domain'){
-                this.$router.push({name:'group-helm-domain',params:{group}})
+                this.$router.push({name:'group-helm-domain',params:{group},query:{namespace:'default'}})
                 return;
             }
             if(pathName=='app-detail-domain'){
-                this.$router.push({name:pathName,params:{group, id:app?.name, kind:app?.kind}})
+                this.$router.push({name:pathName,params:{group, id:app?.name, kind:app?.kind},query:{namespace:'default',resourceNamespace:app?.namespace}})
                 return;
             }
             if(!app){return}
-            this.$router.push({name:pathName,params:{group, id:app.name, kind:app.kind}})
+            this.$router.push({name:pathName,params:{group, id:app.name, kind:app.kind},query:{namespace:'default',resourceNamespace:app.namespace}})
         },
         async del(item){
             if(this.deletingAppGroup){return}
@@ -512,15 +513,16 @@ export default {
         // },
         refreshList(){
             const routeName = this.$route.name;
-            return listAppGroupsByType(k8sproxy, this.namespaceActive, this.appManifestType).then(groups=>{
+            return listAppGroupsByType(k8sproxy, this.appManifestType).then(groups=>{
                 if(this.$route.name !== routeName){return}
-                const list = groups.filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch').map(i=>{
+                const list = groups.map(i=>{
                     
                     let domain_apps = [];
-                    let statusItem = filterAppGroupWorkloadItems(i?.status?.items || []);
+                    let statusItem = filterAppGroupWorkloadItems(i?.status?.runtime?.items || []);
                     let childrenApp = statusItem.map(si=>({
                         title: si.title||si.name,
                         name: si.name,
+                        namespace: si.namespace || this.namespaceActive,
                         kind: si.kind.toLowerCase() + 's',
                         ready: si.ready,
                         group: i.metadata.name,
@@ -530,17 +532,17 @@ export default {
                         domain_apps = this.dedupeDomains(domain_apps);
                     }catch(e){}
                     return {
-                        title: i?.spec?.info?.title || i?.spec?.addon?.title || i?.spec?.title || i.metadata.name,
+                        title: getAppGroupTitle(i),
                         deletionTimestamp: i?.metadata?.deletionTimestamp,
                         groupName: i.metadata.name,
                         namespace: this.namespaceActive,
-                        icon: i?.spec?.info?.icon || i?.spec?.addon?.iconUrl || i?.spec?.logo,
+                        icon: i?.spec?.info?.icon,
                         createTime: window.formatDate(i?.metadata?.creationTimestamp),
                         creationTimestamp: new Date(i?.metadata?.creationTimestamp || 0).getTime(),
-                        status: i.status?.isZeroReplicas? 0 : (i.status?.ready? 1 : 2),
-                        deployStatus: i.status?.deployStatus,
-                        zpkurl: i?.spec?.zpkUrl || '',
-                        isHelm: i?.spec?.isHelm,
+                        status: i.status?.runtime?.isZeroReplicas? 0 : (i.status?.runtime?.ready? 1 : 2),
+                        deployStatus: i.status?.install?.phase,
+                        zpkurl: i?.spec?.install?.zpkUrl || '',
+                        isHelm: i?.spec?.install?.isHelm,
                         releaseName: '',
                         defaultDomain: '',
                         childrenApp,
@@ -569,10 +571,7 @@ export default {
 			if(!appIdentify || this.uninstallTarget){return}
 			try{
 				const response = await k8sproxy.get(
-					'/apis/w7panel.com/v1alpha1/namespaces/'
-					+ encodeURIComponent(this.namespaceActive)
-					+ '/appgroups/'
-					+ encodeURIComponent(appIdentify),
+					groupPath(this.namespaceActive, appIdentify),
 					{ noAlert: true },
 				);
 				const routeName = getAppGroupListRouteName(response?.data);

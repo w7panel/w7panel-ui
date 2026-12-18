@@ -208,7 +208,7 @@
                                             <a-switch v-model="item.resourceNoLimit" />
                                             <span class="ml-10">不限制资源</span>
                                         </div>
-                                        <div class="install-resource-hint">开启时不应用资源限制；关闭后可填写，留空的项目仍不限制。</div>
+                                        <div class="install-resource-hint">开启后不限制资源。关闭后可填写，留空的项目仍不限制。</div>
                                         <template v-for="(sp,index) in item.startParams" :key="sp.name">
                                             <a-form-item v-if="isResourceParam(sp) && !sp.hidden" :label="sp.title" :field="'startParams['+index+'].value'"
                                                 label-align="left" :label-col-props="{flex:'0 0 64px'}" :wrapper-col-props="{flex:'1'}"
@@ -279,7 +279,7 @@
                         <a-tab-pane v-for="item in complete.items" :key="item.identifie" :title="item.title">
                             <div class="task">
                                 
-                                <div v-for="(diItem,index) in item.resourcesList" :key="index" class="item df ai-c">
+                                <div v-for="(diItem,index) in item.resources" :key="index" class="item df ai-c">
                                     <div class="fc df ai-c" style="overflow:hidden;">
                                         <span class="df-s0" @click="openLog(diItem)" :class="{'c-blue':diItem.kind=='Job',cursor:diItem.kind=='Job'||diItem.kind=='Deployment' }">{{diItem.deployTitle}}</span>
                                         
@@ -328,6 +328,7 @@
 </template>
 
 <script>
+import { getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
 import { k8sproxy } from '@/utils/api';
@@ -950,7 +951,7 @@ export default {
             }
         },
         getAppgroups(){
-            return k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups').then(res=>{
+            return k8sproxy.get(groupListPath(this.namespaceActive)).then(res=>{
                 let items = res?.data?.items || [];
                 let o = {};
                 items.map(i=>{
@@ -959,7 +960,7 @@ export default {
                     o[identifie] = o[identifie] || [];
                     o[identifie].push({
                         name: i.metadata?.name,
-                        title: i.spec?.title || i.metadata?.name,
+                        title: getAppGroupTitle(i),
                     });
                 });
                 this.rpList = o;
@@ -968,11 +969,11 @@ export default {
         },
         async getInfo(reinstall = false){
             if((!this.path||this.path=='undefined') && this.$route.query.completeName){
-                let {data} = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+this.namespaceActive+'/appgroups/'+this.$route.query.completeName);
+                let {data} = await k8sproxy.get(groupPath(this.namespaceActive, this.$route.query.completeName));
                 this.info = {
                     ...this.info,
-                    title: data?.spec?.title,
-                    icon: data?.spec?.logo,
+                    title: getAppGroupTitle(data),
+                    icon: data?.spec?.info?.icon,
                 }
                 if(!this.is_component && !this.$route.query.domain){
                     let domain_apps = [];
@@ -984,7 +985,7 @@ export default {
                 }
                 this.identifie = getAppGroupIdentifie(data);
                 this.setAppManifestType(data);
-                this.path = data.spec.zpkUrl;
+                this.path = data.spec.install?.zpkUrl;
                 this.releaseName = this.$route.query.completeName;
                 return true;
             }
@@ -1353,8 +1354,8 @@ export default {
             this.form.ingressclass = this.ingressclassList?.[0] || '';
         },
         // updateRelease(){
-        //     k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+this.releaseName,{loading:true}).then(async res=>{
-        //         let apps = res?.data?.status?.items || [];
+        //     k8sproxy.get(groupPath(this.namespaceActive, this.releaseName),{loading:true}).then(async res=>{
+        //         let apps = res?.data?.status?.runtime?.items || [];
         //         useLoadingStore().loading = true;
         //         for(let i in apps){
         //             let { data } = await k8sproxy.get("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+app[i].kind.toLowerCase()+'s'+"/"+apps[i].name,{noAlert:true});
@@ -1834,7 +1835,7 @@ export default {
             if(!params.reinstall && !this.crdNotice.upgrade && !this.form.forms.some(item=>item.isUpgrade)) return {};
             const namespace = encodeURIComponent(params.namespace);
             const name = params.releaseName.toLowerCase().replaceAll('_','-');
-            const group = await k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${namespace}/appgroups/${encodeURIComponent(name)}`, {noAlert:true})
+            const group = await k8sproxy.get(groupPath(namespace, name), {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
             const annotations = group?.metadata?.annotations;
             const groupId = annotations?.['w7panel.com/install-id'];
@@ -1843,8 +1844,8 @@ export default {
             const recordName = source?.resource === 'installs' && source.namespace === params.namespace ? source.name : name;
             const record = await k8sproxy.get(`/apis/addon.w7panel.com/v1alpha1/namespaces/${namespace}/installs/${encodeURIComponent(recordName)}`, {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
-            const previousJobs = (group?.status?.deployInfo || []).flatMap(item=>
-                (item.resourcesList || []).filter(resource=>resource.kind === 'Job').map(resource=>resource.name)
+            const previousJobs = (group?.status?.install?.items || []).flatMap(item=>
+                (item.resources || []).filter(resource=>resource.kind === 'Job').map(resource=>resource.name)
             );
             return {
                 previousId: record?.status?.installId || groupId,
@@ -1928,7 +1929,7 @@ export default {
                     return;
                 }
                 this.appGroup = name;
-                const res = await k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+name, {noAlert:true});
+                const res = await k8sproxy.get(groupPath(this.namespaceActive, name), {noAlert:true});
                 if(!isCurrent()) return;
                 const source = res?.data?.metadata?.annotations?.['w7panel.com/addon-record'];
                 if(!reference && source){
@@ -1941,7 +1942,7 @@ export default {
                     if(!isCurrent()) return;
                 }
                 this.setAppManifestType(res?.data);
-                this.isHelm = res?.data?.spec?.isHelm;
+                this.isHelm = res?.data?.spec?.install?.isHelm;
                 // Install 先更新，AppGroup 的部署明细可能仍属于上一次执行。
                 const groupId = res.data?.metadata?.annotations?.['w7panel.com/install-id'];
                 const installId = installation?.status?.installId;
@@ -1951,27 +1952,27 @@ export default {
                 const showDetails = !reference || (['Installing', 'Ready', 'Failed'].includes(phase) && matches);
                 const attempt = installId || groupId || '';
                 if(!showDetails || complete.installId !== attempt) clearDetails();
-                let deployInfo = showDetails ? res.data?.status?.deployInfo || [] : [];
+                let installItems = showDetails ? res.data?.status?.install?.items || [] : [];
                 if(complete.previousJobs?.length){
-                    deployInfo = deployInfo.map(item=>({
+                    installItems = installItems.map(item=>({
                         ...item,
-                        resourcesList:(item.resourcesList || []).filter(resource=>
+                        resources:(item.resources || []).filter(resource=>
                             resource.kind !== 'Job' || !complete.previousJobs.includes(resource.name)
                         ),
-                    })).filter(item=>item.resourcesList.length);
+                    })).filter(item=>item.resources.length);
                 }
                 if(!reference){
-                    const deployStatus = res?.data?.status?.deployStatus;
+                    const deployStatus = res?.data?.status?.install?.phase;
                     this.complete.status = deployStatus === 'deployed' ? 1 : deployStatus === 'failed' ? 2 : deployStatus === 'unknown' ? 4 : 3;
                 }
                 if(this.is_component && this.complete.status === 1){this.$emit('installedStatusSuccess', this.identifie)}
                 if(showDetails) {
                     complete.installId = attempt;
-                    this.complete.items = deployInfo.map(item => ({...item, resourcesList: (item.resourcesList || []).map(resource => {
-                        const previous = this.complete.items?.find(entry => entry.identifie === item.identifie)?.resourcesList?.find(entry => entry.name === resource.name && entry.kind === resource.kind);
+                    this.complete.items = installItems.map(item => ({...item, resources: (item.resources || []).map(resource => {
+                        const previous = this.complete.items?.find(entry => entry.identifie === item.identifie)?.resources?.find(entry => entry.name === resource.name && entry.kind === resource.kind);
                         return {...previous, ...resource};
                     })}));
-                    this.complete.activeKey = this.complete.activeKey || deployInfo?.[0]?.identifie;
+                    this.complete.activeKey = this.complete.activeKey || installItems?.[0]?.identifie;
                     if(!this.is_component && !this.$route.query.domain){
                         let domains = [];
                         try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7panel.com/domains'] ?? '[]')}catch{}
@@ -2006,7 +2007,7 @@ export default {
             let getDomain = async (item,i,j)=>{
                 let { data:d } = await k8sproxy.get(`/apis/networking.k8s.io/v1/namespaces/${this.namespaceActive}/ingresses/${item.name}`).catch(()=>({}));
                 let domain = d?.spec?.rules?.[0]?.host || '';
-                items[i].resourcesList[j].domain = domain;
+                items[i].resources[j].domain = domain;
 
                 let domainParse = {};
                 await panelApi.get('/domain-parse',{noAlert:true}).then(res=>{
@@ -2014,36 +2015,36 @@ export default {
                 }).catch(()=>{})
 
                 if(domainParse.type){
-                    items[i].resourcesList[j].domainParseType = domainParse.type;
+                    items[i].resources[j].domainParseType = domainParse.type;
                     if(domainParse.type=='A'){
-                        items[i].resourcesList[j].ips = (domainParse.ips || []).join(',');
+                        items[i].resources[j].ips = (domainParse.ips || []).join(',');
                     }
                     if(domainParse.type=='cname'){
-                        items[i].resourcesList[j].cname = domainParse.cname;
+                        items[i].resources[j].cname = domainParse.cname;
                     }
                 }else{
                     let { data:ipData } = await k8sproxy.get('/api/v1/nodes')
                     let ip = ipData?.items?.[0]?.metadata?.labels?.['w7.public-ip'] || '';
-                    items[i].resourcesList[j].ip = ip;
+                    items[i].resources[j].ip = ip;
                     if(!ip){
                         let { data:myip } = await panelApi.get('/myip',{params:{domain:domain},noAlert:true});
-                        items[i].resourcesList[j].ip = myip?.ip;
+                        items[i].resources[j].ip = myip?.ip;
                     }
                 }
 
                 if(domainParse?.type=='cname'){
                     let {data:checkcname} = await panelApi.get('/dns-cname',{params:{domain:domainParse.cname},noAlert:true}).catch(()=>({}))
-                    if(items[i].resourcesList[j].cname != checkcname?.[0]){
-                        items[i].resourcesList[j].status = 2;
+                    if(items[i].resources[j].cname != checkcname?.[0]){
+                        items[i].resources[j].status = 2;
                     }
                 }else{
-                    let item = items[i].resourcesList[j];
+                    let item = items[i].resources[j];
                     let { data:checkip } = await panelApi.get('/dnsip',{params:{domain:domain},noAlert:true}).catch(()=>({}));
                     if(!domainParse.type && item.ip != checkip?.[0]){
-                        items[i].resourcesList[j].status = 2;
+                        items[i].resources[j].status = 2;
                     }
                     if(domainParse.type=='A' && !item.ips.split(',').includes(checkip?.[0])){
-                        items[i].resourcesList[j].status = 2;
+                        items[i].resources[j].status = 2;
                     }
                 }
             }
@@ -2052,7 +2053,7 @@ export default {
                 let { data } = await k8sproxy.get(`/apis/apps/v1/namespaces/${this.namespaceActive}/deployments/${item.name}`);
                 let query = `involvedObject.kind=Deployment,involvedObject.uid=${data.metadata.uid},involvedObject.name=${data.metadata.name},involvedObject.namespace=${this.namespaceActive}`;
                 await k8sproxy.get(`/api/v1/namespaces/${this.namespaceActive}/events?fieldSelector=${encodeURIComponent(query)}`).then(res=>{
-                    items[i].resourcesList[j].message = res?.data?.items?.[0]?.message || '';
+                    items[i].resources[j].message = res?.data?.items?.[0]?.message || '';
                 })
             }
 
@@ -2061,7 +2062,7 @@ export default {
                 const namespace = item.namespace || this.namespaceActive;
                 const update = values => {
                     if (this.appGroup !== releaseName || this.complete.items !== items) return;
-                    const target = items[i]?.resourcesList?.[j];
+                    const target = items[i]?.resources?.[j];
                     if (target?.name === item.name) Object.assign(target, values);
                 };
                 try {
@@ -2100,12 +2101,12 @@ export default {
                 } catch (error) {
                     if (this.complete.items !== items) return;
                     if (error?.response?.status === 404) {
-                        const target = items[i]?.resourcesList?.[j];
+                        const target = items[i]?.resources?.[j];
                         if (target?.name !== item.name) return;
                         target.missingJobCount = (target.missingJobCount || 0) + 1;
-                        if (target.deployStatus === 'deployed' || target.deployStatus === 'failed') {
-                            update({ jobState: { text: target.deployStatus === 'deployed' ? '已完成，任务记录已清理' : '任务失败，记录已清理', error: target.deployStatus === 'failed' }, log: '' });
-                        } else if (target.missingJobCount >= 3 || target.deployStatus === 'unknown') {
+                        if (target.phase === 'deployed' || target.phase === 'failed') {
+                            update({ jobState: { text: target.phase === 'deployed' ? '已完成，任务记录已清理' : '任务失败，记录已清理', error: target.phase === 'failed' }, log: '' });
+                        } else if (target.missingJobCount >= 3 || target.phase === 'unknown') {
                             update({ status: 4, jobState: { text: '任务记录已消失', error: true, reason: '安装结果无法确认，请检查应用后重新部署' }, log: '' });
                             if (!this.installationName && !this.installationReference && this.complete.status === 3) this.complete.status = 4;
                         } else {
@@ -2118,10 +2119,10 @@ export default {
             }
 
             for(let i in items){
-                let resourcesList = items[i]?.resourcesList || [];
-                for(let j in resourcesList){
-                    let item = resourcesList[j];
-                    items[i].resourcesList[j].status = item.deployStatus=='deployed'? 1 : (item.deployStatus=='failed'?2:(item.deployStatus=='unknown'?4:3));
+                let resources = items[i]?.resources || [];
+                for(let j in resources){
+                    let item = resources[j];
+                    items[i].resources[j].status = item.phase=='deployed'? 1 : (item.phase=='failed'?2:(item.phase=='unknown'?4:3));
                     if(item.kind=='Ingress'){
                         item.deployTitle = item?.deployTitle || '域名解析';
                         try{ getDomain(item, i, j); } catch {}

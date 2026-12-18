@@ -309,6 +309,7 @@
 </template>
 
 <script>
+import { groupPath, groupListPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
@@ -845,7 +846,7 @@ export default {
                     return (is_auto_ssl?'https://':'http://') + host + (path=='/'?'':path);
                 })
                 // 修改group
-                return k8sproxy.patch('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups/'+ this.domain.groupName,
+                return k8sproxy.patch(groupPath(this.namespaceActive, this.domain.groupName),
                     {metadata: { annotations: {'w7panel.com/domains': JSON.stringify(arr)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}},
                 );
@@ -1224,8 +1225,8 @@ export default {
                 })
             })
 
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/appgroups').then(async res=>{
-                let list = (res?.data?.items || []).filter(i=>i.metadata?.labels?.['w7panel.com/resource-type'] !== 'batch');
+            k8sproxy.get(groupListPath(this.namespaceActive)).then(async res=>{
+                let list = (res?.data?.items || []);
                 this.info.deployments = list.length;
             });
             k8sproxy.get('/api/v1/nodes').then(res=>{

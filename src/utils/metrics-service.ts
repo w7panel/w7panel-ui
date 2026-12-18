@@ -24,9 +24,9 @@ export async function getMetricsService() {
   if (cachedMetricsService) return cachedMetricsService;
 
   cachedMetricsService = await k8sproxy
-    .get('/apis/w7panel.com/v1alpha1/namespaces/default/appgroups/w7panel-metrics', { noAlert: true })
+    .get('/apis/w7panel.com/v1alpha1/appgroups/w7panel-metrics', { noAlert: true })
     .then((res) => {
-      const version = res?.data?.spec?.version || '';
+      const version = res?.data?.status?.install?.version || '';
       return getMetricsServiceByVersion(version);
     })
     .catch(() => DEFAULT_METRICS_SERVICE);

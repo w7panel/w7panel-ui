@@ -140,6 +140,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import { jobMetadataForCreate, jobResult } from '@/utils/appgroup';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import cronjobDrawer from './cronjob-drawer.vue';
 import jobTable from './job-table.vue';
@@ -271,6 +272,7 @@ export default {
         isOwnedByCronJob(job, cronJobName){
             return job.metadata?.ownerReferences?.some(ref=>ref.kind === 'CronJob' && ref.name === cronJobName);
         },
+        jobResult,
         formatJobHistory(job){
             let duration = '';
             if(job.status?.completionTime && job.status?.startTime){
@@ -278,8 +280,6 @@ export default {
                 const completionTime = new Date(job.status.completionTime);
                 duration = Math.floor((completionTime - startTime) / 1000) + '秒';
             }
-            const statusClass = job.spec?.suspend? 'c-99' : (job.status?.succeeded? 'c-green' : 'c-red');
-            const statusText = job.spec?.suspend? '挂起' : (job.status?.succeeded? '成功' : '失败');
             return {
                 title: job.metadata?.annotations?.title || job.metadata?.name,
                 name: job.metadata?.name,
@@ -287,9 +287,7 @@ export default {
                 stimes: job.status?.startTime ? new Date(job.status.startTime).getTime() : 0,
                 completionTime: window.formatDate(job.status?.completionTime || ''),
                 duration,
-                suspend: job.spec?.suspend,
-                status_text: statusText,
-                status_class: statusClass,
+                ...this.jobResult(job),
                 dataItem: job,
                 type: 'jobs',
             };
@@ -331,7 +329,7 @@ export default {
                     list = list.map(i=>{
                         let startTime = i.status?.startTime;
                         return {
-                            statusSuccess: Boolean(!i.spec?.suspend && i.status?.succeeded),
+                            statusClass: this.jobResult(i).status_class,
                             sourceName: i.metadata?.annotations?.['w7.cc/job-source-name'] || '',
                             startTime: startTime ? new Date(startTime).getTime() : 0,
                             searchJob: i.metadata?.labels?.searchJob,
@@ -350,13 +348,11 @@ export default {
                     let grouplist = [];
                     list = list.map(i=>{
                         let durationInSeconds = '';
-                        if(i.status.completionTime && i.status.startTime){
+                        if(i.status?.completionTime && i.status.startTime){
                             let st = new Date(i.status.startTime);
                             let ct = new Date(i.status.completionTime);
                             durationInSeconds = Math.floor((ct - st) / 1000) + '秒';
                         }
-                        let status_class = i.spec?.suspend? 'c-99' : (i.status?.succeeded? 'c-green' : 'c-red');
-                        let status_text = i.spec?.suspend? '挂起' : (i.status?.succeeded? '成功' : '失败');
                         let o = {
                             key: i.metadata.name,
                             title: i.metadata?.annotations?.title || i.metadata.name,
@@ -366,13 +362,10 @@ export default {
                             source: i.metadata?.annotations?.['w7.cc/job-source'],
                             searchJob: i.metadata?.labels?.searchJob,
 
-                            startTime: window.formatDate(i.status.startTime),
-                            completionTime: window.formatDate(i.status.completionTime),
+                            startTime: window.formatDate(i.status?.startTime || ''),
+                            completionTime: window.formatDate(i.status?.completionTime || ''),
                             durationInSeconds: durationInSeconds,
-                            suspend: i.spec?.suspend,
-                            status_text: status_text,
-                            status_class: status_class,
-                            status_success: !i.spec?.suspend && i.status?.succeeded,
+                            ...this.jobResult(i),
                             dataItem: i,
                             type: 'jobs',
                         }
@@ -440,7 +433,7 @@ export default {
                     return;
                 }
                 filter.sort((i,j)=>j.startTime-i.startTime);
-                li.status_class = filter?.[0]?.statusSuccess? 'c-green' : 'c-red';
+                li.status_class = filter[0].statusClass;
             })
         },
         toYaml(row){
@@ -466,51 +459,46 @@ export default {
             this.form.type = type;
             this.form.defaultData = null;
         },
-        exeOnce(row){
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/cronjobs/'+row.name).then(res=>{
-                let data = res?.data || {};
-                data.kind = 'Job';
-                data.metadata.annotations = data.metadata?.annotations || {};
-                data.metadata.annotations.title = data?.metadata?.annotations?.title;
-                data.metadata.annotations['w7.cc/job-source'] = data.spec?.jobTemplate?.metadata?.annotations?.['w7.cc/job-source'] || '';
-                data.metadata.annotations['w7.cc/job-source-name'] = data.spec?.jobTemplate?.metadata?.annotations?.['w7.cc/job-source-name'] || '';
-                data.metadata.annotations['w7.cc/job-source-title'] = data.spec?.jobTemplate?.metadata?.annotations?.['w7.cc/job-source-title'] || '';
-
-                data.metadata.name = this.createName(12);
-                data.metadata.labels = data?.metadata?.labels || {};
-                data.metadata.labels.searchJob = data.spec?.jobTemplate?.metadata?.labels?.searchJob;
-                data.metadata.labels['w7.cc/job-source'] = 'cronjob';
-                delete data.metadata.resourceVersion;
-                data.spec = data.spec.jobTemplate.spec;
-                data.spec.suspend = false;
-                delete data.status;
-                
-                k8sproxy.post('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs', data).then(res=>{
-                    if(res?.data){
-                        this.$message.success('操作成功');
-                        this.getData();
-                    }
-                })
+        async exeOnce(row){
+            const { data } = await k8sproxy.get('/apis/batch/v1/namespaces/' + this.namespaceActive + '/cronjobs/' + row.name);
+            const { metadata, spec } = data.spec.jobTemplate;
+            return this.createRun({
+                metadata: {
+                    labels: { ...data.metadata.labels, ...metadata?.labels, 'w7.cc/job-source': 'cronjob' },
+                    annotations: { ...data.metadata.annotations, ...metadata?.annotations },
+                },
+                spec,
             });
         },
-        copyJob(row){
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs/'+row.name).then(res=>{
-                let data = res?.data || {};
-                data.metadata.name = this.createName(12);
-                delete data.metadata.resourceVersion;
-                delete data.metadata.uid;
-                delete data.metadata.creationTimestamp;
-                delete data.status;
-                delete data.spec.template.metadata;
-                data.spec = {template: data.spec.template};
-                
-                k8sproxy.post('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs', data, {loading:true}).then(res=>{
-                    if(res?.data){
-                        this.$message.success('操作成功');
-                        this.getData();
-                    }
-                })
-            });
+        async copyJob(row){
+            const path = '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs';
+            const { data } = await k8sproxy.get(path + '/' + row.name);
+            return this.createRun(data);
+        },
+        async createRun(data){
+            const path = '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs';
+            const { template, ...spec } = data.spec;
+            delete spec.selector;
+            delete spec.manualSelector;
+            const job = {
+                apiVersion: 'batch/v1',
+                kind: 'Job',
+                metadata: {
+                    name: this.createName(12),
+                    namespace: this.namespaceActive,
+                    ...jobMetadataForCreate(data.metadata),
+                },
+                spec: {
+                    ...spec,
+                    suspend: false,
+                    template: { ...template, metadata: jobMetadataForCreate(template.metadata) },
+                },
+            };
+            const res = await k8sproxy.post(path, job, {loading:true});
+            if(res?.data){
+                this.$message.success('操作成功');
+                this.getData();
+            }
         },
         exeImt(row, type, suspend){
             k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ (type=='CronJob'?'cronjobs':'jobs') +'/'+row.name).then(res=>{
@@ -526,7 +514,11 @@ export default {
             })
         },
         toDelete(row){
-            k8sproxy.delete('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ (this.activekey=='1'?'cronjobs':'jobs') +'/'+row.name).then(res=>{
+            const uid = row.dataItem?.metadata?.uid;
+            if (!uid) return this.$message.error('任务已变化，请刷新后重试');
+            return k8sproxy.delete('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ row.type +'/'+row.name, {
+                data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid } },
+            }).then(res=>{
                 this.$message.success('删除成功');
                 this.getData();
             })

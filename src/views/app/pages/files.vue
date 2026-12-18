@@ -724,7 +724,7 @@ export default {
         }
     },
     async created(){
-        this.namespaceActive = this.componentData?.namespace || useNamespaceStore().namespace;
+        this.namespaceActive = this.componentData?.namespace || this.data?.metadata?.namespace || useNamespaceStore().namespace;
         try{
             if((this.$route.name=='dialog-files' || this.is_component) && this.origin!='nodes'){
                 // 单独弹窗需要先获取app data
