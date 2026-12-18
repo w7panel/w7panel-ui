@@ -35,7 +35,7 @@ const nativeRoute = (name, directory = '/www/wwwroot', kind = 'deployments') => 
   `/app/appgroup/site/${kind}/${name}/files?do=__panel_site_files__&microapp=site-tool#path=${encodeURIComponent(encodeURIComponent(directory))}`
 );
 
-async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, getPid, extraContainers = [], replicas = 1, pwd = '/' } = {}) {
+async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, getPid, extraContainers = [], replicas = 1, podUidPrefix = 'pod-uid', pwd = '/' } = {}) {
   const resources = [], pods = [], pidTargets = [], mounts = [], instances = [], lists = [];
   let selector, podSelector, confirmation, fileMenu;
   const api = { async get(url, config) {
@@ -46,7 +46,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
       const name = selector.slice('app='.length);
       const containers = [`${name}-container`, ...extraContainers].reverse();
       return { data: { items: Array.from({ length: replicas }, (_, index) => ({ metadata: {
-        name: index === 0 ? `${name}-pod` : `${name}-pod-${index}`, namespace },
+        name: index === 0 ? `${name}-pod` : `${name}-pod-${index}`, namespace, uid: `${podUidPrefix}-${index}` },
         spec: { containers: containers.map(name => ({ name })) }, status: { phase: 'Running', hostIP: '192.0.2.1',
           containerStatuses: containers.map(name => ({ name, containerID: `containerd://${name}`, state: { running: {} } })) },
       })) } };
@@ -207,12 +207,14 @@ test('instance switch protects drafts and remounts files for the selected Pod an
   assert.equal(state.podSelector().modelValue, 'worker-pod');
   before.file.openTabs = [{ modified: true }];
   state.podSelector().$emit('change', 'worker-pod-1');
+  await settle();
   state.confirmation().onCancel();
   await settle();
   assert.equal(state.current(), before);
   assert.equal(state.podSelector().modelValue, 'worker-pod');
 
   state.podSelector().$emit('change', 'worker-pod-1');
+  await settle();
   state.confirmation().onOk();
   await settle();
   assert.equal(before.filesDisposed, true);
@@ -273,12 +275,46 @@ test('changing containers preserves a manually selected Pod and blocks switching
   state.selector().$emit('change', 'sidecar');
   await settle();
   assert.deepEqual(state.pidTargets.at(-1), ['worker-pod-1', 'worker-container']);
+  assert.equal(state.router.currentRoute.value.query.fileContainer, undefined);
   state.current().upload.uploading = false;
   state.selector().$emit('change', 'sidecar');
   await settle();
   assert.deepEqual(state.pidTargets.at(-1), ['worker-pod-1', 'sidecar']);
   assert.equal(state.lists.at(-1).pod, 'worker-pod-1');
   assert.equal(state.podSelector().modelValue, 'worker-pod-1');
+});
+
+test('reopening the file URL restores the chosen namespace, Pod UID, container and directory', async t => {
+  const options = { extraContainers: ['sidecar'], replicas: 2 };
+  const state = await harness({ ...options, initialRoute: nativeRoute('worker', '/old').replace('#', '&namespace=tenant#') });
+  t.after(() => state.app.unmount());
+  state.podSelector().$emit('change', 'worker-pod-1');
+  await settle();
+  state.selector().$emit('change', 'sidecar');
+  await settle();
+
+  const { fullPath, query, hash } = state.router.currentRoute.value;
+  assert.equal(query.namespace, 'tenant');
+  assert.equal(query.filePod, 'worker-pod-1');
+  assert.equal(query.filePodUid, 'pod-uid-1');
+  assert.equal(query.fileContainer, 'sidecar');
+  assert.equal(query.containerName, undefined);
+  assert.equal(query.do, '__panel_site_files__');
+  assert.equal(query.microapp, 'site-tool');
+  assert.equal(hash, '#path=%2Fold');
+
+  const reopened = await harness({ ...options, initialRoute: fullPath });
+  t.after(() => reopened.app.unmount());
+  assert.deepEqual(reopened.pidTargets, [['worker-pod-1', 'sidecar']]);
+  assert.equal(reopened.current().form.namespace, 'tenant');
+  assert.equal(reopened.current().form.path, '/old');
+  assert.equal(reopened.podSelector().modelValue, 'worker-pod-1');
+  assert.equal(reopened.selector().modelValue, 'sidecar');
+
+  const stale = await harness({ ...options, initialRoute: fullPath, podUidPrefix: 'replacement-uid' });
+  t.after(() => stale.app.unmount());
+  assert.match(stale.current().initializationError, /worker-pod-1 \/ sidecar/);
+  assert.deepEqual(stale.pidTargets, []);
 });
 
 test('container switching isolates old file reads and protects the editor and permanent drafts', async t => {
@@ -294,6 +330,7 @@ test('container switching isolates old file reads and protects the editor and pe
   old.file.openTabs = [tab];
 
   state.selector().$emit('change', 'sidecar');
+  await settle();
   state.confirmation().onCancel();
   await settle();
   assert.equal(state.current(), old);
@@ -318,6 +355,7 @@ test('container switching isolates old file reads and protects the editor and pe
   assert.equal(state.current(), old);
   old.savingFile = false;
   state.selector().$emit('change', 'sidecar');
+  await settle();
   state.confirmation().onOk();
   await settle();
   assert.equal(state.current().form.containerName, 'sidecar');
@@ -567,8 +605,8 @@ test('container list action triggers are spans with a single TUI icon', () => {
   ]);
 });
 
-test('container list terminal actions support click and keyboard with a one-time launch', async () => {
-  const { openWs } = component('src/views/app/pages/pod.vue', {}, { performance: { timeOrigin: 42 } }).methods;
+test('container list terminal actions support click and keyboard with a restorable launch', async () => {
+  const { openWs } = component('src/views/app/pages/pod.vue').methods;
   const visits = [];
   const params = { group: 'site', kind: 'statefulsets', id: 'worker' };
   const context = {
@@ -614,8 +652,8 @@ test('container list terminal actions support click and keyboard with a one-time
       const visit = visits.pop();
       assert.equal(visit.name, 'app-detail-pod-webshell');
       assert.equal(visit.params, params);
-      assert.deepEqual({ ...visit.query }, { pod: 'worker-1', namespace: 'tenant' });
-      assert.deepEqual({ ...visit.state }, { podTerminalLaunch: 42, podTerminalMode: mode });
+      assert.deepEqual({ ...visit.query }, { pod: 'worker-1', namespace: 'tenant', mode, autoStart: '1' });
+      assert.equal(visit.state, undefined);
       assert.equal(visits.length, 0);
     }
   }
@@ -629,15 +667,17 @@ test('container list terminal actions support click and keyboard with a one-time
   }
   openWs.call({ ...context, webshell: 'false' }, { ...row, status: 'RUNNING' }, 'cli');
   assert.equal(visits.length, 0);
-  context.$route.query = { namespace: 'tenant', resourceNamespace: 'workers' };
+  context.$route.query = { namespace: 'tenant', resourceNamespace: 'workers', containerName: 'web' };
   openWs.call(context, { ...row, namespace: 'workers', status: 'RUNNING' }, 'tui');
-  assert.deepEqual({ ...visits[0].query }, { pod: 'worker-1', namespace: 'tenant', resourceNamespace: 'workers' });
+  assert.deepEqual({ ...visits[0].query }, {
+    pod: 'worker-1', namespace: 'tenant', resourceNamespace: 'workers', containerName: 'web', mode: 'tui', autoStart: '1',
+  });
 });
 
 test('only the current navigation can launch the requested Pod after concurrent workload reads', async () => {
   const first = deferred();
   const current = deferred();
-  const history = { state: { podTerminalLaunch: 42, podTerminalMode: 'cli', position: 2 }, replaceState(value) { history.state = value; } };
+  const history = { state: { position: 2 }, replaceState(value) { history.state = value; } };
   const next = [];
   const terminal = component('src/views/app/pages/pod-webshell.vue', {
     '@/utils/auth': { getWebshell: () => 'true' },
@@ -655,9 +695,12 @@ test('only the current navigation can launch the requested Pod after concurrent 
   const annotated = { metadata: { name: 'worker-1', annotations: { 'app.w7panel.com/tui': 'echo ready' } } };
   const unavailable = { metadata: { name: 'worker-2' } };
   const context = {
-    ...terminal.data(), ...terminal.methods, namespace: 'tenant', $route: { query: { pod: 'worker-1' } },
+    ...terminal.data(), ...terminal.methods, namespace: 'tenant',
+    $route: { query: { namespace: 'tenant', pod: 'worker-1', mode: 'cli', autoStart: '1' } },
   };
-  Object.defineProperty(context, 'pod', { get: () => terminal.computed.pod.call(context) });
+  for (const name of ['pod', 'routeTarget', 'containerOptions']) {
+    Object.defineProperty(context, name, { get: () => terminal.computed[name].call(context) });
+  }
   const launches = [];
   context.$nextTick = consume => {
     launches.push([context.podName, terminal.computed.initialMode.call(context)]);
@@ -666,9 +709,7 @@ test('only the current navigation can launch the requested Pod after concurrent 
   next.push(first.promise, current.promise);
   terminal.created.call(context);
   const newerRead = context.load();
-  assert.equal(history.state.podTerminalLaunch, null);
-  assert.equal(history.state.podTerminalMode, null);
-  assert.equal(history.state.position, 2);
+  assert.deepEqual(history.state, { position: 2 });
   first.resolve({ data: { items: [unavailable] } });
   await settle();
   assert.equal(context.loading, true);
@@ -677,45 +718,43 @@ test('only the current navigation can launch the requested Pod after concurrent 
   await newerRead;
   assert.deepEqual(launches, [['worker-1', 'cli']]);
 
-  // Reloading or following the history entry preserves selection without launching.
-  history.state.podTerminalLaunch = 41;
+  // Reloading the row link restores the same Pod and explicit mode.
   next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
   context.loadRoute();
   await settle();
   assert.equal(context.podName, 'worker-1');
   assert.equal(context.autoStart, false);
-  assert.equal(terminal.computed.initialMode.call(context), undefined);
-  assert.equal(launches.length, 1);
+  assert.deepEqual(launches, [['worker-1', 'cli'], ['worker-1', 'cli']]);
 
-  history.state = { podTerminalLaunch: 42, podTerminalMode: 'tui' };
+  context.$route.query.mode = 'tui';
   next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
   context.loadRoute();
   await settle();
-  assert.deepEqual(launches, [['worker-1', 'cli'], ['worker-1', 'tui']]);
+  assert.deepEqual(launches, [['worker-1', 'cli'], ['worker-1', 'cli'], ['worker-1', 'tui']]);
 
-  history.state.podTerminalLaunch = 42;
   next.push(Promise.resolve({ data: { items: [unavailable] } }));
   context.loadRoute();
   await settle();
   assert.equal(context.podName, '');
   assert.match(context.error, /指定的 Pod「worker-1」不可用/);
-  assert.equal(launches.length, 2);
+  assert.equal(launches.length, 3);
 
   context.$route.query = {};
   history.state.podTerminalLaunch = 42;
   next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
   await context.loadRoute();
   await settle();
-  assert.deepEqual(launches, [['worker-1', 'cli'], ['worker-1', 'tui'], ['worker-2', 'cli']]);
+  assert.equal(history.state.podTerminalLaunch, null);
+  assert.deepEqual(launches, [['worker-1', 'cli'], ['worker-1', 'cli'], ['worker-1', 'tui'], ['worker-2', 'cli']]);
 
   next.push(Promise.resolve({ data: { items: [unavailable, annotated] } }));
   await context.load();
-  assert.equal(launches.length, 3);
+  assert.equal(launches.length, 4);
 
   history.state.podTerminalLaunch = 42;
   next.push(Promise.resolve({ data: { items: [] } }));
   context.loadRoute();
   await settle();
   assert.equal(context.podName, '');
-  assert.equal(launches.length, 3);
+  assert.equal(launches.length, 4);
 });

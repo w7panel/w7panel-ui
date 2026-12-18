@@ -36,25 +36,34 @@ body.inmicro{
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.w7-menu-scroll .arco-menu-inner,
+.web-shell-output .xterm-viewport {
   scrollbar-color: transparent transparent;
   scrollbar-width: thin;
 }
 
+// xterm focuses its input on open, so only the menu reveals its scrollbar on focus.
 .w7-menu-scroll:hover .arco-menu-inner,
-.w7-menu-scroll:focus-within .arco-menu-inner {
+.w7-menu-scroll:focus-within .arco-menu-inner,
+.web-shell-output:hover .xterm-viewport {
   scrollbar-color: var(--color-text-4) transparent;
 }
 
-.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar {
+.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar,
+.web-shell-output .xterm-viewport::-webkit-scrollbar {
   width: 12px;
   height: 4px;
 }
 
-.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-track {
+.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-track,
+.web-shell-output .xterm-viewport::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-thumb {
+.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-thumb,
+.web-shell-output .xterm-viewport::-webkit-scrollbar-thumb {
   border: 4px solid transparent;
   background-color: transparent;
   background-clip: padding-box;
@@ -62,20 +71,24 @@ body.inmicro{
 }
 
 .w7-menu-scroll:hover .arco-menu-inner::-webkit-scrollbar-thumb,
-.w7-menu-scroll:focus-within .arco-menu-inner::-webkit-scrollbar-thumb {
+.w7-menu-scroll:focus-within .arco-menu-inner::-webkit-scrollbar-thumb,
+.web-shell-output:hover .xterm-viewport::-webkit-scrollbar-thumb {
   background-color: var(--color-text-4);
 }
 
-.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-thumb:hover {
+.w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-thumb:hover,
+.web-shell-output .xterm-viewport::-webkit-scrollbar-thumb:hover {
   background-color: var(--color-text-3);
 }
 
 @media (hover: none) {
-  .w7-menu-scroll .arco-menu-inner {
+  .w7-menu-scroll .arco-menu-inner,
+  .web-shell-output .xterm-viewport {
     scrollbar-color: var(--color-text-4) transparent;
   }
 
-  .w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-thumb {
+  .w7-menu-scroll .arco-menu-inner::-webkit-scrollbar-thumb,
+  .web-shell-output .xterm-viewport::-webkit-scrollbar-thumb {
     background-color: var(--color-text-4);
   }
 }
