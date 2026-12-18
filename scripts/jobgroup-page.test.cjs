@@ -270,8 +270,8 @@ test('new Job and CronJob round-trip through the group list before status arrive
   assert.equal(model.selectedName, 'batch');
   model.editGroup(model.groups[0]);
   await model.saveGroup();
-  assert.equal(requestPath, '/apis/w7panel.com/v1alpha1/appgroups/w7ns.team.batch');
-  assert.equal(saved.metadata.name, 'w7ns.team.batch');
+  assert.equal(requestPath, '/apis/w7panel.com/v1alpha1/appgroups/team.batch');
+  assert.equal(saved.metadata.name, 'team.batch');
   for (const runtype of ['1', '2']) {
     const form = vueMethods('views/app/cronjob/cronjob-drawer', api);
     form.form.runtype = runtype;
@@ -294,7 +294,7 @@ test('image build settings delegate occupancy checks to live delete admission', 
   const deleted = [];
   const client = {
     get: async path => {
-      assert.equal(path, '/apis/w7panel.com/v1alpha1/appgroups/w7ns.team.image-build');
+      assert.equal(path, '/apis/w7panel.com/v1alpha1/appgroups/team.image-build');
       if (!group) throw {response:{status:404}};
       return {data:group};
     },
@@ -306,7 +306,7 @@ test('image build settings delegate occupancy checks to live delete admission', 
       return { data:group };
     },
     put: async (path, value) => {
-      assert.equal(path, '/apis/w7panel.com/v1alpha1/appgroups/w7ns.team.image-build');
+      assert.equal(path, '/apis/w7panel.com/v1alpha1/appgroups/team.image-build');
       group = value;
       return {data:group};
     },
@@ -337,7 +337,7 @@ test('image build settings delegate occupancy checks to live delete admission', 
   assert.equal(group.spec.scheduling.resourceLimits.resources.pods, '4');
   model.buildGroup.enabled = false;
   await model.saveBuildGroup();
-  assert.deepEqual(deleted, ['/apis/w7panel.com/v1alpha1/appgroups/w7ns.team.image-build']);
+  assert.deepEqual(deleted, ['/apis/w7panel.com/v1alpha1/appgroups/team.image-build']);
   assert.deepEqual(errors, ['请先清理关联资源，再关闭构建任务']);
   assert.equal(model.buildGroup.enabled, true);
   group.metadata.labels['w7panel.com/resource-type'] = 'apps';
@@ -367,7 +367,7 @@ test('build list and delete operate on individual Jobs, never aggregate Workload
 test('edits and deletes use the namespace key and current group identity', async () => {
   const stored = groupsApi.newBatchGroup('team', 'batch');
   Object.assign(stored.metadata, { uid: 'original', resourceVersion: '9' });
-  const path = groupsApi.getAppGroupApi() + '/w7ns.team.batch';
+  const path = groupsApi.getAppGroupApi() + '/team.batch';
   const { model, errors } = pageModel();
   model.namespaceActive = 'team';
   model.loadTasks = async () => {};
@@ -407,7 +407,7 @@ test('image-build performs only one lookup and refuses an occupied name', async 
     throw { response: { status: 404 } };
   }};
   assert.equal(await groupsApi.getImageBuildGroup(client, 'team'), null);
-  assert.deepEqual(calls, [groupsApi.getAppGroupApi() + '/w7ns.team.image-build']);
+  assert.deepEqual(calls, [groupsApi.getAppGroupApi() + '/team.image-build']);
   const app = { metadata: { name: 'image-build', labels: { 'w7panel.com/namespace': 'default' } } };
   client.get = async () => ({ data: app });
   await assert.rejects(groupsApi.getImageBuildGroup(client, 'default'), /占用/);
@@ -428,7 +428,7 @@ test('finished Jobs retain their result even with a legacy suspend flag', () => 
 
 test('list category stays fixed while dependency checks include mixed groups', async () => {
   const batch = groupsApi.newBatchGroup('default', 'build');
-  const app = {metadata:{name:'normal',uid:'app-id'}};
+  const app = {metadata:{name:'normal',labels:{'w7panel.com/namespace':'default'},uid:'app-id'}};
   batch.metadata.uid = 'mixed-id';
   batch.spec.dependencies = [{name:'normal'}];
   batch.status = {runtime:{items:[{kind:'Deployment'}]},scheduling:{items:[{kind:'Job'}]}};

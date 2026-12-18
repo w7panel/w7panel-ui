@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { GROUP_NAMESPACE_LABEL, logicalGroupName, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
+
+test('AppGroup metadata reads only migrated keys', () => {
+    const group = { metadata: { labels: {}, annotations: {
+        'w7.cc/manifest-type': 'tradition',
+        'w7.cc/deny-delete': 'true',
+        'w7.cc/domains': '["old"]',
+    } } };
+    assert.equal(getAppGroupApplicationType(group), '');
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+    assert.equal(getAppGroupAnnotation(group, 'domains'), undefined);
+    group.metadata.annotations['w7.cc/identifie'] = 'old';
+    assert.equal(getAppGroupIdentifie(group), '');
+    group.metadata.labels['w7panel.com/identifie'] = 'current';
+    assert.equal(getAppGroupIdentifie(group), 'current');
+    assert.equal(getAppGroupIdentifie({spec:{identifie:'demo'}}), 'demo');
+    group.metadata.labels['w7panel.com/manifest-type'] = 'docker';
+    group.metadata.annotations['w7panel.com/app-attribute'] = '["official-app"]';
+    group.metadata.annotations['w7panel.com/domains'] = '[]';
+    assert.equal(getAppGroupApplicationType(group), '');
+    assert.equal(hasAppGroupAttribute(group, 'official-app'), false);
+    group.metadata.labels['w7panel.com/official-app'] = 'true';
+    assert.equal(hasAppGroupAttribute(group, 'official-app'), true);
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+    assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
+    group.metadata.labels['w7panel.com/addon-type'] = 'helm';
+    group.metadata.labels['w7panel.com/core-app'] = 'true';
+    assert.equal(hasAppGroupAttribute(group, 'core-app'), true);
+    group.metadata.labels['w7panel.com/deny-delete'] = 'true';
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), true);
+    delete group.metadata.labels['w7panel.com/deny-delete'];
+    assert.equal(getAppGroupApplicationType(group), 'helm');
+    assert.equal(getAppGroupApplicationType({ spec: { addon: { type: 'docker' } } }), '');
+    group.metadata.annotations['w7panel.com/app-attribute'] = 'invalid';
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+});
+
+test('one server-side selector per application list, without a fallback query', async () => {
+    const key = 'w7panel.com/addon-type';
+    const queries = [];
+    const client = { get: async (url, { params }) => {
+        assert.equal(url, '/apis/w7panel.com/v1alpha1/appgroups');
+        queries.push(params.labelSelector);
+        const items = params.labelSelector === 'w7panel.com/namespace=default,' + key + '=tradition'
+            ? [{ metadata: { name: 'traditional', labels: { [key]: 'tradition' } } }]
+            : [{ metadata: { name: 'plugin', labels: { [key]: 'app-plugin' } } },
+               { metadata: { name: 'normal' } }];
+        return { data: { items } };
+    } };
+    const names = async type => (await listAppGroupsByType(client, type)).map(i => i.metadata.name);
+    assert.deepEqual(await names('tradition'), ['traditional']);
+    assert.deepEqual(await names(''), ['normal']);
+    assert.deepEqual(queries, ['w7panel.com/namespace=default,' + key + '=tradition', 'w7panel.com/namespace=default,' + key + ' notin (tradition,system-image,cloud-desktop)']);
+});
+
+test('application getList consumes the filtered group array and clears empty results', async () => {
+    const source = readFileSync(new URL('../src/views/app/apps/index.vue', import.meta.url), 'utf8');
+    const methods = source.slice(source.indexOf('refreshList(){'), source.indexOf('createName(length){'));
+    let items = [
+        { metadata: { name: 'normal', labels: {'w7panel.com/namespace':'default'} }, spec: {info:{title:'My app',icon:'new.svg'},addon:{title:'Original'},install:{zpkUrl:'repo',isHelm:true}} },
+        { metadata: { name: 'plugin', labels: { 'w7panel.com/addon-type': 'app-plugin' } } },
+        { metadata: { name: 'job', labels: { 'w7panel.com/resource-type': 'batch' } } },
+        { metadata: { name: 'deleting', deletionTimestamp: '2026-12-01T00:00:00Z' } },
+    ];
+    const requests = [];
+    const page = runInNewContext('({' + methods + '})', {
+        logicalGroupName, listAppGroupsByType, filterAppGroupWorkloadItems, getAppGroupTitle, getAppGroupAnnotation, hasAppGroupAttribute,
+        k8sproxy: { get: async () => ({ data: { items } }) },
+        panelApi: { get: async () => ({ data: {} }) },
+        axios: { get: async url => { requests.push(url); return { data: { version: '2' } }; } },
+        window: { formatDate: () => '' },
+    });
+    page.$route = { name: 'app-apps', query: {} };
+    page.namespaceActive = 'default';
+    page.appManifestType = '';
+    await page.getList();
+    assert.deepEqual(Array.from(page.data, row => row.groupName), ['normal']);
+    assert.equal(page.data[0].title, 'My app');
+    assert.equal(page.data[0].icon, 'new.svg');
+    assert.equal(page.data[0].zpkurl, 'repo');
+    assert.equal(page.data[0].isHelm, true);
+    assert.equal(page.data[0].upgrade.version, '2');
+    items = [];
+    await page.getList();
+    assert.equal(page.data.length, 0);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /releaseName=normal&/);
+});
+
+test('renaming a group adds the editable title without replacing the rest of info', async () => {
+    const source = readFileSync(new URL('../src/views/app/apps/index.vue', import.meta.url), 'utf8');
+    const method = source.slice(source.indexOf('        submitEditTitle(){'), source.indexOf('        getZpk(){'));
+    let patch;
+    const page = runInNewContext('({' + method + '})', {
+        groupPath, k8sproxy: { patch: async (url, body) => { patch = {url, body}; } },
+    });
+    Object.assign(page, { namespaceActive: 'tenant', editTitle: {appgroup:'demo', title:'Mine'}, $message:{success(){}}, refreshList(){} });
+    await page.submitEditTitle();
+    assert.equal(patch.url, '/apis/w7panel.com/v1alpha1/appgroups/tenant.demo');
+    assert.deepEqual(JSON.parse(JSON.stringify(patch.body)), [{op:'add', path:'/spec/info/title',value:'Mine'}]);
+    assert.equal(getAppGroupTitle({metadata:{name:'demo'},spec:{addon:{title:'package'},info:{name:'Alias'}}}), 'Alias');
+});
+
+test('default preserves dotted names and other namespaces add one prefix', () => {
+    for (const ns of ['default', 'k3k-admin']) {
+        const name = ns + '.demo';
+        const stored = ns === 'default' ? name : ns + '.' + name;
+        assert.equal(groupPath(ns, name), '/apis/w7panel.com/v1alpha1/appgroups/' + stored);
+        assert.equal(logicalGroupName({metadata:{name:stored, labels:{'w7panel.com/namespace':ns}}}), name);
+    }
+});
+
+test('resource browser filters AppGroups by label while preserving cluster URLs', async () => {
+    const source = readFileSync(new URL('../src/views/cluster/resource/index.vue', import.meta.url), 'utf8');
+    const script = source.match(/<script>([\s\S]*?)<\/script>/)[1].split('export default')[1];
+    const calls = [];
+    const routes = [];
+    const page = runInNewContext('(' + script + ')', {
+        GROUP_NAMESPACE_LABEL, yamlDrawer: {}, k8syamlDrawer: {}, podLog: {}, webShell: {},
+        window: { formatDate: () => '' },
+        axios: { get: async (url, { params }) => {
+            calls.push({ url, params });
+            return { data: { items: [
+                { metadata: { name: 'team.demo.v2', labels: { [GROUP_NAMESPACE_LABEL]: 'team' } } },
+                { metadata: { name: 'other.item' } },
+            ] } };
+        } },
+    });
+    const vm = {
+        ...page.data(), ...page.methods, $route: { query: {target:'appgroups'} },
+        $router: { push: ({query}) => routes.push(query) },
+        resourceItem: { name: 'w7panel.com', version: 'v1alpha1', label: 'appgroups', scope: 'Cluster' },
+    };
+    Object.defineProperty(vm, 'isAppGroup', { get: page.computed.isAppGroup });
+    const change = ns => page.watch.activeNs.call(vm, vm.activeNs = ns);
+    const url = '/k8s-proxy/apis/w7panel.com/v1alpha1/appgroups';
+    await change('team');
+    assert.equal(calls[0].url, url);
+    assert.equal(calls[0].params.labelSelector, 'w7panel.com/namespace=team');
+    assert.equal(routes[0].namespace, 'team');
+    assert.equal(vm.list[0].namespace, 'team');
+    assert.equal(vm.list[0].getdetail, url + '/team.demo.v2');
+    await change('');
+    assert.equal(calls[1].url, url);
+    assert.equal(calls[1].params, undefined);
+    assert.equal(vm.list[1].namespace, '-');
+    vm.resourceItem = { name: 'another.io', version: 'v1', label: 'appgroups', scope: 'Cluster' };
+    await change('default');
+    assert.equal(calls.length, 2);
+    vm.resourceItem = { name: 'apps', version: 'v1', label: 'deployments', scope: 'Namespaced' };
+    await change('default');
+    assert.equal(calls[2].url, '/k8s-proxy/apis/apps/v1/namespaces/default/deployments');
+    assert.equal(calls[2].params, undefined);
+});

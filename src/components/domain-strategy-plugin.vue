@@ -69,7 +69,7 @@
 </template>
 
 <script>
-import { getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
 import gatewayPluginConfig from '@/components/gateway-plugin-config.vue';
@@ -146,14 +146,14 @@ export default {
                 loadResourcesByGroupNames(k8sproxy, MICROAPP_API, groupNames, true),
                 loadResourcesByGroupNames(k8sproxy, APPGROUP_API, groupNames, true),
             ]);
-            const appGroupMap = Object.fromEntries(appGroups.map(group=>[group?.metadata?.name, group]));
+            const appGroupMap = Object.fromEntries(appGroups.map(group=>[logicalGroupName(group), group]));
             const marketTypeMap = Object.fromEntries(marketRes.map(item=>[
                 normalizeGatewayPluginIdentify(item.identify),
                 item.plugin_type || '',
             ]));
             const officialAppGroups = new Set(appGroups
                 .filter(group=>hasAppGroupAttribute(group, 'official-app'))
-                .map(group=>group?.metadata?.name));
+                .map(group=>logicalGroupName(group)));
             const names = [...new Set(resources.map(resource=>getResolvedMicroappName(resource, microapps)).filter(Boolean))];
             const frontendEntries = await Promise.all(names.map(async name=>{
                 const info = await panelApi.get(`/microapp/${encodeURIComponent(name)}/info`, { noAlert: true })

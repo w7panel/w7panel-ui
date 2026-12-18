@@ -37,7 +37,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupListPath } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, groupListPath } from '@/utils/appgroup';
 import { getAppGroupAnnotation } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 
@@ -68,10 +68,10 @@ export default {
             k8sproxy.get(groupListPath(this.namespaceActive),{loading:true}).then(res=>{
                 let list = res?.data?.items || [];
                 this.apps = {};
-                list.map(i=>this.apps[i.metadata.name] = i);
+                list.map(i=>this.apps[logicalGroupName(i)] = i);
                 list = list.filter(i=>getAppGroupAnnotation(i, 'shells'));
                 list = list.map(i=>{
-                    let name = i.metadata.name;
+                    let name = logicalGroupName(i);
                     let title = getAppGroupTitle(i);
                     let item = {
                         title: '应用 "'+ title +'" 的脚本任务',
@@ -93,7 +93,7 @@ export default {
                         }
                         return {
                             ...s,
-                            appName:i.metadata.name,
+                            appName:name,
                             title: '['+start+']' + (s.title || '默认任务'),
                         }
                     })

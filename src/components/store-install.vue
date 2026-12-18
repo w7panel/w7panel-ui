@@ -328,7 +328,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
 import { k8sproxy } from '@/utils/api';
@@ -959,7 +959,7 @@ export default {
                     if(!identifie){return}
                     o[identifie] = o[identifie] || [];
                     o[identifie].push({
-                        name: i.metadata?.name,
+                        name: logicalGroupName(i),
                         title: getAppGroupTitle(i),
                     });
                 });
@@ -1917,7 +1917,7 @@ export default {
                 if(previousAttempt && (phase === 'Installing' || phase === 'Ready')) phase = '';
                 this.complete.status = phase === 'Ready' ? 1 : phase === 'Failed' ? 2 : 3;
                 this.complete.message = ['Blocked', 'Failed', 'Ready'].includes(phase) ? (installation.status?.message || '') : '';
-                name = installation.status?.appGroup?.name || name;
+                name = installation.status?.appGroup?.releaseName || name;
                 this.releaseName = name;
             };
             try {
@@ -1929,7 +1929,10 @@ export default {
                     return;
                 }
                 this.appGroup = name;
-                const res = await k8sproxy.get(groupPath(this.namespaceActive, name), {noAlert:true});
+                const ref = installation?.status?.appGroup;
+                if (ref?.namespace && ref.namespace !== this.namespaceActive) throw new Error('应用安装空间不匹配');
+                const path = ref?.name ? getAppGroupApi() + '/' + encodeURIComponent(ref.name) : groupPath(this.namespaceActive, name);
+                const res = await k8sproxy.get(path, {noAlert:true});
                 if(!isCurrent()) return;
                 const source = res?.data?.metadata?.annotations?.['w7panel.com/addon-record'];
                 if(!reference && source){

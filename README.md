@@ -203,7 +203,7 @@ bash compress-ui-test.sh all
 
 ### 安装表单与 Addon
 
-表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场返回的实际应用名称从 Install.status.appGroup 获取。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.status.install.items。
+表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场安装使用 Install.status.appGroup.name 查询 AppGroup，使用 releaseName 打开应用。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.status.install.items。
 
 更新及强制重装前读取原 Install 代次和安装 ID，进度页在地址中保留这两个值。仅当新执行 ID 与 AppGroup 匹配时读取任务，过滤提交前记录的旧 Job。
 
@@ -219,7 +219,7 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 ### 应用归属
 
-普通应用列表固定使用 `w7panel.com/namespace=default`，保留应用类型筛选。Seller 交付到其他空间的应用按入口提供的空间和原始 release 名定位。集群级 AppGroup 的详情地址、列表选择器和批处理创建参数复用 `src/utils/appgroup.ts`。工作负载读取使用 `status.runtime.items[].namespace`。
+普通应用列表固定使用 `w7panel.com/namespace=default`，保留应用类型筛选。Seller 交付到其他空间的应用按入口提供的空间和原始 release 名定位。集群级 AppGroup 的详情地址、列表选择器和批处理创建参数复用 `src/utils/appgroup.ts`。AppGroup 只在非默认空间添加前缀，例如 `team.mysql`。资源管理页按 `w7panel.com/namespace` 标签显示和筛选 AppGroup，详情使用完整对象名。工作负载读取使用 `status.runtime.items[].namespace`。
 
 ### AppGroup 展示和编辑
 

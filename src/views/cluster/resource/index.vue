@@ -133,6 +133,7 @@
 <script>
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
+import { GROUP_NAMESPACE_LABEL } from '@/utils/appgroup';
 import axios from 'axios';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import { useNamespaceStore } from "@/store";
@@ -152,6 +153,7 @@ export default {
             selectedKeys: [],
             resourceItem: null, // active resource item
             list: [], // list data
+            listRequest: 0,
             yamlData: {
                 show: false,
                 data: {},
@@ -194,20 +196,22 @@ export default {
                     d.name,
                     d.id.replace('-'+d.label,''),
                 ]
-                this.getList();
             })
         });
     },
     watch:{
         activeNs(v){
-            if(!this.resourceItem || this.resourceItem.scope!=='Namespaced'){return}
+            if(!this.isAppGroup && this.resourceItem?.scope !== 'Namespaced'){return}
             this.$router.push({query:{...this.$route.query, namespace: v}})
-            this.getList();
+            return this.getList();
         },
         resourceItem: "getList",
     },
     components: { yamlDrawer, k8syamlDrawer, podLog, webShell },
     computed: {
+        isAppGroup(){
+            return this.resourceItem?.name === 'w7panel.com' && this.resourceItem.label === 'appgroups';
+        },
         webshelllink(){
             let token = getToken();
             return `/fp/pod-webshell?pod=${this.ws.podName}&namespace=${this.ws.namespace}&containerName=${this.ws.container}&api_token=${token}&type=`
@@ -325,22 +329,27 @@ export default {
             }else{
                 this.selectedKeys = s;
                 this.resourceItem = d.node;
-                console.log(this.selectedKeys)
                 this.$router.push({query:{
                     ...this.$route.query,
+                    namespace: this.activeNs,
                     target: encodeURIComponent(JSON.stringify(this.resourceItem))
                 }})
             }
         },
         
         getList(){
-            let v = this.resourceItem;
-            let filter = (v.scope=='Namespaced'&&this.activeNs)? `namespaces/${this.activeNs}/` : '';
+            const v = this.resourceItem;
+            if (!v) return;
+            const request = ++this.listRequest;
+            const isAppGroup = this.isAppGroup;
+            const filter = !isAppGroup && v.scope === 'Namespaced' && this.activeNs ? `namespaces/${this.activeNs}/` : '';
+            const params = isAppGroup && this.activeNs ? { labelSelector: GROUP_NAMESPACE_LABEL + '=' + this.activeNs } : undefined;
             let path = '/k8s-proxy/apis/'+v.name;
             if(v.name=="core"||v.name=="custom.metrics.k8s.io"){
                 path = "/k8s-proxy/api"
             }
-            axios.get(`${path}/${v.version}/${filter}${v.label}`,{loading:true}).then(res=>{
+            return axios.get(`${path}/${v.version}/${filter}${v.label}`,{loading:true, params}).then(res=>{
+                if (request !== this.listRequest) return;
                 let data = res?.data;
                 let list = data?.items || [];
                 list = list.map(item =>{
@@ -352,7 +361,7 @@ export default {
                         name: item.metadata.name,
                         kind: data.kind,
                         status: item?.status?.phase?.toUpperCase() || '',
-                        namespace: item.metadata?.namespace || "-",
+                        namespace: (isAppGroup ? item.metadata.labels?.[GROUP_NAMESPACE_LABEL] : item.metadata.namespace) || "-",
                         containerList: containers,
                         containerName: containers[0]?.name,
                         creattime: window.formatDate(item.metadata.creationTimestamp),

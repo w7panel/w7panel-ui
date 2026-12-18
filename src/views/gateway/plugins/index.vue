@@ -199,7 +199,7 @@
 </template>
 
 <script>
-import { getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
 import { Modal } from '@arco-design/web-vue';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { getPermission } from '@/utils/auth';
@@ -393,7 +393,7 @@ export default {
             ]);
             this.microapps = microapps;
             this.appGroupMap = Object.fromEntries(appGroups
-                .map(group=>[group?.metadata?.name, group]));
+                .map(group=>[logicalGroupName(group), group]));
             this.consoleInfo = consoleRes?.data || {};
             this.marketPlugins = marketRes;
             await Promise.all([

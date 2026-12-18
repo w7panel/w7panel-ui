@@ -113,7 +113,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupListPath } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, groupListPath } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 import { panelApi } from '@/utils/api';
@@ -199,10 +199,10 @@ export default {
                 let list = (res?.data?.items || []);
                 list.map(item=>{
                     allGroup.push({
-                        name: item.metadata.name,
+                        name: logicalGroupName(item),
                         title: getAppGroupTitle(item),
                     })
-                    allAppList[item.metadata.name] = [];
+                    allAppList[logicalGroupName(item)] = [];
                 })
                 await Promise.all(allGroup.map(async group=>{
                     const services = await this.loadServices(group.name);

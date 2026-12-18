@@ -237,7 +237,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupPath } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, groupPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import axios from 'axios';
@@ -525,7 +525,7 @@ export default {
                         namespace: si.namespace || this.namespaceActive,
                         kind: si.kind.toLowerCase() + 's',
                         ready: si.ready,
-                        group: i.metadata.name,
+                        group: logicalGroupName(i),
                     }));
                     try{
                         domain_apps = JSON.parse(getAppGroupAnnotation(i, 'domains'));
@@ -534,7 +534,7 @@ export default {
                     return {
                         title: getAppGroupTitle(i),
                         deletionTimestamp: i?.metadata?.deletionTimestamp,
-                        groupName: i.metadata.name,
+                        groupName: logicalGroupName(i),
                         namespace: this.namespaceActive,
                         icon: i?.spec?.info?.icon,
                         createTime: window.formatDate(i?.metadata?.creationTimestamp),
