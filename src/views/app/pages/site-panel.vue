@@ -9,28 +9,28 @@
                 <app-files ref="files" :is_component="true" :componentData="fileData" :compact="true" />
             </div>
             <template v-else>
-                <div class="site-panel-toolbar">
-                    <label for="site-panel-pod">容器实例</label>
-                    <a-select id="site-panel-pod" v-model="podName" style="width:300px;max-width:100%" aria-label="容器实例" placeholder="请选择容器实例">
-                        <a-option v-for="pod in pods" :key="pod.metadata.uid || pod.metadata.name" :value="pod.metadata.name">{{ pod.metadata.name }} · {{ pod.status?.phase }}</a-option>
-                    </a-select>
-                    <template v-if="view === 'terminal' && selectedPod">
-                        <label for="site-panel-container">容器</label>
-                        <a-select id="site-panel-container" v-model="container" style="width:160px" aria-label="容器">
-                            <a-option v-for="name in terminalContainers" :key="name" :value="name">{{ name }}</a-option>
-                        </a-select>
-                        <a-select v-model="shell" style="width:120px" aria-label="Shell">
-                            <a-option value="bin/sh">/bin/sh</a-option>
-                            <a-option value="bin/bash">/bin/bash</a-option>
-                        </a-select>
+                <pod-terminal v-if="view === 'terminal' && selectedPod && container" :key="terminalKey" :pod="selectedPod"
+                    :namespace="resourceNamespace" :requested-container="container" :initial-mode="$route.query.mode" fixed-container :auto-start="$route.query.mode !== 'tui'">
+                    <template #before-selectors>
+                        <pod-instance-select v-model="podName" :pods="pods" show-phase />
+                        <label>容器
+                            <a-select v-model="container" style="width:160px" @click.prevent>
+                                <a-option v-for="name in terminalContainers" :key="name" :value="name">{{ name }}</a-option>
+                            </a-select>
+                        </label>
                     </template>
-                    <a-button :loading="refreshing" @click="load">刷新实例</a-button>
-                </div>
-                <a-empty v-if="!selectedPod" :description="view === 'terminal' ? '暂无运行中的应用容器' : '暂无可查看日志的容器实例'" />
-                <div v-else-if="view === 'terminal' && container" class="site-panel-terminal">
-                    <web-shell :key="terminalKey" :show="true" :pod="podName" :namespace="resourceNamespace" :containerName="container" :type="shell" />
-                </div>
-                <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="resourceNamespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
+                    <template #actions>
+                        <a-button :loading="refreshing" @click="load">刷新实例</a-button>
+                    </template>
+                </pod-terminal>
+                <template v-else>
+                    <div class="site-panel-toolbar">
+                        <pod-instance-select v-model="podName" :pods="pods" show-phase />
+                        <a-button :loading="refreshing" @click="load">刷新实例</a-button>
+                    </div>
+                    <a-empty v-if="!selectedPod" :description="view === 'terminal' ? '暂无运行中的应用容器' : '暂无可查看日志的容器实例'" />
+                    <pod-log v-else-if="view === 'logs'" ref="log" :key="podKey" :show="logReady" mode="inline" :podName="podName" :namespace="resourceNamespace" :containers="logContainers" :container="logContainers[0] || ''" :height="logHeight" />
+                </template>
             </template>
         </template>
     </main>
@@ -38,7 +38,9 @@
 <script>
 import { groupPath } from '@/utils/appgroup';
 import AppFiles from './files.vue';
-import WebShell from '@/components/web-shell.vue';
+import PodTerminal from '@/components/pod-terminal.vue';
+import PodInstanceSelect from '@/components/pod-instance-select.vue';
+import { selectTerminalContainer } from '@/utils/pod-terminal';
 import PodLog from '@/components/pod-log.vue';
 import { k8sproxy } from '@/utils/api';
 import { resolveSiteFileTarget } from '@/utils/site-file-menu';
@@ -46,8 +48,8 @@ import { SITE_PANEL_VIEWS, sitePodSelector, sitePanelPods, siteTerminalContainer
 
 export default {
     name: 'SitePanelEmbed',
-    components: { AppFiles, WebShell, PodLog },
-    data: () => ({ loading: false, refreshing: false, loadedScope: '', error: '', fileData: null, application: null, pods: [], podName: '', container: '', shell: 'bin/sh', logReady: false, logHeight: 520, requestId: 0 }),
+    components: { AppFiles, PodTerminal, PodInstanceSelect, PodLog },
+    data: () => ({ loading: false, refreshing: false, loadedScope: '', error: '', fileData: null, application: null, pods: [], podName: '', container: '', logReady: false, logHeight: 520, requestId: 0 }),
     computed: {
         view() { return this.$route.params.view; },
         group() { return this.$route.params.group; },
@@ -59,7 +61,7 @@ export default {
         podKey() { return JSON.stringify([this.resourceNamespace, this.selectedPod?.metadata.uid || this.podName]); },
         terminalKey() {
             const status = this.selectedPod?.status?.containerStatuses?.find(item => item.name === this.container);
-            return JSON.stringify([this.podKey, this.container, status?.containerID || '', this.shell]);
+            return JSON.stringify([this.podKey, this.container, status?.containerID || '', this.$route.query.mode]);
         },
         terminalContainers() {
             return siteTerminalContainers(this.application, this.selectedPod);
@@ -69,7 +71,7 @@ export default {
     watch: {
         '$route.fullPath': { immediate: true, handler() { this.load(); } },
         podName() {
-            this.container = this.terminalContainers[0] || '';
+            if (!this.terminalContainers.includes(this.container)) this.container = this.terminalContainers[0] || '';
         },
         podKey(key) {
             this.logReady = false;
@@ -146,8 +148,13 @@ export default {
                 this.application = application;
                 this.pods = sitePanelPods(data?.items || [], view)
                     .filter(pod => view !== 'terminal' || siteTerminalContainers(application, pod).length > 0);
-                if (!this.pods.some(pod => pod.metadata.name === this.podName)) this.podName = this.pods[0]?.metadata.name || '';
-                if (!this.terminalContainers.includes(this.container)) this.container = this.terminalContainers[0] || '';
+                const requestedPod = this.$route.query.pod;
+                if (scope !== this.loadedScope || !this.pods.some(pod => pod.metadata.name === this.podName)) {
+                    this.podName = this.pods.find(pod => pod.metadata.name === requestedPod)?.metadata.name || this.pods[0]?.metadata.name || '';
+                }
+                if (scope !== this.loadedScope || !this.terminalContainers.includes(this.container)) {
+                    this.container = selectTerminalContainer(this.terminalContainers, this.$route.query.containerName) || this.terminalContainers[0] || '';
+                }
                 this.loadedScope = scope;
                 const nextLogTarget = this.logTargetKey(log);
                 if (log && previousLogTarget !== nextLogTarget) {
@@ -170,5 +177,5 @@ export default {
 };
 </script>
 <style scoped>
-.site-panel-embed{box-sizing:border-box;height:100vh;min-height:0;display:flex;flex-direction:column;gap:16px;padding:16px;background:var(--color-bg-1);overflow:hidden}.site-panel-loading{margin:auto}.site-panel-files{flex:1;min-height:0;overflow:auto}.site-panel-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;flex-shrink:0}.site-panel-terminal{flex:1;min-height:240px;background:#1f1d45;padding:20px;box-sizing: border-box;}.site-panel-embed :deep(.pod-log-inline){min-height:0;max-height:100%}
+.site-panel-embed{box-sizing:border-box;height:100vh;min-height:0;display:flex;flex-direction:column;gap:16px;padding:16px;background:var(--color-bg-1);overflow:hidden}.site-panel-loading{margin:auto}.site-panel-files{flex:1;min-height:0;overflow:auto}.site-panel-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;flex-shrink:0}.site-panel-embed :deep(.pod-log-inline){min-height:0;max-height:100%}
 </style>

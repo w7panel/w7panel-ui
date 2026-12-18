@@ -36,7 +36,8 @@ export default {
             decoder: null,
             // token: '',
             firstMessage: true,
-            resizeHandler: null,
+            resizeObserver: null,
+            reportedSize: null,
             reconnectTimer: null,
             reconnectAttempts: 0,
             maxReconnectAttempts: 5,
@@ -61,25 +62,28 @@ export default {
             if(v === false){
                 if (this.keepAliveOnHide) return;
                 this.closeSocketGracefully();
-            } else if (v === true && this.socket) {
-                this.refreshTerminalSize();
-            } else if (v === true && !this.socket) {
-                this.$nextTick(()=>{
+            } else if (v === true) {
+                this.$nextTick(() => {
+                    if (!this.show) return;
                     if (!this.term) {
                         this.initTerm();
+                    } else {
+                        this.refreshTerminalSize();
+                        this.term.focus();
                     }
-                    this.initSocket();
-                })
+                    if (!this.socket) this.initSocket();
+                });
             }
         }
     },
     beforeUnmount(){
         this.closeSocketGracefully();
-        this.term?.dispose();
-        if (this.resizeHandler) {
-            window.removeEventListener('resize', this.resizeHandler);
-            this.resizeHandler = null;
+        if (this.resizeObserver) {
+            this.resizeObserver.disconnect();
+        } else {
+            window.removeEventListener('resize', this.refreshTerminalSize);
         }
+        this.term?.dispose();
     },
     methods: {
         stopHeartbeat(){
@@ -167,7 +171,8 @@ export default {
             if (normalized === 'bin/bash') return '/bin/bash';
             return '/bin/sh';
         },
-        async initSocket(callback){
+        async initSocket(){
+            this.clearReconnectTimer();
             this.ready = false;
             this.manualClose = false;
 
@@ -184,23 +189,25 @@ export default {
             const params = new URLSearchParams();
             params.set('api-token', this.token || '');
             params.set('shell', shellPath);
-            this.socket = await createPanelWebSocket(`${baseURL.replace(/\/$/,'')}${this.socketUrl}?${params.toString()}`);
-            this.socket.onopen = () => {
+            const socket = await createPanelWebSocket(`${baseURL.replace(/\/$/,'')}${this.socketUrl}?${params.toString()}`);
+            if (this.manualClose) {
+                socket.close();
+                return;
+            }
+            this.socket = socket;
+            this.messageSocket(socket);
+            socket.onopen = () => {
+                if (this.socket !== socket) return;
                 this.socketClose = false;
+                this.reportedSize = null;
                 this.reconnectAttempts = 0;
                 this.clearReconnectTimer();
                 this.clearAbnormalDisconnectHint();
-                this.messageSocket();
-                this.colrows(this.term.rows,this.term.cols);
+                this.refreshTerminalSize();
                 this.startHeartbeat();
-            }
-
+            };
         },
         initTerm(){
-            if (this.term) {
-                this.refreshTerminalSize();
-                return;
-            }
             const term = new Terminal({
                 theme: AdventureTime,
             });
@@ -212,34 +219,28 @@ export default {
             const fitAddon = new FitAddon()
             this.xtermfit = fitAddon;
             term.loadAddon(fitAddon);
-            this.resizeHandler = () => {
-                if(this.show===false){return}
-                this.refreshTerminalSize();
-            };
-            window.addEventListener('resize', this.resizeHandler);
-            
-            term.onResize((size) => {
-                this.colrows(size.rows, size.cols);
-            });
-            term.focus();
             this.term = term;
+            if (typeof ResizeObserver !== 'undefined') {
+                this.resizeObserver = new ResizeObserver(this.refreshTerminalSize);
+                this.resizeObserver.observe(this.$refs.terminal);
+            } else {
+                window.addEventListener('resize', this.refreshTerminalSize);
+            }
             this.refreshTerminalSize();
-            
+            term.focus();
         },
         refreshTerminalSize(){
-            this.$nextTick(() => {
-                window.requestAnimationFrame(() => {
-                    if (!this.term || !this.xtermfit || this.show === false) return;
-                    const el = this.$refs["terminal"];
-                    if (!el || !el.offsetWidth || !el.offsetHeight) return;
-                    try {
-                        this.xtermfit.fit();
-                        this.term.focus();
-                    } catch (e) {
-                        console.error(e);
-                    }
-                });
-            });
+            const el = this.$refs.terminal;
+            if (!el?.clientWidth || !el.clientHeight || this.show === false) return;
+
+            this.xtermfit.fit();
+            if (this.socketClose || this.socket?.readyState !== WebSocket.OPEN) return;
+
+            const { rows, cols } = this.term;
+            const size = `${rows}:${cols}`;
+            if (this.reportedSize === size) return;
+            this.colrows(rows, cols);
+            this.reportedSize = size;
         },
         colrows(rows,cols){
             const buffer = new ArrayBuffer(4); // 2 bytes per number, total 4 bytes  
@@ -252,8 +253,9 @@ export default {
             if(!this.socket || this.socketClose || this.socket.readyState !== WebSocket.OPEN){return}
             this.socket.send(message);
         },
-        messageSocket() {
-            this.socket.onmessage = (res) => {
+        messageSocket(socket) {
+            socket.onmessage = (res) => {
+                if (this.socket !== socket) return;
                 let data = res?.data;
                 this.ready = true;
                 this.term.write(data);
@@ -264,7 +266,8 @@ export default {
                 }
                 return;
             }
-            this.socket.onclose = ()=>{
+            socket.onclose = ()=>{
+                if (this.socket !== socket) return;
                 console.log('socket close')
                 this.stopHeartbeat();
                 this.socketClose = true;
@@ -275,7 +278,8 @@ export default {
                     this.scheduleReconnect();
                 }
             };
-            this.socket.onerror = ()=>{
+            socket.onerror = ()=>{
+                if (this.socket !== socket) return;
                 console.log('socket error')
                 this.stopHeartbeat();
                 this.socketClose = true;

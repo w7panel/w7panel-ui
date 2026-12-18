@@ -62,6 +62,7 @@ src/views/app/*
 !src/views/app/pages/
 src/views/app/pages/*
 !src/views/app/pages/site-panel.vue
+!src/views/app/pages/files-route.vue
 !src/components/install-domain-groups.vue
 !src/router/
 !src/router/routes/
@@ -77,6 +78,7 @@ src/views/app/pages/*
 !scripts/site-panel-auth-refresh.test.cjs
 !scripts/site-panel-lifecycle.test.cjs
 !scripts/pod-log-inline-resize.test.cjs
+!scripts/webshell-resize.test.cjs
 !src/utils/app-install-resources.ts
 !scripts/app-install-resources.test.cjs
 
@@ -114,3 +116,10 @@ src/views/app/pages/*
 src/api/*
 !src/api/rvproxy.ts
 !scripts/rvproxy.test.cjs
+
+# Pod terminal modes and isolated regression tests.
+!src/components/pod-cli-tabs.vue
+!src/components/pod-instance-select.vue
+!src/components/pod-terminal.vue
+!src/utils/pod-terminal.ts
+!scripts/pod-terminal.test.cjs

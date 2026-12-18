@@ -71,6 +71,10 @@
                                     <template #icon><icon-apps /></template>
                                     应用详情
                                 </a-menu-item>
+                                <a-menu-item v-if="mainFileApp" key="app-detail-files" class="app-detail-native-menu-item">
+                                    <template #icon><icon-folder /></template>
+                                    文件管理
+                                </a-menu-item>
                                 <a-menu-item key="group-helm-domain" class="app-detail-native-menu-item">
                                     <template #icon><icon-cloud /></template>
                                     域名管理
@@ -110,6 +114,10 @@
                                     运行状态
                                 </a-menu-item>
                             </template>
+                            <a-menu-item v-if="webshell" key="app-detail-pod-webshell" class="app-detail-native-menu-item">
+                                <template #icon><icon-code-square /></template>
+                                终端命令
+                            </a-menu-item>
                         </template>
                     </a-menu>
                 </div>
@@ -173,7 +181,7 @@
                 </a-tabs>
                 <div ref="nativeContentScroller" class="bg-white routerviewbox fc" >
                     <router-view v-if="$route.name=='app-detail-micro'" :url="appLocation" :data="data" @refresh="dataDetail" />
-                    <router-view v-else-if="nativePageData||isHelmPage" v-bind="isSiteFilesPage ? {compact: true} : {}" :key="nativeFileResourceKey || undefined" :data="nativePageData" :identifie="identifie" :appList="applist" :title="title" @refresh="dataDetail" @group-info-saved="applyGroupInfo" @editApp="openForm()"/>
+                    <router-view v-else-if="nativePageData||isHelmPage" v-bind="isSiteFilesPage ? {compact: true} : {}" :key="nativeWorkloadKey || undefined" :data="nativePageData" :identifie="identifie" :appList="applist" :title="title" @refresh="dataDetail" @group-info-saved="applyGroupInfo" @editApp="openForm()"/>
                 </div>
                 </a-layout-content>
             </a-layout>
@@ -208,7 +216,7 @@ import { k8sproxy } from '@/utils/api';
 import { useAppStore,useNamespaceStore,useLoadingStore } from '@/store';
 import formDrawer from '@/views/app/pages/form-drawer.vue';
 import { bus, startApp, destroyApp } from "wujie";
-import { getPermission,getFileEditor ,getToken,getK8sinfo} from '@/utils/auth';
+import { getPermission,getFileEditor,getWebshell,getToken,getK8sinfo} from '@/utils/auth';
 import wujieModals from '@/components/wujie-modals.vue';
 import MicroCookieGuide from '@/components/micro-cookie-guide.vue';
 import { getWujieRoutePrefix, normalizeWujieSyncRoute, normalizeWujieNavigationRoute, joinWujieUrlRoute } from '@/utils/wujie-route';
@@ -317,6 +325,7 @@ export default {
             extra: {},
             permission: [],
             fileeditor: '',
+            webshell: false,
 
             hasThirdpartyCd: false,
             microApp: null,
@@ -402,12 +411,12 @@ export default {
         '$route.params.id'(){
             this.syncActiveAppTitle();
         },
-        nativeFileResourceKey(value, previous){
+        nativeWorkloadKey(value, previous){
             if(!value || !previous || value === previous){ return; }
             this.data = null;
             this.appname = this.$route.params.kind + this.$route.params.id;
             // Route-name changes already reload via getData. This handles
-            // changing workloads while Vue Router stays on the files route.
+            // changing workloads while Vue Router stays on the same route.
             this.dataDetail().catch(()=>{});
         },
         '$route.query.showMenu'(){
@@ -435,6 +444,7 @@ export default {
     async created(){
         this.permission = getPermission() || [];
         this.fileeditor = getFileEditor() == 'true';
+        this.webshell = getWebshell() === 'true';
         this.userRole = getK8sinfo()?.['w7.cc/role'] || '';
         this.selectMenu = [this.$route.meta.routekey]
         this.namespaceActive = useNamespaceStore().namespace;
@@ -467,12 +477,12 @@ export default {
         isSiteFilesPage(){
             return !!getSiteFilesMenu(this.$route, this.getFlatMicroMenus());
         },
-        nativeFileResourceKey(){
-            if(this.$route.name !== 'app-detail-files'){ return ''; }
+        nativeWorkloadKey(){
+            if(!['app-detail-files', 'app-detail-pod', 'app-detail-pod-webshell'].includes(this.$route.name)){ return ''; }
             return JSON.stringify([this.entryGroup, this.$route.params.kind, this.$route.params.id, this.$route.query.resourceNamespace]);
         },
         nativePageData(){
-            if(!this.nativeFileResourceKey){ return this.data; }
+            if(!this.nativeWorkloadKey){ return this.data; }
             const {kind, id} = this.$route.params;
             const resource = this.data;
             if(resource?.metadata?.name !== id || `${resource?.kind?.toLowerCase()}s` !== kind){ return null; }
@@ -488,6 +498,11 @@ export default {
         },
         entryGroup(){
             return this.group || this.$route.params.group || '';
+        },
+        mainFileApp(){
+            return this.fileeditor && this.applist.find(item=>
+                !item.isHelm && item.groupName === this.entryGroup && item.kind && item.name
+            );
         },
         isTopAppEntry(){
             return this.$route.name === 'topapp-micro' || this.$route.name === 'topapp-direct';
@@ -673,6 +688,15 @@ export default {
                 this.enterApplicationManager();
             }else if(this.findMenu(value)){
                 this.handelMicroMenu(value);
+            }else if(value==='app-detail-files' && (!this.$route.params.kind || !this.$route.params.id)){
+                const app = this.mainFileApp;
+                if(app){
+                    this.$router.push({
+                        name: value,
+                        params: {group: this.entryGroup, kind: app.kind, id: app.name},
+                        query: {namespace: this.namespaceActive, resourceNamespace: app.namespace},
+                    });
+                }
             }else{
                 this.changeKey(value);
             }
@@ -2210,18 +2234,32 @@ export default {
         },
         changeKey(val){
             let params = this.$route.params;
+            let resourceNamespace = this.$route.query?.resourceNamespace;
             if(val == 'group-app-direct'){
                 params = {group: this.$route.params.group};
             }else if(val.startsWith('app-detail-') && (!params.kind || !params.id)){
-                const app = this.applist.find(item=>!item.isHelm && item.key==this.appname)
+                const group = this.$route.params.group;
+                const main = val === 'app-detail-pod-webshell' && this.applist.find(item=>item.kind === 'deployments' && item.name === group);
+                const app = main || this.applist.find(item=>!item.isHelm && item.key==this.appname)
                     || this.applist.find(item=>!item.isHelm && item.kind && item.name);
+                if(!app && val === 'app-detail-pod-webshell'){
+                    this.selectMenu = [this.$route.meta.routekey];
+                    this.$message.warning('暂无可打开终端的应用');
+                    return;
+                }
+                resourceNamespace = app?.namespace;
                 params = {
                     group: this.$route.params.group,
                     kind: app?.kind,
                     id: app?.name,
                 };
             }
-            this.$router.push({name:val, params, query:{namespace:this.namespaceActive,resourceNamespace:this.$route.query.resourceNamespace}});
+            this.$router.push({
+                name: val,
+                params,
+                query: {namespace: this.namespaceActive, resourceNamespace},
+                state: val === 'app-detail-pod-webshell' && this.webshell ? {podTerminalLaunch: performance.timeOrigin} : undefined,
+            });
         },
         toCopy(){
             if(!this.copying){

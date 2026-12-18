@@ -377,8 +377,8 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                         name: 'app-detail-pod-webshell',
                         component: () => import('@/views/app/pages/pod-webshell.vue'),
                         meta: {
-                            locale: 'webshell',
-                            routekey: 'app-detail-pod',
+                            locale: '终端命令',
+                            routekey: 'app-detail-pod-webshell',
                             hideInMenu: true,
                             requiresAuth: true,
                             roles: ['*'],
@@ -423,7 +423,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                     {
                         path:'files',
                         name: 'app-detail-files',
-                        component: () => import('@/views/app/pages/files.vue'),
+                        component: () => import('@/views/app/pages/files-route.vue'),
                         meta: {
                             locale: '文件管理',
                             routekey:'app-detail-files',
@@ -435,7 +435,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                     {
                         path:'files2',
                         name: 'app-detail-files2',
-                        component: () => import('@/views/app/pages/files.vue'),
+                        component: () => import('@/views/app/pages/files-route.vue'),
                         meta: {
                             locale: '文件管理',
                             routekey:'app-detail-files2',

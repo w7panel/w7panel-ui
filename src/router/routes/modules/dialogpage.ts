@@ -10,7 +10,7 @@ const DASHBOARD = [
     {
         path: '/dialog/appgroup/:group/:kind?/:id/files',
         name: 'dialog-files',
-        component: () => import('@/views/app/pages/files.vue'),
+        component: () => import('@/views/app/pages/files-route.vue'),
         meta: {
             hideInMenu: true,
             requiresAuth: true,

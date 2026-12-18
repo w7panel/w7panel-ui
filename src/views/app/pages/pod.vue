@@ -103,7 +103,7 @@
                     </a-table-column> -->
                     <a-table-column title="操作">
                         <template #cell="{ record }">
-                            <div class="nowrap">
+                            <div class="pod-row-actions">
                                 <a-tooltip v-if="debug" content="yaml">
                                     <span class="opt-icon" @click="openYaml(record)">
                                         <icon-code />
@@ -114,11 +114,21 @@
                                         <icon-file />
                                     </span>
                                 </a-tooltip>
-                                 <!-- v-if="permission.includes('terminal')" -->
-                                <a-tooltip v-if="webshell=='true'" content="webshell">
-                                    <span class="opt-icon" @click="openWs(record)" :style="{opacity:record?.status?.toUpperCase()!='RUNNING'?0.5:1}">
-                                        <icon-code-square />
-                                    </span>
+                                <a-tooltip v-if="webshell === 'true'" content="终端命令">
+                                    <a-button class="pod-terminal-action" type="text" size="mini" aria-label="终端命令" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'cli')">
+                                        <template #icon><icon-code-square /></template>
+                                    </a-button>
+                                </a-tooltip>
+                                <a-tooltip v-if="webshell === 'true' && record.tui" content="终端 TUI 交互">
+                                    <a-button class="pod-terminal-action" type="text" size="mini" aria-label="终端 TUI 交互" :disabled="record.status !== 'RUNNING'" @click="openWs(record, 'tui')">
+                                        <template #icon>
+                                            <svg class="arco-icon arco-icon-code-square" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="butt" stroke-linejoin="miter" aria-hidden="true">
+                                                <path d="M23.071 17 16 24.071l7.071 7.071m9.001-14.624-4.14 15.454" />
+                                                <path d="M32 6H9a1 1 0 0 0-1 1v34a1 1 0 0 0 1 1h30a1 1 0 0 0 1-1V14" />
+                                                <path d="M34 8h8M38 4v8" />
+                                            </svg>
+                                        </template>
+                                    </a-button>
                                 </a-tooltip>
                                 <a-popconfirm content="是否确定销毁容器并重建" @ok="deleteRow(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                     <a-tooltip content="销毁重建">
@@ -236,45 +246,6 @@
                 <div id="term"></div>
             </div>
         </a-modal> -->
-        <!-- @ok="openWebshell" -->
-        <a-modal title="webshell" v-model:visible="ws.dialog" width="500px"  @cancel="ws.dialog = false;" top="10vh" :popup-container="$popupContainer">
-            <template #title>webshell</template>
-            <div style="margin-top:-10px;">
-                <a-form :model="ws">
-                    <a-form-item label="Shell环境">
-                        <a-select v-model="ws.type" size="large" style="width:400px;" @change="ws.getLink" placeholder="请选择">
-                            <a-option label="bin/sh" value="bin/sh"></a-option>
-                            <a-option label="bin/bash" value="bin/bash"></a-option>
-                        </a-select>
-                    </a-form-item>
-                    <a-form-item label="容器">
-                        <a-select v-model="ws.container" size="large" style="width:400px;" @change="ws.getLink" placeholder="请选择">
-                            <a-option v-for="item in ws.containers" :key="item.name" :label="item.name" :value="item.name"></a-option>
-                        </a-select>
-                    </a-form-item>
-                </a-form>
-            </div>
-            <template #footer>
-                <a-button size="small" @click="ws.dialog=false;">取消</a-button>
-                <a :href="webshelllink" target="_blank" class="ml-10">
-                    <a-button size="small" type="primary" @click="ws.dialog=false;">确定</a-button>
-                </a>
-                <!-- <a-button v-if="inMicro" :href="webshelllink" target="_blank" size="small" type="primary" @click="ws.dialog=false;">确定</a-button> -->
-                <!-- <a-button v-else size="small" type="primary" @click="openWebshell">确定</a-button> -->
-            </template>
-        </a-modal>
-
-        <a-modal title="webshell" v-model:visible="wsd.show" width="1000px" :mask-closable="false" top="10vh" :footer="false" :popup-container="$popupContainer">
-            <template #title>webshell</template>
-            <web-shell
-                v-if="wsd.show"
-                :type="ws.type" 
-                :pod="wsd.pod"
-                :namespace="wsd.namespace"
-                :containerName="wsd.containerName"
-            ></web-shell>
-        </a-modal>
-
         <!-- <a-drawer :width="740" title="监控" :visible="charts.show" @cancel="charts.show=false;" :footer="false" :popup-container="$popupContainer">
             <pods-charts v-if="charts.show" :list="selectedKeys"></pods-charts>
         </a-drawer> -->
@@ -293,7 +264,8 @@ import yamlDrawer from '@/components/yaml-drawer.vue';
 // import '@xterm/xterm/css/xterm.css';
 // import { FitAddon } from '@xterm/addon-fit';
 
-import webShell from "@/components/web-shell.vue";
+import { TUI_ANNOTATION } from '@/utils/pod-terminal';
+import { sitePodSelector } from '@/utils/site-panel';
 import podsCharts from '@/components/pods-charts.vue';
 import podLog from '@/components/pod-log.vue';
 import { getToken,getUserInfo } from '@/utils/auth';
@@ -305,7 +277,6 @@ export default {
     props: ['data','title'],
     data(){
         return {
-            webshelllink: "",
             expandable: {
                 title: '展开/收起',
                 width: 80,
@@ -335,17 +306,6 @@ export default {
             //     fullscreen: false,
             //     containerList: [],
             // },
-            ws: {
-                dialog: false,
-                type: 'bin/sh',
-                row: {},
-            },
-            wsd: {
-                show: false,
-                pod: '',
-                namespace: '',
-                containerName: '',
-            },
             eventLs: [],
             eventWatch: true,
             
@@ -376,7 +336,7 @@ export default {
         this.webshell = getWebshell();
         this.permission = getPermission() || [];
         this.debug = getUserInfo()?.['w7.cc/debug']=='true';
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.userInfo = getUserInfo();
         this.getList();
     },
@@ -392,7 +352,7 @@ export default {
         this.stopRequestStatus();
         this.stopWatch();
     },
-    components: {yamlDrawer,webShell,podsCharts,podLog},
+    components: {yamlDrawer,podsCharts,podLog},
     methods: {
         onekeyCopy(text){
             var textarea = document.createElement('textarea');
@@ -453,8 +413,17 @@ export default {
                 this.loading = false;
                 return;
             }
-            let selector = this.data?.spec?.selector?.matchLabels || {};
-            let label = Object.keys(selector).map(key=>`${key}=${selector[key]}`).join(',');
+            let label;
+            try {
+                label = sitePodSelector(this.data);
+            } catch (error) {
+                this.stopWatch();
+                this.list = [];
+                this.nativeList = [];
+                this.loading = false;
+                this.$message.error(error.message);
+                return;
+            }
             if(this.watchController && this.watchLabel === label){
                 return;
             }
@@ -625,6 +594,7 @@ export default {
                 initContainers: item?.spec?.initContainers || [],
                 containerStatuses: containerStatuses,
                 containerName: item?.spec?.containers?.[0]?.name,
+                tui: Object.prototype.hasOwnProperty.call(item?.metadata?.annotations ?? {}, TUI_ANNOTATION),
                 creationTimestamp: window.formatDate(item?.metadata?.creationTimestamp),
                 hostIp: item?.status?.hostIP,
                 podIps: podips.join(' , '),
@@ -842,34 +812,21 @@ export default {
         //         this.openDialog();
         //     })
         // },
-        openWs(row){
-            if(row?.status?.toUpperCase()!='RUNNING'){return;}
-            this.ws.row = row;
-            this.ws.dialog = true;
-            this.ws.container = row.containerName;
-            this.ws.containers = (row?.containers||[]).concat(row?.initContainers||[]);
-            this.ws.getLink = ()=>{
-                if(this.inMicro){
-                    let token = getToken();
-                    this.webshelllink = window.microApp?.getData()?.originUrl || '';
-                    this.webshelllink = this.webshelllink.replace(/\/$/,'') + `/fp/pod-webshell?type=${this.ws.type}&pod=${row.name}&namespace=${row.namespace}&containerName=${this.ws.container}&api_token=${token}`;
-                }else{
-                    this.webshelllink = `/fp/pod-webshell?pod=${row.name}&namespace=${row.namespace}&containerName=${this.ws.container}&type=${this.ws.type}`;
-                }
+        openWs(row, mode){
+            if (row.status !== 'RUNNING' || this.webshell !== 'true') return;
+            const resourceNamespace = row.namespace || this.namespaceActive;
+            const namespace = this.$route.query?.namespace || resourceNamespace;
+            const query = { namespace, pod: row.name };
+            if (resourceNamespace !== namespace || this.$route.query?.resourceNamespace) {
+                query.resourceNamespace = resourceNamespace;
             }
-            this.ws.getLink();
+            return this.$router.push({
+                name: 'app-detail-pod-webshell',
+                params: this.$route.params,
+                query,
+                state: { podTerminalLaunch: performance.timeOrigin, podTerminalMode: mode },
+            });
         },
-        // openWebshell(){
-        //     this.ws.dialog = false;
-        //     let row = this.ws.row;
-
-        //     this.wsd = {
-        //         show: !this.inMicro,
-        //         pod:row.name,
-        //         namespace: row.namespace,
-        //         containerName: row.containerName,
-        //     };
-        // },
         getEvents(row){
             this.eventLs = [];
             this.stopRequestStatus();
@@ -979,4 +936,10 @@ export default {
 .app-pod-table .arco-table-tr-expand>.arco-table-td{padding:10px; background:var(--color-bg-2);}
 .app-pod-table .arco-table-tr-expand:hover>.arco-table-td{background:var(--color-bg-2)!important;}
 .app-pod-table .arco-table-expand-btn{width:auto; height:auto; border: 0; outline: 0;}
+</style>
+
+<style scoped>
+.pod-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.pod-row-actions > .opt-icon { margin-left: 0; }
+.pod-terminal-action { flex: none; font-size: 16px; }
 </style>
