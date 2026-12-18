@@ -207,6 +207,39 @@ test('task list excludes CronJob execution Jobs but retains logical tasks', () =
   assert.deepEqual(model.taskRows([{ metadata: { ...annotated, name: 'cron' } }], 'cronjobs').map((item) => item.name), ['cron']);
 });
 
+test('Helm tasks use the same namespace, explicit group and installation marker as admission', async () => {
+  global.window = { formatDate: () => '' };
+  const { model, errors } = pageModel();
+  model.selectedName = 'batch';
+  const resource = (name, extra = {}) => ({
+    metadata: { name, namespace: 'default', uid: name, annotations: { 'meta.helm.sh/release-name': 'batch', ...extra } },
+  });
+  const items = [
+    resource('worker'),
+    resource('install', { 'w7panel.com/skip-appgroup-scheduling': 'true' }),
+    resource('foreign', { 'meta.helm.sh/release-namespace': 'other' }),
+    resource('elsewhere', { 'w7panel.com/group-name': 'other' }),
+    resource('explicit', { 'meta.helm.sh/release-name': 'other', 'w7panel.com/group-name': 'batch' }),
+  ];
+  for (const type of ['jobs', 'cronjobs']) {
+    model.tasks = model.taskRows(items, type);
+    assert.deepEqual(component.computed.resources.call(model).map(row => row.name), ['worker', 'explicit']);
+  }
+  const web = { ...resource('web'), kind: 'Deployment', apiVersion: 'apps/v1' };
+  model.yamlData = { data: web, editable: true, path: '/web' };
+  await model.saveResourceYaml(structuredClone(web));
+  assert.equal(requestPath, '/web');
+  assert.equal(saved.metadata.annotations['w7panel.com/group-name'], undefined);
+  assert.deepEqual(errors, []);
+  assert.equal(groupsApi.getSchedulingGroup({ ...web, kind: 'Service' }, 'default'), '');
+  const template = { metadata: { annotations: { 'w7panel.com/group-name': 'batch' } } };
+  const job = { spec: { template } };
+  assert.equal(groupsApi.getSchedulingGroup(job, 'default', 'Deployment'), 'batch');
+  assert.equal(groupsApi.getSchedulingGroup({ spec: { jobTemplate: job } }, 'default', 'CronJob'), 'batch');
+  assert.equal(groupsApi.getSchedulingGroup({ ...web, spec: job.spec }, 'default'), 'batch');
+  assert.equal(groupsApi.getSchedulingGroup({ ...items[1], spec: job.spec }, 'default', 'Job'), '');
+});
+
 test('group page shows measured usage and opens observed Pod YAML', () => {
   const { model } = pageModel();
   const current = group({ resourceLimits: { coveredResources: ['cpu'], resources: { cpu: '1' } } });
@@ -398,7 +431,7 @@ test('list category stays fixed while dependency checks include mixed groups', a
   const app = {metadata:{name:'normal',uid:'app-id'}};
   batch.metadata.uid = 'mixed-id';
   batch.spec.dependencies = [{name:'normal'}];
-  batch.status = {items:[{kind:'Deployment'}],scheduling:{items:[{kind:'Job'}]}};
+  batch.status = {runtime:{items:[{kind:'Deployment'}]},scheduling:{items:[{kind:'Job'}]}};
   app.status = {scheduling:{items:[{kind:'Job'}]}};
   const deleted = [];
   const client = {
@@ -430,4 +463,129 @@ test('scheduled task deletion is scoped to the displayed Job or CronJob UID', as
     assert.equal(requestPath, '/apis/batch/v1/namespaces/team/'+type+'/demo');
     assert.equal(deleteOptions.data.preconditions.uid, type+'-id');
   }
+});
+
+test('running a Job again retains application resources and discards the old controller and pause state', async () => {
+  const group = 'w7panel.com/group-name';
+  const labels = { [group]: 'suite', 'w7.cc/job-source': 'appgroup' };
+  const generated = { 'controller-uid': 'u', 'batch.kubernetes.io/controller-uid': 'u', 'job-name': 'old', 'batch.kubernetes.io/job-name': 'old' };
+  const annotations = { [group]: 'suite', 'kubernetes.io/ingress-bandwidth': '1M', 'sysrunc.io/rootfs-disk-size': '512Mi' };
+  const old = {
+    metadata: { name: 'old', uid: 'u', resourceVersion: '23', managedFields: [], labels: { ...labels, ...generated },
+      annotations: { [group]: 'suite', 'w7panel.com/desired-suspend': 'true', 'addon.w7panel.com/resume': '{"0":true}' } },
+    spec: { selector: {}, manualSelector: true, suspend: true, parallelism: 2,
+      template: { metadata: { labels: { ...labels, ...generated }, annotations }, spec: { containers: [{ image: 'example', resources: { limits: { cpu: '1' } } }] } } },
+    status: { succeeded: 1 },
+  };
+  let copy;
+  const view = vueMethods('views/app/cronjob/cronjob', {
+    get: async () => ({ data: old }),
+    post: async (url, body) => {
+      assert.equal(url, '/apis/batch/v1/namespaces/team/jobs');
+      copy = body;
+    },
+  });
+  view.createName = () => 'new';
+  await view.copyJob({ name: 'old' });
+  assert.deepEqual(copy.metadata, { name: 'new', namespace: 'team', labels, annotations: { [group]: 'suite' } });
+  assert.deepEqual(copy.spec.template.metadata, { labels, annotations });
+  assert.deepEqual(copy.spec.template.spec, old.spec.template.spec);
+  assert.equal(copy.spec.suspend, false);
+  assert.equal(copy.spec.parallelism, 2);
+  assert.equal(copy.spec.selector, undefined);
+  assert.equal(copy.spec.manualSelector, undefined);
+  assert.equal(copy.status, undefined);
+  assert.equal(old.metadata.labels['job-name'], 'old');
+  const form = vueMethods('views/app/cronjob/cronjob-drawer', api);
+  form.id = 'old';
+  form.data = old;
+  form.form.runtype = '2';
+  form.$refs = { appformcontainer: { formToData: () => old.spec.template.spec } };
+  assert.deepEqual(form.formTodata().spec.template.metadata, { labels, annotations });
+});
+
+test('only new tasks in the resource group form opt in to same-node placement', () => {
+  const key = 'w7panel.com/group-name';
+  for (const runtype of ['1', '2']) {
+    const drawer = vueMethods('views/app/cronjob/cronjob-drawer', api);
+    drawer.form.runtype = runtype;
+    drawer.group = 'suite';
+    const template = item => (item.spec.jobTemplate?.spec || item.spec).template;
+    const inputs = { containers: [{ image: 'demo' }] };
+    drawer.$refs = { appformcontainer: { formToData: () => inputs } };
+    drawer.placementStrategy = 'spread';
+    const spread = template(drawer.formTodata());
+    assert.equal(spread.spec.affinity, undefined);
+    assert.equal(spread.metadata.labels[key], undefined);
+    drawer.placementStrategy = 'binpack';
+    const task = drawer.formTodata();
+    const pod = template(task);
+    const rule = { labelSelector: { matchLabels: { [key]: 'suite' } }, topologyKey: 'kubernetes.io/hostname' };
+    assert.equal(pod.metadata.labels[key], 'suite');
+    assert.deepEqual(pod.spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution, [rule]);
+    inputs.saveSelectContainerLabels = [{ app: 'db' }];
+    const terms = template(drawer.formTodata()).spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution;
+    assert.deepEqual(terms.map(term => term.labelSelector.matchLabels), [{ app: 'db' }, { [key]: 'suite' }]);
+    delete inputs.saveSelectContainerLabels;
+    drawer.id = 'saved';
+    drawer.data = task;
+    assert.deepEqual(template(drawer.formTodata()).spec.affinity, pod.spec.affinity);
+    drawer.id = '';
+    drawer.group = '';
+    assert.equal(template(drawer.formTodata()).spec.affinity, undefined);
+  }
+});
+
+test('editing a CronJob title preserves concurrency, scheduling and Job settings', () => {
+  const drawer = vueMethods('views/app/cronjob/cronjob-drawer', api);
+  const spec = {
+    containers: [{name:'worker', image:'worker'}], restartPolicy: 'OnFailure', serviceAccountName: 'runner',
+    nodeSelector: {pool:'compute'}, tolerations: [{key:'worker', operator:'Exists'}],
+    imagePullSecrets: [{name:'private'}], volumes: [{name:'cache', emptyDir:{}}],
+  };
+  const original = { parallelism: 4, completions: 8, backoffLimit: 1, template: {spec} };
+  drawer.id = 'nightly';
+  drawer.form.runtype = '1';
+  drawer.form.title = 'updated';
+  drawer.form.schedule = '0 12 * * *';
+  drawer.data = { metadata:{name:drawer.id},spec:{concurrencyPolicy:'Forbid',jobTemplate:{
+    metadata:{labels:{searchJob:'search',origin:'test'}, annotations:{custom:'yes'}},spec: original,
+  }}};
+  drawer.$refs = {appformcontainer:{formToData:()=>({containers:spec.containers})}};
+  const result = drawer.formTodata();
+  assert.equal(result.spec.concurrencyPolicy, 'Forbid');
+  const template = result.spec.jobTemplate;
+  assert.equal(template.metadata.labels.origin, 'test');
+  assert.equal(template.metadata.annotations.custom, 'yes');
+  assert.equal(template.metadata.annotations.title, 'updated');
+  assert.equal(template.spec.parallelism, 4);
+  assert.equal(template.spec.completions, 8);
+  assert.equal(template.spec.backoffLimit, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(template.spec.template.spec)), spec);
+});
+
+test('manual CronJob runs use clean identities and retain the Job template', async () => {
+  const name = 'w7panel.com/group-name';
+  const cron = {
+    metadata:{uid:'old',annotations:{[name]:'suite','addon.w7panel.com/resume':'{}'}},
+    spec:{jobTemplate:{metadata:{labels:{searchJob:'keep'},annotations:{'w7panel.com/desired-suspend':'true'}},
+      spec:{parallelism:3,template:{spec:{containers:[{image:'backup'}]}}}}},
+  };
+  let job;
+  const view = vueMethods('views/app/cronjob/cronjob',{get:async()=>({data:cron}),post:async(_,body)=>{job=body;}});
+  view.createName = ()=>'run';
+  await view.exeOnce({name:'backup'});
+  assert.deepEqual(job.metadata.annotations,{[name]:'suite'});
+  assert.equal(job.metadata.uid,undefined);
+  assert.equal(job.metadata.labels.searchJob,'keep');
+  assert.equal(job.spec.parallelism,3);
+  assert.equal(job.spec.suspend,false);
+});
+
+test('queue indicator requires coverage and an enabled strategy', () => {
+  const {model} = pageModel();
+  const resourceLimits = {coveredResources:['pods']};
+  assert.equal(model.queueingLabel({resourceLimits}), '已开启');
+  assert.equal(model.queueingLabel({queueingStrategy:'Disabled',resourceLimits}), '已关闭');
+  assert.equal(model.queueingLabel({resourceLimits:{coveredResources:[]}}), '未设置配额');
 });

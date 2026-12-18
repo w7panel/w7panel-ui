@@ -518,7 +518,7 @@ export default {
                 const list = groups.map(i=>{
                     
                     let domain_apps = [];
-                    let statusItem = filterAppGroupWorkloadItems(i?.status?.items || []);
+                    let statusItem = filterAppGroupWorkloadItems(i?.status?.runtime?.items || []);
                     let childrenApp = statusItem.map(si=>({
                         title: si.title||si.name,
                         name: si.name,
@@ -539,8 +539,8 @@ export default {
                         icon: i?.spec?.info?.icon,
                         createTime: window.formatDate(i?.metadata?.creationTimestamp),
                         creationTimestamp: new Date(i?.metadata?.creationTimestamp || 0).getTime(),
-                        status: i.status?.isZeroReplicas? 0 : (i.status?.ready? 1 : 2),
-                        deployStatus: i.status?.deployStatus,
+                        status: i.status?.runtime?.isZeroReplicas? 0 : (i.status?.runtime?.ready? 1 : 2),
+                        deployStatus: i.status?.install?.phase,
                         zpkurl: i?.spec?.install?.zpkUrl || '',
                         isHelm: i?.spec?.install?.isHelm,
                         releaseName: '',

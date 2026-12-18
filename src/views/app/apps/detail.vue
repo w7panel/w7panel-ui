@@ -1978,7 +1978,7 @@ export default {
             if(status==1){return;}
             this.watchInterval = setInterval(()=>{
                 k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group)).then(async res=>{
-                    let items = filterAppGroupWorkloadItems(res?.data?.status?.items || []);
+                    let items = filterAppGroupWorkloadItems(res?.data?.status?.runtime?.items || []);
                     let status = 1;
                     for(let i in items){
                         let kind = items[i]?.kind?.toLowerCase() + 's';
@@ -1999,7 +1999,7 @@ export default {
             let helmTab = [];
             let list = [];
             
-            let items = filterAppGroupWorkloadItems(data?.status?.items || []);
+            let items = filterAppGroupWorkloadItems(data?.status?.runtime?.items || []);
             if(data?.spec?.install?.isHelm){
                 helmTab.push({
                     title: getAppGroupTitle(data) + '资源概览',

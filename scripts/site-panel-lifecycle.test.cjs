@@ -40,7 +40,7 @@ function mountPanel(view) {
     const state = { pods: [pod()], requests: [], blocked: null, exits: [], closes: 0, streams: 0, aborts: 0 };
     const api = { async get(url) {
         state.requests.push(url);
-        if (url.includes('/appgroups/')) return { data: { status: { items: [{ kind: 'Deployment', name: url.split('/').pop().replace(/^w7ns\.tenant\./, '') }] } } };
+        if (url.includes('/appgroups/')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: url.split('/').pop().replace(/^w7ns\.tenant\./, '') }] } } } };
         if (url.includes('/deployments/')) return { data: { spec: { selector: { matchLabels: { app: 'site' } }, template: { spec: { containers: [{ name: 'web' }, { name: 'sidecar' }] } } } } };
         if (url.endsWith('/pods')) {
             const block = state.blocked;

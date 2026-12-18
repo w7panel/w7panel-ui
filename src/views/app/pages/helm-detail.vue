@@ -6,8 +6,8 @@
                 {{ getAppGroupTitle(appGroup) }}
                 <a-button v-if="canEditInfo" size="small" class="ml-10" @click="editInfo = {...appGroup.spec.info}; showInfoEditor = true">编辑</a-button>
             </a-form-item>
-            <a-form-item label="当前版本" style="margin-bottom:0;">{{ appGroup.status?.version || '-' }}</a-form-item>
-            <a-form-item v-if="appGroup.spec.install?.version && appGroup.spec.install.version !== appGroup.status?.version" label="目标版本" style="margin-bottom:0;">
+            <a-form-item label="当前版本" style="margin-bottom:0;">{{ appGroup.status?.install?.version || '-' }}</a-form-item>
+            <a-form-item v-if="appGroup.spec.install?.version && appGroup.spec.install.version !== appGroup.status?.install?.version" label="目标版本" style="margin-bottom:0;">
                 {{ appGroup.spec.install.version }}
             </a-form-item>
             <a-form-item label="描述" style="margin-bottom:0;">{{ appGroup.spec.info.description || '-' }}</a-form-item>

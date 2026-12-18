@@ -996,7 +996,7 @@ export default {
         async loadGroupServices(group, appGroup = this.groupData){
             if(!group){return []}
             const response = await panelApi.get(`/namespaces/${encodeURIComponent(this.namespaceActive)}/appgroups/${encodeURIComponent(group)}/services`);
-            const workloads = filterAppGroupWorkloadItems(appGroup?.status?.items || []);
+            const workloads = filterAppGroupWorkloadItems(appGroup?.status?.runtime?.items || []);
             return (response.data?.data || response.data || []).map(item=>{
                 const name = item.metadata.name;
                 const workload = workloads.find(workload=>
@@ -1171,7 +1171,7 @@ export default {
             if(this.inRvproxy){return;}
             return k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group)).then(res=>{
                 this.groupData = res?.data;
-                this.appList = filterAppGroupWorkloadItems(res.data?.status?.items || []).map(i=>{
+                this.appList = filterAppGroupWorkloadItems(res.data?.status?.runtime?.items || []).map(i=>{
                     return {
                         title: i.title || i.name,
                         name: i.name,
@@ -1318,7 +1318,7 @@ export default {
         },
         // 获取域名列表
         getAppGroupIngressNames(){
-            return (this.groupData?.status?.items || [])
+            return (this.groupData?.status?.runtime?.items || [])
                 .filter(i=>i?.kind=='Ingress' && i?.name)
                 .map(i=>i.name);
         },
@@ -1366,7 +1366,7 @@ export default {
                     let group = list.find(i=>i?.metadata?.name==this.$route.params?.group);
                     if(group){
                         this.groupData = group;
-                        this.appList = filterAppGroupWorkloadItems(group?.status?.items || []).map(i=>{
+                        this.appList = filterAppGroupWorkloadItems(group?.status?.runtime?.items || []).map(i=>{
                             return {
                                 title: i.title || i.name,
                                 name: i.name,

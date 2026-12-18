@@ -98,7 +98,7 @@ export default {
         getAppList(groupName) {
             this.appLoading = true;
             k8sproxy.get(groupPath(this.namespaceActive, groupName), { noAlert: true }).then(async res => {
-                let items = filterAppGroupWorkloadItems(res?.data?.status?.items || []);
+                let items = filterAppGroupWorkloadItems(res?.data?.status?.runtime?.items || []);
                 this.appList = items.map(i => ({
                     key: (i.kind?.toLowerCase() + 's') + i.name,
                     name: i.name,

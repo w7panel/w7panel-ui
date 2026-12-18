@@ -54,11 +54,11 @@
             <div
               ><small>排队</small
               >{{
-                currentGroup.spec?.scheduling?.queueingStrategy === 'Disabled' ? '已关闭' : '已开启'
+                queueingLabel(currentGroup.spec?.scheduling)
               }}</div
             >
             <div
-              ><small>放置策略</small
+              ><small>Job 放置策略</small
               >{{ placementLabel(currentGroup.spec?.scheduling?.placementStrategy) }}</div
             >
             <div
@@ -82,7 +82,7 @@
               ><a-link @click="openResourceBrowser()">资源对象浏览器</a-link
               ><a-button
                 class="ml-10"
-                v-if="permission.includes('app/cronjob/add')"
+                v-if="selectedName !== 'image-build' && permission.includes('app/cronjob/add')"
                 size="small"
                 type="primary"
                 @click="editTask()"
@@ -172,12 +172,15 @@
             ></div
           ></a-form-item
         >
-        <a-form-item label="放置策略"
-          ><a-select v-model="form.placementStrategy"
-            ><a-option value="binpack">集中放置（同组 Pod 放在同一节点）</a-option
-            ><a-option value="spread">打散分布（不注入亲和性）</a-option></a-select
-          ></a-form-item
-        >
+        <a-form-item label="Job 放置策略">
+          <div>
+            <a-select v-model="form.placementStrategy">
+              <a-option value="binpack">集中放置（同组 Pod 在同一节点）</a-option>
+              <a-option value="spread">打散分布（不添加亲和性）</a-option>
+            </a-select>
+            <div class="hint">仅用于在此分组新增的任务。已有任务和制品任务保留原配置。</div>
+          </div>
+        </a-form-item>
         <a-form-item label="配额限制"
           ><div class="field-list">
             <div
@@ -253,6 +256,7 @@
       :id="taskForm.id"
       :type="taskForm.type"
       :group="selectedName"
+      :placement-strategy="currentGroup?.spec?.scheduling?.placementStrategy || 'binpack'"
       @close="closeTaskForm"
     />
     <job-log
@@ -280,7 +284,7 @@
 
 <script>
   import { k8sproxy } from '@/utils/api';
-  import { clusterGroupName, getAppGroupApi, groupPath, logicalGroupName, newBatchGroup, jobResult } from '@/utils/appgroup';
+  import { clusterGroupName, getAppGroupApi, getSchedulingGroup, groupPath, logicalGroupName, newBatchGroup, jobResult } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
   import cronjobDrawer from './cronjob-drawer.vue';
   import jobLog from '@/components/job-log.vue';
@@ -387,7 +391,7 @@
         // 创建和重建任务后，调度状态可能比 Job 列表晚一轮。
         for (const { raw, type } of this.tasks) {
           const kind = type === 'jobs' ? 'Job' : 'CronJob';
-          if (raw.metadata.annotations?.['w7panel.com/group-name'] !== this.selectedName) continue;
+          if (getSchedulingGroup(raw, this.namespaceActive, kind) !== this.selectedName) continue;
           const { name, uid } = raw.metadata;
           const key = kind + '/' + name;
           const item = items.get(key);
@@ -405,6 +409,10 @@
       this.getGroups();
     },
     methods: {
+      queueingLabel(policy) {
+        if (policy?.queueingStrategy === 'Disabled') return '已关闭';
+        return policy?.resourceLimits?.coveredResources?.length ? '已开启' : '未设置配额';
+      },
       phaseLabel(phase) {
         return ({ Queued: '排队中', Admitted: '已准入', Suspended: '已暂停', Finished: '已完成', Associated: '已关联' })[phase] || '待同步';
       },
@@ -439,7 +447,7 @@
         const original = this.yamlData.data;
         if (!this.yamlData.editable || data?.kind !== original.kind || data?.apiVersion !== original.apiVersion ||
             data?.metadata?.name !== original.metadata.name || data?.metadata?.namespace !== original.metadata.namespace ||
-            data?.metadata?.annotations?.['w7panel.com/group-name'] !== this.selectedName) {
+            getSchedulingGroup(data, this.namespaceActive) !== this.selectedName) {
           this.$message.error('不能修改资源身份或所属分组');
           return;
         }
@@ -452,7 +460,7 @@
         const path = this.resourcePath(record);
         if (!path) return;
         const current = (await k8sproxy.get(path)).data;
-        if (current.metadata?.uid !== record.uid || current.metadata?.annotations?.['w7panel.com/group-name'] !== this.selectedName) {
+        if (current.metadata?.uid !== record.uid || getSchedulingGroup(current, this.namespaceActive) !== this.selectedName) {
           this.$message.error('关联资源已变化，请刷新后重试');
           return;
         }
@@ -536,11 +544,11 @@
         }
       },
       taskRows(items, type) {
+        const kind = type === 'jobs' ? 'Job' : 'CronJob';
         return items
           .filter(
             (item) =>
-              item.metadata?.annotations?.['w7panel.com/group-name'] ===
-                this.selectedName &&
+              getSchedulingGroup(item, this.namespaceActive, kind) === this.selectedName &&
               (type !== 'jobs' || (
                 item.metadata?.labels?.['w7.cc/job-source'] !== 'cronjob' &&
                 !item.metadata?.ownerReferences?.some((ref) => ref.kind === 'CronJob')

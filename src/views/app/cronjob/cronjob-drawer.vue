@@ -33,7 +33,7 @@
                     ref="appformcontainer"
                     layout="cronjob"
                     :data="containerEditor.data"
-                    :volumes="containerEditor.volumes"
+                    :volumes="containerEditor.volumes || []"
                     @addVolumes="addVolumes"
                 ></app-form-container>
 
@@ -47,6 +47,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import { jobMetadataForCreate } from '@/utils/appgroup';
 
 import cronJob from "@/components/cron-job.vue"
 import axios from "axios"
@@ -100,7 +101,7 @@ const containerTemplate = {
 }
 
 export default {
-    props: ['id','show','defaultData','type','group'],
+    props: ['id','show','defaultData','type','group','placementStrategy'],
     data(){
         return {
             visible: false,
@@ -129,7 +130,7 @@ export default {
 
             containerEditor: {
                 data: null,
-                volumes: [],
+                volumes: null,
             },
         }
     },
@@ -143,6 +144,7 @@ export default {
     watch: {
         show(v){
             this.visible = v;
+            this.containerEditor.volumes = null;
             this.defaultSchedule = '0 0 1 * ?';
             this.form = {
                 title: '',
@@ -398,53 +400,58 @@ export default {
                 saveSelectContainerLabels,
             } = this.$refs.appformcontainer.formToData();
             
-            let affObj = {};
-            if(Object.keys(saveSelectContainerLabels?.[0]||{})?.length>0){
-                affObj = {
-                    affinity: {
-                        podAffinity: {
-                            requiredDuringSchedulingIgnoredDuringExecution: [{
-                                labelSelector: {
-                                    matchExpressions: Object.keys(saveSelectContainerLabels[0]).map(i=>{
-                                        return {
-                                            key: i,
-                                            operator: 'In',
-                                            values: [
-                                                saveSelectContainerLabels[0][i]
-                                            ],
-                                        }
-                                    })
-                                },
-                                topologyKey: 'kubernetes.io/hostname',
-                            }]
-                        }
-                    }
+            const previousJob = data.spec?.jobTemplate?.spec || data.spec || {};
+            const previousTemplate = previousJob.template;
+            const metadata = jobMetadataForCreate(previousTemplate?.metadata);
+            const affinity = previousTemplate?.spec?.affinity || {};
+            const selected = saveSelectContainerLabels?.[0];
+            const selectors = [];
+            if(selected && Object.keys(selected).length) selectors.push(selected);
+            // 只在资源分组中新增任务时应用放置策略。编辑和再次执行沿用保存的模板。
+            if(this.group && !this.id && this.placementStrategy === 'binpack'){
+                metadata.labels['w7panel.com/group-name'] = this.group;
+                selectors.push({ 'w7panel.com/group-name': this.group });
+            }
+            if(selectors.length){
+                affinity.podAffinity ||= {};
+                const terms = affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution ||= [];
+                for(const matchLabels of selectors){
+                    const exists = terms.some(term => term.topologyKey === 'kubernetes.io/hostname' &&
+                        JSON.stringify(term.labelSelector?.matchLabels) === JSON.stringify(matchLabels));
+                    if(!exists) terms.push({ labelSelector: { matchLabels }, topologyKey: 'kubernetes.io/hostname' });
                 }
             }
-            
-            let jobSpec = {
+
+            const jobSpec = {
+                ...previousJob,
                 template: {
+                    metadata,
                     spec: {
-                        initContainers: initContainers ,
-                        containers: containers,
-                        volumes: this.containerEditor.volumes || [],
-                        restartPolicy: "Never",
-                        imagePullSecrets: this.mirror,
-                        ...affObj,
+                        ...previousTemplate?.spec,
+                        initContainers: initContainers ?? previousTemplate?.spec?.initContainers,
+                        containers,
+                        volumes: this.containerEditor.volumes ?? previousTemplate?.spec?.volumes ?? [],
+                        restartPolicy: previousTemplate?.spec?.restartPolicy || "Never",
+                        imagePullSecrets: previousTemplate?.spec?.imagePullSecrets ?? imagePullSecrets ?? this.mirror,
+                        affinity: Object.keys(affinity).length ? affinity : undefined,
                     },
                 },
             }
-            let cronjobSpec = {
-                concurrencyPolicy: "Allow",
+            const previousMetadata = data.spec?.jobTemplate?.metadata;
+            const cronjobSpec = {
+                concurrencyPolicy: data.spec?.concurrencyPolicy || "Allow",
                 jobTemplate: {
                     metadata: {
+                        ...previousMetadata,
                         annotations: {
+                            ...previousMetadata?.annotations,
                             title: this.form.title,
                             "w7.cc/job-source": 'cronjob',
                             "w7.cc/job-source-name": data.metadata?.annotations?.['w7.cc/job-source-name'] || data.metadata.name,
                             "w7.cc/job-source-title": data.metadata?.annotations?.['w7.cc/job-source-title'] || this.form.title,
                         },
                         labels: {
+                            ...previousMetadata?.labels,
                             // 编辑 CronJob 时必须保留该标识，否则历史 Job 将无法再按标签关联。
                             "searchJob": data.spec?.jobTemplate?.metadata?.labels?.searchJob || this.createName(10),
                         },
@@ -461,8 +468,11 @@ export default {
                 data.spec.jobTemplate.metadata.labels['w7.cc/job-source'] = 'cronjob';
                 data.spec.schedule = this.form.schedule;
             }else{
+                // 单次任务会以新名称创建，选择器由 Kubernetes 重新生成。
+                delete jobSpec.selector;
+                delete jobSpec.manualSelector;
+                delete jobSpec.suspend;
                 data.spec = jobSpec;
-                // data.template = jobSpec.template;
                 data.metadata.annotations = data.metadata.annotations || {};
                 data.metadata.annotations["w7.cc/job-source"] = 'custom';
                 data.metadata.annotations["w7.cc/job-source-name"] = data.metadata?.annotations?.['w7.cc/job-source-name'] || data.metadata.name;
@@ -492,8 +502,7 @@ export default {
                         data.metadata = {
                             name: data.metadata.name,
                             namespace: this.namespaceActive,
-                            annotations: data.metadata.annotations,
-                            labels: data.metadata.labels,
+                            ...jobMetadataForCreate(data.metadata),
                         };
                         delete data.status;
                         k8sproxy.post('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs', data ,{loading:true}).then(res=>{

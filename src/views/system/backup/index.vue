@@ -44,7 +44,7 @@ async function checkBackup() {
         if (currentRequest !== requestId) return;
         status.value = group?.error
             ? group.error?.response?.status === 404 ? 'missing' : 'error'
-            : group?.data?.status?.deployStatus === 'deployed' ? 'error' : 'installing';
+            : group?.data?.status?.install?.phase === 'deployed' ? 'error' : 'installing';
     }
 }
 

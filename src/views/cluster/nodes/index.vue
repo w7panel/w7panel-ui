@@ -650,7 +650,7 @@ export default {
                 if(requestId !== this.kiloRequestId) return;
                 this.kiloStatus = group?.error
                     ? group.error?.response?.status === 404 ? 'missing' : 'error'
-                    : group?.data?.status?.deployStatus === 'deployed' ? 'error' : 'installing';
+                    : group?.data?.status?.install?.phase === 'deployed' ? 'error' : 'installing';
             }
         },
         insLonghorn(){

@@ -54,6 +54,19 @@ export function getAppGroupAnnotation(group: any, name: string) {
     return group?.metadata?.annotations?.[`w7panel.com/${name}`];
 }
 
+export function getSchedulingGroup(resource: any, namespace: string, kind = resource?.kind): string {
+    const annotations = resource?.metadata?.annotations || {};
+    const explicit = annotations['w7panel.com/group-name'];
+    if (explicit) return explicit;
+    if (!['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'Pod'].includes(kind)) return '';
+    const owner = annotations['meta.helm.sh/release-namespace'];
+    if (annotations['w7panel.com/skip-appgroup-scheduling'] === 'true') return '';
+    if (annotations['meta.helm.sh/release-name']) return owner && owner !== namespace ? '' : annotations['meta.helm.sh/release-name'];
+    if (kind === 'CronJob') return getSchedulingGroup(resource?.spec?.jobTemplate, namespace, 'Job');
+    if (kind === 'Pod') return '';
+    return getSchedulingGroup(resource?.spec?.template, namespace, 'Pod');
+}
+
 export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete' | 'official-app') {
     return group?.metadata?.labels?.[`w7panel.com/${name}`] === 'true';
 }
@@ -363,6 +376,18 @@ export async function getImageBuildGroup(client: any, namespace: string) {
         if (getErrorStatus(error) === 404) return null;
         throw error;
     }
+}
+
+// 新建 Job 时保留应用归属和资源声明，由 Kubernetes 生成新任务的标识。
+export function jobMetadataForCreate(metadata: any = {}) {
+    const labels = { ...metadata.labels };
+    const annotations = { ...metadata.annotations };
+    for (const key of ['controller-uid', 'batch.kubernetes.io/controller-uid', 'job-name', 'batch.kubernetes.io/job-name']) {
+        delete labels[key];
+    }
+    delete annotations['w7panel.com/desired-suspend'];
+    delete annotations['addon.w7panel.com/resume'];
+    return { labels, annotations };
 }
 
 export function jobResult(job: any) {

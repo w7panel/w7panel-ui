@@ -140,7 +140,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
-import { jobResult } from '@/utils/appgroup';
+import { jobMetadataForCreate, jobResult } from '@/utils/appgroup';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import cronjobDrawer from './cronjob-drawer.vue';
 import jobTable from './job-table.vue';
@@ -459,51 +459,46 @@ export default {
             this.form.type = type;
             this.form.defaultData = null;
         },
-        exeOnce(row){
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/cronjobs/'+row.name).then(res=>{
-                let data = res?.data || {};
-                data.kind = 'Job';
-                data.metadata.annotations = data.metadata?.annotations || {};
-                data.metadata.annotations.title = data?.metadata?.annotations?.title;
-                data.metadata.annotations['w7.cc/job-source'] = data.spec?.jobTemplate?.metadata?.annotations?.['w7.cc/job-source'] || '';
-                data.metadata.annotations['w7.cc/job-source-name'] = data.spec?.jobTemplate?.metadata?.annotations?.['w7.cc/job-source-name'] || '';
-                data.metadata.annotations['w7.cc/job-source-title'] = data.spec?.jobTemplate?.metadata?.annotations?.['w7.cc/job-source-title'] || '';
-
-                data.metadata.name = this.createName(12);
-                data.metadata.labels = data?.metadata?.labels || {};
-                data.metadata.labels.searchJob = data.spec?.jobTemplate?.metadata?.labels?.searchJob;
-                data.metadata.labels['w7.cc/job-source'] = 'cronjob';
-                delete data.metadata.resourceVersion;
-                data.spec = data.spec.jobTemplate.spec;
-                data.spec.suspend = false;
-                delete data.status;
-                
-                k8sproxy.post('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs', data).then(res=>{
-                    if(res?.data){
-                        this.$message.success('操作成功');
-                        this.getData();
-                    }
-                })
+        async exeOnce(row){
+            const { data } = await k8sproxy.get('/apis/batch/v1/namespaces/' + this.namespaceActive + '/cronjobs/' + row.name);
+            const { metadata, spec } = data.spec.jobTemplate;
+            return this.createRun({
+                metadata: {
+                    labels: { ...data.metadata.labels, ...metadata?.labels, 'w7.cc/job-source': 'cronjob' },
+                    annotations: { ...data.metadata.annotations, ...metadata?.annotations },
+                },
+                spec,
             });
         },
-        copyJob(row){
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs/'+row.name).then(res=>{
-                let data = res?.data || {};
-                data.metadata.name = this.createName(12);
-                delete data.metadata.resourceVersion;
-                delete data.metadata.uid;
-                delete data.metadata.creationTimestamp;
-                delete data.status;
-                delete data.spec.template.metadata;
-                data.spec = {template: data.spec.template};
-                
-                k8sproxy.post('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs', data, {loading:true}).then(res=>{
-                    if(res?.data){
-                        this.$message.success('操作成功');
-                        this.getData();
-                    }
-                })
-            });
+        async copyJob(row){
+            const path = '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs';
+            const { data } = await k8sproxy.get(path + '/' + row.name);
+            return this.createRun(data);
+        },
+        async createRun(data){
+            const path = '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs';
+            const { template, ...spec } = data.spec;
+            delete spec.selector;
+            delete spec.manualSelector;
+            const job = {
+                apiVersion: 'batch/v1',
+                kind: 'Job',
+                metadata: {
+                    name: this.createName(12),
+                    namespace: this.namespaceActive,
+                    ...jobMetadataForCreate(data.metadata),
+                },
+                spec: {
+                    ...spec,
+                    suspend: false,
+                    template: { ...template, metadata: jobMetadataForCreate(template.metadata) },
+                },
+            };
+            const res = await k8sproxy.post(path, job, {loading:true});
+            if(res?.data){
+                this.$message.success('操作成功');
+                this.getData();
+            }
         },
         exeImt(row, type, suspend){
             k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ (type=='CronJob'?'cronjobs':'jobs') +'/'+row.name).then(res=>{
