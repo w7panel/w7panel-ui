@@ -122,7 +122,7 @@
                                 <a-form-item v-if="configConsole.isConsole && item.index === 0 && configConsole.domains.length && !configConsole.isSelect && configConsole.canInput">
                                     <a-button type="primary" @click="configConsole.isSelect=true;selectDomain()">锁定</a-button>
                                 </a-form-item>
-                                <install-domain-groups v-if="item.domainGroups?.length" :ref="'domains-'+item.identifie" v-model="item.domainGroups" @update:model-value="syncInheritedDomainGroups" :namespace="namespaceActive" :white-list="whiteList" :primary-locked="configConsole.isConsole && configConsole.isSelect && item.index === 0" />
+                                <install-domain-groups v-if="item.domainGroups?.length" :ref="'domains-'+item.identifie" v-model="item.domainGroups" @update:model-value="syncInheritedDomainGroups" :namespace="namespaceActive" :white-list="whiteList" :primary-locked="configConsole.isConsole && configConsole.domains.length > 0 && configConsole.isSelect && item.index === 0" />
                                 <div v-if="item.identifie==form.forms[0].identifie">
                                     <!-- <a-form-item v-if="ingressclassList.length > 1" label="ingressClass" field="ingressclass" :rules="[{required:true,validator:(value,cb)=>{!form.ingressclass?cb('请选择ingressclass'):cb()}}]">
                                         <template #label>
