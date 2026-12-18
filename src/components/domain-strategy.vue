@@ -299,7 +299,7 @@
 </template>
 
 <script>
-import { groupListPath } from '@/utils/appgroup';
+import { logicalGroupName, groupListPath } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
 import { panelApi } from '@/utils/api';
@@ -463,8 +463,8 @@ export default {
                 let items = res?.data?.items;
                 this.groupList =items?.map(i=>{
                     return {
-                        title: i.metadata?.annotations?.title || i.metadata?.name,
-                        name: i.metadata?.name,
+                        title: i.metadata?.annotations?.title || logicalGroupName(i),
+                        name: logicalGroupName(i),
                         kind: i.kind?.toLowerCase()+'s',
                     }
                 });

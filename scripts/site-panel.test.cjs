@@ -78,7 +78,7 @@ function terminalHarness(pod = terminalPod()) {
     }).outputText;
     const application = terminalApplication(), componentExport = {};
     const api = { async get(url) {
-        if (url.endsWith('/appgroups/w7ns.tenant.site')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: 'site' }] } } } };
+        if (url.endsWith('/appgroups/tenant.site')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: 'site' }] } } } };
         if (url.endsWith('/deployments/site')) return { data: { ...application, spec: { ...application.spec, selector: { matchLabels: { app: 'site' } } } } };
         if (url.endsWith('/pods')) return { data: { items: Array.isArray(pod) ? pod : [pod] } };
         throw new Error(`Unexpected GET ${url}`);

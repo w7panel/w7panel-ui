@@ -99,7 +99,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupPath } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, groupPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import axios from 'axios';
@@ -185,7 +185,7 @@ export default {
         getAppGroupTitle,
         async saveInfo(){
             const request = this.resourceRequest;
-            const path = groupPath(this.namespaceActive, this.appGroup.metadata.name);
+            const path = groupPath(this.namespaceActive, logicalGroupName(this.appGroup));
             const res = await k8sproxy.patch(path, { spec: { info: this.editInfo } }, {
                 headers: { 'Content-Type': 'application/merge-patch+json' },
             });

@@ -145,16 +145,14 @@ export function isBatchGroup(group: any) {
 }
 
 export function clusterGroupName(namespace: string, name: string) {
-    if(!namespace || namespace === 'default') return name;
-    const prefix = 'w7ns.' + namespace + '.';
-    return name.startsWith(prefix) ? name : prefix + name;
+    return !namespace || namespace === DEFAULT_APP_GROUP_NAMESPACE ? name : namespace + '.' + name;
 }
 
 export function logicalGroupName(group: any) {
     const name = group?.metadata?.name || '';
     const namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL];
-    const prefix = 'w7ns.' + namespace + '.';
-    return namespace && namespace !== 'default' && name.startsWith(prefix) ? name.slice(prefix.length) : name;
+    const prefix = namespace + '.';
+    return namespace && namespace !== DEFAULT_APP_GROUP_NAMESPACE && name.startsWith(prefix) ? name.slice(prefix.length) : name;
 }
 
 export function groupPath(namespace: string, name: string) {
@@ -200,7 +198,10 @@ async function loadAppGroup(k8sClient: any, namespace: string, name: string, sig
             groupPath(namespace, name),
             { noAlert: true, signal },
         );
-        return response?.data || null;
+        const group = response?.data;
+        const owner = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL] || group?.metadata?.namespace;
+        if (group && owner !== namespace) throw new Error('应用分组归属空间不匹配');
+        return group || null;
     } catch(error) {
         if(getErrorStatus(error) === 404){return null}
         throw error;

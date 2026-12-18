@@ -39,7 +39,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
 import { filterAppGroupWorkloadItems } from '@/utils/appgroup';
@@ -70,7 +70,7 @@ export default {
                 let list = (res?.data?.items || []);
                 this.groupList = list.map(i => ({
                     title: getAppGroupTitle(i),
-                    groupName: i.metadata.name,
+                    groupName: logicalGroupName(i),
                 }));
             }).catch(() => {
                 this.groupList = [];

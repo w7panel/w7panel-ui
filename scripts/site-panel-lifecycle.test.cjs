@@ -42,7 +42,7 @@ function mountPanel(view, mode, resourceNamespace) {
     const state = { pods: [pod()], requests: [], blocked: null, exits: [], closes: 0, streams: 0, aborts: 0, prepares: [], ends: [], shellCommands: [] };
     const api = { async get(url) {
         state.requests.push(url);
-        if (url.includes('/appgroups/')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: url.split('/').pop().replace(/^w7ns\.tenant\./, ''), namespace: resourceNamespace }] } } } };
+        if (url.includes('/appgroups/')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: url.split('/').pop().replace(/^tenant\./, ''), namespace: resourceNamespace }] } } } };
         if (url.includes('/deployments/')) return { data: { metadata: { namespace: resourceNamespace }, spec: { selector: { matchLabels: { app: 'site' } }, template: { spec: { containers: [{ name: 'web' }, { name: 'sidecar' }] } } } } };
         if (url.endsWith('/pods')) {
             const block = state.blocked;
@@ -123,7 +123,7 @@ test('refreshing the same terminal target preserves its socket while pending, su
 
 test('TUI URL selects the mode, a click connects, and only explicit end closes the tmux session', async t => {
     const h = mountPanel('terminal', 'tui', 'workloads'); t.after(() => h.app.unmount()); await tick();
-    assert.match(h.state.requests[0], /\/appgroups\/w7ns\.tenant\.site$/);
+    assert.match(h.state.requests[0], /\/appgroups\/tenant\.site$/);
     assert.equal(h.state.requests[1], '/apis/apps/v1/namespaces/workloads/deployments/site');
     assert.equal(h.state.requests[2], '/api/v1/namespaces/workloads/pods');
     assert.equal(h.state.prepares.length, 0, 'a URL alone must not start container commands');

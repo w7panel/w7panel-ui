@@ -615,7 +615,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 
@@ -1348,14 +1348,14 @@ export default {
                 let list = (res?.data?.items || []);
                 list.map(item=>{
                     allGroup.push({
-                        name: item.metadata.name,
+                        name: logicalGroupName(item),
                         title: getAppGroupTitle(item),
                     })
-                    allAppList[item.metadata.name] = [];
+                    allAppList[logicalGroupName(item)] = [];
                 })
                 if(this.inRvproxy){
                     await Promise.all(allGroup.map(async group=>{
-                        const services = await this.loadGroupServices(group.name, list.find(item=>item.metadata.name==group.name));
+                        const services = await this.loadGroupServices(group.name, list.find(item=>logicalGroupName(item)==group.name));
                         allAppList[group.name] = services;
                         this.allAppPorts[group.name] = Object.fromEntries(services.map(service=>[service.name,service.ports]));
                     }));
