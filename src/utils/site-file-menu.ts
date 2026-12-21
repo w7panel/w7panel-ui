@@ -31,15 +31,21 @@ interface NativeFileData {
   path?: unknown;
   sourceMicroApp?: unknown;
   sourceMenuDo?: unknown;
+  namespace?: string;
+  resourceNamespace?: string;
 }
 
 // `path` follows the existing toFile contract: callers supply the encoded hash value.
 export function nativeFileRoute(data: NativeFileData = {}) {
   const base = `/app/appgroup/${data.appgroup}/${data.kind}/${data.appname}/files`;
   const source = typeof data.sourceMicroApp === 'string' ? data.sourceMicroApp : '';
-  const query = source.trim() && data.sourceMenuDo === SITE_FILES_MENU_DO
-    ? `?${new URLSearchParams({ do: SITE_FILES_MENU_DO, microapp: source }).toString()}`
-    : '';
+  let query = '';
+  if (source.trim() && data.sourceMenuDo === SITE_FILES_MENU_DO) {
+    const params = new URLSearchParams({ do: SITE_FILES_MENU_DO, microapp: source });
+    if (data.namespace) params.set('namespace', data.namespace);
+    if (data.resourceNamespace) params.set('resourceNamespace', data.resourceNamespace);
+    query = '?' + params.toString();
+  }
   return `${base}${query}#path=${data.path || ''}`;
 }
 

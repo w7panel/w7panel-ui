@@ -123,3 +123,8 @@ src/api/*
 !src/components/pod-terminal.vue
 !src/utils/pod-terminal.ts
 !scripts/pod-terminal.test.cjs
+
+# Application resource overview and regression coverage
+!src/utils/app-overview.mjs
+!src/views/app/pages/workload-config.vue
+!scripts/app-overview.test.mjs

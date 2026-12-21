@@ -209,7 +209,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupPath } from '@/utils/appgroup';
+import { getAppGroupTitle, groupPath, groupReleaseName } from '@/utils/appgroup';
 import { namespaceMicroAppBackend } from '@/utils/app-instance';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
@@ -499,6 +499,10 @@ export default {
         entryGroup(){
             return this.group || this.$route.params.group || '';
         },
+        microAppEntryGroup(){
+            // Standalone entries identify a MicroApp directly. AppGroup routes may carry its cluster name.
+            return this.isMicroEntry ? this.entryGroup : groupReleaseName(this.namespaceActive, this.entryGroup);
+        },
         mainFileApp(){
             return this.fileeditor && this.applist.find(item=>
                 !item.isHelm && item.groupName === this.entryGroup && item.kind && item.name
@@ -657,9 +661,14 @@ export default {
                     if(await guard.handler() === false){ return; }
                 }
                 if(this.microDisposed || navigationId !== this.microNavigationId || from !== this.$route.fullPath){ return; }
-                const target = resolveSiteFileTarget(group);
+                const target = resolveSiteFileTarget(this.microAppEntryGroup);
+                const matches = this.applist.filter(item => item.kind === target.kind && item.name === target.appname && item.groupName === group);
+                if(matches.length > 1){ throw new Error('多个空间存在同名站点，请从资源列表选择工作负载'); }
                 await this.$router.push(nativeFileRoute({
                     ...target,
+                    appgroup: group,
+                    namespace: this.namespaceActive,
+                    resourceNamespace: matches[0]?.namespace,
                     sourceMicroApp: menu.microAppName,
                     sourceMenuDo: menu.do,
                 }));
@@ -1178,7 +1187,8 @@ export default {
             if(this.isMicroEntry){
                 return this.topAppName || this.entryGroup;
             }
-            return this.microAppGroup || this.$route.params.group;
+            // Keep the route identity stable when switching from a prefixed AppGroup to a menu.
+            return this.entryGroup;
         },
         applyMenuRuntimeConfig(route){
             const userRole = getK8sinfo()['w7.cc/role'];
@@ -1205,7 +1215,7 @@ export default {
             const microAppName = item?.metadata?.name || '';
             const groupName = item?.metadata?.labels?.[RESOURCE_GROUP_LABEL]
                 || (borrowedBindingName ? getTopAppGroupName(item) : this.microAppGroup)
-                || this.$route.params.group;
+                || this.microAppEntryGroup;
             this.microApp = item;
             this.appGroupName = groupName;
             this.activeMicroAppName = microAppName;
@@ -1559,12 +1569,12 @@ export default {
         getFront(microApps){
             const getMicroApps = microApps
                 ? Promise.resolve(Array.isArray(microApps) ? microApps : [microApps])
-                : this.loadMicroApps(this.microAppGroup || this.entryGroup);
+                : this.loadMicroApps(this.microAppGroup || this.microAppEntryGroup);
             return getMicroApps.then(items=>{
                 if(this.microDisposed || !items.length){ return; }
                 const sortedItems = sortVisibleAppGroupMicroApps(
                     items,
-                    this.microAppGroup || this.entryGroup,
+                    this.microAppGroup || this.microAppEntryGroup,
                 );
                 this.microApps = sortedItems;
                 this.getMenu(sortedItems);
@@ -1575,7 +1585,7 @@ export default {
                     || sortedItems[0];
                 this.applyMicroApp(item);
                 if(this.isMicroPage){
-                    const routeMenu = this.isMicroEntry || this.microAppGroup === this.entryGroup
+                    const routeMenu = this.isMicroEntry || this.microAppGroup === this.microAppEntryGroup
                         ? this.getRequestedMicroRoute()
                         : '';
                     const appDetailMicro = this.normalizeMicroMenuRoute(routeMenu);
@@ -1610,8 +1620,9 @@ export default {
             })
         },
         loadMicroApps(groupName){
-            return loadVisibleAppGroupContext(k8sproxy, this.namespaceActive, groupName).then(context=>{
-                this.reverseDependentAppCache[`${this.namespaceActive}/${groupName}`] = context?.reverseDependentApps || [];
+            const namespace = this.namespaceActive;
+            return loadVisibleAppGroupContext(k8sproxy, namespace, groupName).then(context=>{
+                this.reverseDependentAppCache[`${namespace}/${groupName}`] = context?.reverseDependentApps || [];
                 const resources = context?.microApps || [];
                 const result = [];
                 const names = new Set();
@@ -2001,7 +2012,7 @@ export default {
             // console.log('watch', status)
             if(status==1){return;}
             this.watchInterval = setInterval(()=>{
-                k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group)).then(async res=>{
+                k8sproxy.get(groupPath(this.namespaceActive, this.microAppEntryGroup)).then(async res=>{
                     let items = filterAppGroupWorkloadItems(res?.data?.status?.runtime?.items || []);
                     let status = 1;
                     for(let i in items){
@@ -2159,25 +2170,27 @@ export default {
                 }
                 return;
             }
-            const microAppRequest = this.loadMicroApps(currentGroup).then(items=>{
-                if(this.$route.params.group !== currentGroup){return false}
-                const microApps = sortVisibleAppGroupMicroApps(items, currentGroup);
+            const namespace = this.namespaceActive;
+            const releaseName = this.microAppEntryGroup;
+            const isCurrentGroup = () => this.entryGroup === currentGroup && this.namespaceActive === namespace;
+            const microAppRequest = this.loadMicroApps(releaseName).then(items=>{
+                if(!isCurrentGroup()){return false}
+                const microApps = sortVisibleAppGroupMicroApps(items, releaseName);
                 if(!microApps.length){return false}
                 this.microApps = microApps;
                 this.microApp = microApps[0];
-                this.microAppGroup = currentGroup;
+                this.microAppGroup = releaseName;
                 this.hasThirdpartyCd = true;
                 this.getFront(microApps);
                 return true;
             }).catch(()=>false);
-            await k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group), {
-            }).then(async res=>{
+            await k8sproxy.get(groupPath(namespace, releaseName)).then(async res=>{
                 this.groupManager = res?.data?.spec?.manager || null;
                 this.appManifestType = getAppGroupApplicationType(res?.data);
                 this.identifie = getAppGroupIdentifie(res?.data);
                 this.applyGroupInfo(res?.data);
                 const hasMicroApp = await microAppRequest;
-                if(!hasMicroApp && this.$route.params.group === currentGroup && this.isMicroPage){
+                if(!hasMicroApp && isCurrentGroup() && this.isMicroPage){
                     this.noMicroJump();
                 }
                 this.watchStatus();

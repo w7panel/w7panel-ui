@@ -77,7 +77,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
       useLoadingStore: () => loadingStore,
     },
     '@/utils/auth': {
-      getPermission: () => [], getFileEditor: () => 'false', getToken: () => auth.token,
+      getPermission: () => [], getFileEditor: () => 'false', getWebshell: () => 'false', getToken: () => auth.token,
       getK8sinfo: () => ({ 'w7.cc/role': auth.role }),
     },
     wujie: {
@@ -220,6 +220,49 @@ test('dialog fills its container without an app menu or breadcrumb by default', 
   const menu = elements(template, node => node.type === 1 && node.tag === 'component')[0];
   assert.equal(renders(breadcrumb, ctx), false);
   assert.equal(renders(menu, ctx), false);
+});
+
+test('a prefixed Helm detail route uses the release name for MicroApp selectors and legacy lookup', async () => {
+  const namespace = 'k3k-admin';
+  const release = 'seller-demo-94d075a67043';
+  const clusterName = namespace + '.' + release;
+  const legacyRoute = 'w7ns.' + clusterName;
+  const base = '/apis/w7panel.com/v1alpha1/namespaces/' + namespace + '/microapps';
+  const groupPath = '/apis/w7panel.com/v1alpha1/appgroups/' + clusterName;
+  const legacy = microApp();
+  legacy.metadata = { name: release, namespace };
+  const { ctx, component, requests, navigations } = harness({
+    namespace, routeName: 'group-helm-detail', query: { namespace },
+    k8sGet(url) {
+      if (url === groupPath) return { data: {
+        metadata: { name: clusterName, labels: { 'w7panel.com/namespace': namespace } },
+        spec: { install: { isHelm: true } },
+      } };
+      if (url === base + '/' + release) return { data: legacy };
+      return { data: { items: [] } };
+    },
+  });
+  ctx.$route.params.group = legacyRoute;
+  await component.created.call(ctx);
+  const microRequests = requests.filter(url => url.startsWith(base)).map(decodeURIComponent);
+  assert.deepEqual(microRequests.sort(), [
+    base + '?labelSelector=w7panel.com/group-name in (' + release + ')',
+    base + '?labelSelector=w7panel.com/depends-' + release + '=true',
+    base + '/' + release,
+  ].sort());
+  assert.deepEqual(requests.filter(url => url.includes('/appgroups/')), [groupPath]);
+  assert.equal(ctx.$route.params.group, legacyRoute);
+  assert.equal(ctx.microAppGroup, release);
+  assert.equal(ctx.appGroupName, release);
+  assert.equal(ctx.activeMicroAppName, release);
+  await ctx.loadReverseDependentApps(release);
+  assert.equal(requests.filter(url => url.startsWith(base)).length, 3);
+  await ctx.handelMicroMenu(release + ':#/settings');
+  const next = navigations.at(-1);
+  assert.equal(next.name, 'group-micro');
+  assert.equal(next.params.group, legacyRoute, 'a menu switch must not also trigger the entryGroup watcher');
+  assert.equal(next.query.namespace, namespace);
+  assert.equal(next.query.microapp, release);
 });
 
 test('dialog starts an unknown dynamic do route and retains paneltoken', async () => {
@@ -1516,6 +1559,34 @@ test('the site files menu preserves the live child leave guard and never starts 
   assert.equal(target.pathname, '/app/appgroup/w7-php/deployments/w7-php/files');
   assert.equal(target.searchParams.get('microapp'), 'w7-php'); assert.equal(target.searchParams.get('do'), siteFilesDo);
   assert.equal(target.hash, '#path=%252Fwww%252Fwwwroot'); assert.equal(starts.length, 0);
+});
+test('site files keep the prefixed group route but open the logical Deployment in its runtime namespace', async () => {
+  const { ctx, requests } = harness({
+    routeName: 'group-helm-detail', namespace: 'team', query: { namespace: 'team' },
+    k8sGet(url) {
+      if (url.includes('/deployments/')) return { data: { metadata: { name: 'site', namespace: 'worker' } } };
+    },
+  });
+  ctx.$route.params.group = 'w7ns.team.site';
+  ctx.fileeditor = true;
+  ctx.getMenu([siteFilesResource()]);
+  const targets = [];
+  ctx.$router.push = async route => targets.push(new URL(route, 'http://panel.test'));
+  await ctx.handelMicroMenu('w7-php:' + siteFilesDo);
+  assert.equal(targets[0].searchParams.get('namespace'), 'team');
+  ctx.applyGroupInfo({ status: { runtime: { items: [{ kind: 'Deployment', name: 'site', namespace: 'worker' }] } } });
+  await ctx.handelMicroMenu('w7-php:' + siteFilesDo);
+  const target = targets[1];
+  assert.equal(target.pathname, '/app/appgroup/w7ns.team.site/deployments/site/files');
+  assert.equal(target.searchParams.get('namespace'), 'team');
+  assert.equal(target.searchParams.get('resourceNamespace'), 'worker');
+  assert.equal(target.searchParams.get('do'), siteFilesDo);
+  assert.equal(target.searchParams.get('microapp'), 'w7-php');
+  assert.equal(target.hash, '#path=%252Fwww%252Fwwwroot');
+  ctx.$route.query = Object.fromEntries(target.searchParams);
+  Object.assign(ctx.$route.params, { kind: 'deployments', id: 'site' });
+  await ctx.dataDetail();
+  assert.deepEqual(requests, ['/apis/apps/v1/namespaces/worker/deployments/site']);
 });
 test('site file menu leave checks do not navigate after the user has already left', async () => {
   let release;

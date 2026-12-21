@@ -182,6 +182,12 @@ export function clusterGroupName(namespace: string, name: string) {
     return !namespace || namespace === DEFAULT_APP_GROUP_NAMESPACE ? name : namespace + '.' + name;
 }
 
+// 旧详情链接可能带 w7ns 前缀。普通的 namespace. 也可能是发布名本身的一部分。
+export function groupReleaseName(namespace: string, name: string) {
+    const prefix = 'w7ns.' + namespace + '.';
+    return namespace && namespace !== DEFAULT_APP_GROUP_NAMESPACE && name.startsWith(prefix) ? name.slice(prefix.length) : name;
+}
+
 export function logicalGroupName(group: any) {
     const name = group?.metadata?.name || '';
     const namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL];
