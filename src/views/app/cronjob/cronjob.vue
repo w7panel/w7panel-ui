@@ -1,278 +1,333 @@
 <template>
     <div class="padding-20">
         <route-breadcrumb />
-        <div v-if="permission.includes('app/cronjob/add')" class="mb-20">
-            <a-button type="primary" @click="openCronjobDrawer()"><template #icon><icon-plus /></template>新增</a-button>
+        <div class="task-toolbar mb-20">
+            <a-space v-if="selectedName">
+                <a-button @click="openGroup('')"><icon-left /> 返回分组</a-button>
+                <strong>{{ currentGroup ? getAppGroupTitle(currentGroup) : selectedName }}</strong>
+                <a-tag v-if="currentGroup && selectedName === 'image-build'">系统分组</a-tag>
+            </a-space>
+            <div v-else>
+                <a-button v-if="permission.includes('app/jobgroups/add')" type="primary" @click="$refs.config.editGroup()"><icon-plus /> 新增分组</a-button>
+            </div>
+            <a-button v-if="!currentGroup" :loading="loading" @click="getData()"><icon-refresh /> 刷新</a-button>
         </div>
-        <div class="bg-white padding-20">
-             <a-tabs v-model:active-key="activekey">
-                <a-tab-pane key="1" title="周期执行"></a-tab-pane>
-                <a-tab-pane key="2" title="单次执行"></a-tab-pane>
-                <!-- <a-tab-pane key="3" title="构建镜像"></a-tab-pane> -->
-            </a-tabs>
+        <a-alert v-if="error" type="error" class="mb-20">{{ error }}</a-alert>
+        <jobgroup ref="config" :key="selectedName" :current-group="currentGroup" :tasks="[...list, ...joblist]"
+            @saved="onGroupSaved" @deleted="openGroup('')" @refresh="getData" @log="showHis" />
 
-            <div v-if="activekey=='1'" >
-                <a-table :data="list" class="cptable" :pagination="false" :bordered="false">
-                    <template #columns>
-                        <a-table-column title="任务名称">
-                            <template #cell="{ record }">
-                                <span class="point" :class="record.status_class"></span>
-                                <span class="c-blue cursor" @click="showHis(record)">{{record.title||record.name}}</span>
-                            </template>
-                        </a-table-column>
-                        <a-table-column title="执行周期">
-                            <template #cell="{ record }">{{record.schedule_txt}}</template>
-                        </a-table-column>
-                        <a-table-column title="上次执行时间">
-                            <template #cell="{ record }">{{record.last_schedule || '-'}}</template>
-                        </a-table-column>
-                        <a-table-column title="创建时间">
-                            <template #cell="{ record }">{{record.create}}</template>
-                        </a-table-column>
+        <div v-if="!selectedName" class="bg-white padding-20">
+            <a-table :data="visibleGroups" :loading="loading" row-key="name" :pagination="false" :bordered="false" @row-click="row=>openGroup(row.name)">
+                <template #columns>
+                    <a-table-column title="分组名称">
+                        <template #cell="{record}">
+                            <a-link @click.stop="openGroup(record.name)">{{ record.title }}</a-link>
+                            <div v-if="record.title !== record.name" class="subtext">{{ record.name }}</div>
+                        </template>
+                    </a-table-column>
+                    <a-table-column title="周期执行" data-index="cronJobCount" />
+                    <a-table-column title="单次执行" data-index="jobCount" />
+                    <a-table-column title="资源配额" data-index="quota" />
+                    <a-table-column title="排队" data-index="queueing" />
+                    <a-table-column title="操作"><template #cell="{record}"><a-link @click.stop="openGroup(record.name)">查看任务</a-link></template></a-table-column>
+                </template>
+                <template #empty><a-empty description="暂无任务分组" /></template>
+            </a-table>
+        </div>
+
+        <div v-else-if="currentGroup" class="bg-white padding-20 mt-20">
+            <div class="task-toolbar">
+                <strong>关联任务</strong>
+                <a-button v-if="canAddTask" type="primary" @click="openCronjobDrawer()"><icon-plus /> 新增任务</a-button>
+            </div>
+            <a-tabs v-model:active-key="activekey">
+                <a-tab-pane key="1" :title="'周期执行（'+list.length+'）'" />
+                <a-tab-pane key="2" :title="'单次执行（'+joblist.length+'）'" />
+            </a-tabs>
+            <a-table :data="activekey === '1' ? list : joblist" :loading="loading" row-key="key" :pagination="false" :bordered="false">
+                <template #columns>
+                    <a-table-column title="任务名称">
+                        <template #cell="{record}">
+                            <span class="point" :class="record.status_class"></span>
+                            <a-link @click="showHis(record)">{{record.title || record.name}}</a-link>
+                            <div v-if="record.title && record.title !== record.name" class="subtext">{{record.name}}</div>
+                        </template>
+                    </a-table-column>
+                    <a-table-column title="来源" data-index="sourceTitle" />
+                    <template v-if="activekey === '1'">
+                        <a-table-column title="执行周期" data-index="schedule_txt" />
+                        <a-table-column title="上次执行时间" data-index="last_schedule" />
+                        <a-table-column title="创建时间" data-index="create" />
                         <a-table-column title="开启">
-                            <template #cell="{ record }">
-                                <a-switch v-model="record.suspend" :checked-value="false" :unchecked-value="true" @change="exeImt(record,'CronJob')"></a-switch>
+                            <template #cell="{record}">
+                                <a-switch :model-value="!record.suspend" :disabled="record.readOnly || !permission.includes('app/cronjob/edit')" @change="value=>changeSuspend(record,!value)" />
                             </template>
                         </a-table-column>
-                        <a-table-column title="操作">
-                            <template #cell="{ record }">
-                                <a-tooltip content="yaml">
+                    </template>
+                    <template v-else>
+                        <a-table-column title="状态" data-index="status_text" />
+                        <a-table-column title="执行时间" data-index="startTime" />
+                        <a-table-column title="执行时长" data-index="duration" />
+                    </template>
+                    <a-table-column title="操作">
+                        <template #cell="{record}">
+                            <a-link @click="showHis(record)">{{record.type === 'jobs' ? '日志' : '执行记录'}}</a-link>
+                            <template v-if="!record.readOnly">
+                                <a-tooltip v-if="debug || record.type === 'cronjobs'" content="YAML">
                                     <i class="opt-icon" @click="toYaml(record)"><icon-code /></i>
                                 </a-tooltip>
-                                <a-tooltip content="执行一次">
-                                    <i class="opt-icon" @click="exeOnce(record)"><icon-play-arrow /></i>
+                                <a-tooltip v-if="permission.includes('app/cronjob/add')" :content="record.type === 'jobs' ? '立即执行' : '执行一次'">
+                                    <i class="opt-icon" @click="record.type === 'jobs' ? copyJob(record) : exeOnce(record)"><icon-play-arrow /></i>
                                 </a-tooltip>
                                 <a-tooltip v-if="permission.includes('app/cronjob/edit')" content="编辑">
-                                    <i class="opt-icon" @click="toEdit(record,'cronjob')"><icon-edit /></i>
+                                    <i class="opt-icon" @click="toEdit(record)"><icon-edit /></i>
                                 </a-tooltip>
-                                <a-popconfirm v-if="permission.includes('app/cronjob/delete')" :content="'确认要删除吗'" @ok="toDelete(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
-                                    <a-tooltip content="删除">
-                                        <i class="opt-icon"><icon-delete /></i>
-                                    </a-tooltip>
+                                <a-popconfirm v-if="permission.includes('app/cronjob/delete')" content="确认要删除该任务吗？" @ok="toDelete(record)" position="lt" type="warning" :ok-button-props="{status:'danger'}">
+                                    <a-tooltip content="删除"><i class="opt-icon"><icon-delete /></i></a-tooltip>
                                 </a-popconfirm>
                             </template>
-                        </a-table-column>
-                    </template>
-                </a-table>
-            </div>
-            <div v-else-if="activekey=='2'">
-                <a-table :data="joblist" class="cptable" :expanded-keys="expandedKeys" @expanded-change="v=>expandedKeys=v" :pagination="false" :bordered="false">
-                    <template #columns>
-                        <a-table-column title="任务名称">
-                            <template #cell="{ record }">
-                                <span v-if="record.isChild" style="color:var(--color-neutral-4);">
-                                    <span v-if="record.index<record.childLength">├──</span>
-                                    <span v-else>└──</span>
-                                </span>
-                                <span class="point" :class="record.status_class"></span>
-                                <span class="c-blue cursor" @click="showHis(record)">
-                                    <span>{{record.title? record.titleBefore : record.name}}</span>
-                                    <span class="ml-5">{{record.titleAfter}}</span>
-                                </span>
-                            </template>
-                        </a-table-column>
-                        <a-table-column title="来源">
-                            <template #cell="{ record }">
-                                <span v-if="record.source=='deployment'" class="c-blue cursor" @click="toApp(record)">{{record.sourceTitle}}</span>
-                                <span v-else>{{record.sourceTitle}}</span>
-                            </template>
-                        </a-table-column>
-                        <a-table-column title="上次执行时间">
-                            <template #cell="{ record }">{{record.startTime}}</template>
-                        </a-table-column>
-                        <a-table-column title="上次执行时长">
-                            <template #cell="{ record }">{{record.durationInSeconds}}</template>
-                        </a-table-column>
-                        <a-table-column title="操作">
-                            <template #cell="{ record }">
-                                <a-tooltip v-if="debug&&!record.isgroup" content="yaml">
-                                    <i class="opt-icon" @click="toYaml(record)"><icon-code /></i>
-                                </a-tooltip>
-                                <a-tooltip v-if="!record.isgroup" content="立即执行">
-                                    <i class="opt-icon" @click="copyJob(record)"><icon-play-circle /></i>
-                                </a-tooltip>
-                                <a-tooltip v-if="!record.isgroup&&permission.includes('app/cronjob/edit')" content="编辑">
-                                    <i class="opt-icon" @click="toEdit(record,'job')"><icon-edit /></i>
-                                </a-tooltip>
-                                <a-popconfirm v-if="!record.isgroup&&permission.includes('app/cronjob/delete')" :content="'确认要删除吗'" @ok="toDelete(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
-                                    <a-tooltip content="删除">
-                                        <i class="opt-icon"><icon-delete /></i>
-                                    </a-tooltip>
-                                </a-popconfirm>
-                            </template>
-                        </a-table-column>
-                    </template>
-                </a-table>
-            </div>
+                        </template>
+                    </a-table-column>
+                </template>
+            </a-table>
         </div>
+        <a-spin v-else-if="loading" />
 
-        <!-- Pod 日志弹窗 -->
-        <podLog 
-            :show="logModal.show" 
-            mode="modal" 
-            title="查看日志"
-            :pod-name="logModal.pod_name"
-            :namespace="namespaceActive"
-            :tail-lines="100"
-            @close="logModal.show = false; logModal.pod_name = '';"
-        />
-
-        <!-- Job 日志弹窗（带执行记录 Tab） -->
-        <jobLog 
-            :show="jobLogModal.show" 
-            mode="modal" 
-            title="执行记录"
-            :jobList="jobLogModal.jobList"
-            :jobName="jobLogModal.jobName"
-            :label-selector="jobLogModal.labelSelector"
-            :show-tabs="jobLogModal.showTabs"
-            :namespace="namespaceActive"
-            :tail-lines="100"
-            @close="closeJobLog"
-        />
-
-        <cronjob-drawer :show="form.show" :id="form.id" :defaultData="form.defaultData" :type="form.type" @close="closeForm"></cronjob-drawer>
-
-        <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
-
+        <job-log :show="jobLogModal.show" mode="modal" title="执行记录" :job-list="jobLogModal.jobList" :job-name="jobLogModal.jobName"
+            :show-tabs="jobLogModal.showTabs" :installation="jobLogModal.installation" :namespace="jobLogModal.namespace || namespaceActive" :tail-lines="100" @close="closeJobLog" />
+        <cronjob-drawer v-if="currentGroup && selectedName !== 'image-build'" :show="form.show" :id="form.id" :uid="form.uid" :type="form.type"
+            :group="selectedName" :placement-strategy="currentGroup.spec?.scheduling?.placementStrategy || 'binpack'" @close="closeForm" />
+        <yaml-drawer :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" :disabled="!permission.includes('app/cronjob/edit')"
+            :nofooter="!permission.includes('app/cronjob/edit')" @submit="yamlData.submit" @cancel="yamlData.show=false" />
     </div>
 </template>
 
 <script>
 import { k8sproxy } from '@/utils/api';
-import { jobMetadataForCreate, jobResult } from '@/utils/appgroup';
+import { jobMetadataForCreate, jobResult, isBatchGroup, groupPath, getAppGroupApi, logicalGroupName, clusterGroupName, GROUP_NAMESPACE_LABEL, getAppGroupTitle, taskGroupName, isInstallationJob, taskSource } from '@/utils/appgroup';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import cronjobDrawer from './cronjob-drawer.vue';
-import jobTable from './job-table.vue';
-import appShell from './app-shell.vue';
-import { getPermission } from '@/utils/auth';
-import { getUserInfo } from '@/utils/auth';
-import podLog from '@/components/pod-log.vue';
+import jobgroup from './jobgroup.vue';
+import { getPermission, getUserInfo } from '@/utils/auth';
 import jobLog from '@/components/job-log.vue';
-import {useNamespaceStore} from "@/store";
+import { useNamespaceStore } from '@/store';
 
 export default {
-    components: {
-        yamlDrawer,
-        cronjobDrawer,
-        jobTable,
-        appShell,
-        podLog,
-        jobLog,
-    },
+    components: { yamlDrawer, cronjobDrawer, jobgroup, jobLog },
     data(){
         return {
-            namespaceActive: '',
-            allJobs: [],
-            allJobsRequest: null,
-            list: [],
-            joblist: [],
-            activekey: '1',
-            yamlData: {
-                show: false,
-                data: {},
-                title: "",
-                submit: ()=>{},
-            },
-
-            // Pod 日志弹窗
-            logModal: {
-                show: false,
-                pod_name: '',
-            },
-
-            // Job 日志弹窗（带执行记录）
-            jobLogModal: {
-                show: false,
-                jobList: [],
-                jobName: '',
-                labelSelector: '',
-                showTabs: true,
-            },
-
-            form: {
-                show: false,
-                id: '',
-                type: '',
-                defaultData: null,
-            },
-            
-            expandedKeys: [],
-            permission: [],
-            debug: false,
-        }
+            namespaceActive: '', groups: [], taskCounts: new Map(), currentGroup: null, list: [], joblist: [], allJobs: [],
+            loading: false, refreshing: false, error: '', request: null, refreshTimer: null,
+            activekey: '1', permission: [], debug: false,
+            yamlData: { show: false }, jobLogModal: { show: false },
+            form: { show: false },
+        };
+    },
+    computed: {
+        selectedName(){
+            return typeof this.$route?.query.group === 'string' ? this.$route.query.group : '';
+        },
+        visibleGroups(){
+            return this.groups.map(group=>{
+                const name = logicalGroupName(group);
+                const counts = this.taskCounts.get(name);
+                const policy = group.spec?.scheduling;
+                const limits = policy?.resourceLimits;
+                const quota = (limits?.coveredResources || []).map(key=>{
+                    const labels = { cpu: 'CPU', memory: '内存', 'ephemeral-storage': '系统盘', pods: '并发数',
+                        'ingress-bandwidth': '下行带宽', 'egress-bandwidth': '上行带宽' };
+                    return (labels[key] || key)+' '+(limits.resources?.[key] ?? '—');
+                }).join(' · ');
+                return {
+                    name, title: getAppGroupTitle(group),
+                    cronJobCount: counts?.cronJobCount ?? 0,
+                    jobCount: counts?.jobCount ?? 0,
+                    quota: quota || '未限制',
+                    queueing: policy?.queueingStrategy === 'Disabled' ? '已关闭' : (quota ? '已开启' : '未设置配额'),
+                };
+            });
+        },
+        canAddTask(){
+            return isBatchGroup(this.currentGroup) && logicalGroupName(this.currentGroup) === this.selectedName &&
+                this.selectedName !== 'image-build' && this.permission.includes('app/cronjob/add');
+        },
     },
     created(){
-        this.debug = getUserInfo()?.['w7.cc/debug']=='true';
+        this.debug = getUserInfo()?.['w7.cc/debug'] === 'true';
         this.permission = getPermission() || [];
         this.namespaceActive = useNamespaceStore().namespace;
         this.getData();
+        this.refreshTimer = setInterval(()=>{
+            if (!document.hidden && !this.selectedName && !this.refreshing && !this.error) this.getData(true);
+        }, 15000);
+    },
+    beforeUnmount(){
+        clearInterval(this.refreshTimer);
+        this.request?.abort();
     },
     watch: {
-        activekey(){
+        selectedName(){
+            this.currentGroup = null;
+            this.groups = [];
+            this.taskCounts = new Map();
+            this.list = [];
+            this.joblist = [];
+            this.allJobs = [];
+            this.form.show = false;
+            this.yamlData.show = false;
+            this.closeJobLog();
             this.getData();
         },
     },
     methods: {
-        openCronjobDrawer(){
-            this.form.show = true;
-            this.form.id = '';
+        getAppGroupTitle,
+        jobResult,
+        openGroup(name){
+            const query = { ...this.$route.query };
+            delete query.group;
+            delete query.tab;
+            if (name) query.group = name;
+            this.$router.push({ path: this.$route.path, query });
         },
-        toApp(item){
-            this.$router.push({path: '/app/deployments/'+item.sourceName});
+        onGroupSaved(name){
+            if (this.selectedName === name) return this.getData();
+            this.openGroup(name);
+        },
+        openCronjobDrawer(){
+            if (!this.canAddTask) return;
+            this.form = { show: true, id: '', type: this.activekey === '2' ? 'job' : 'cronjob' };
+        },
+        closeForm(saved, tab){
+            this.form.show = false;
+            if (!saved) return;
+            this.activekey = tab;
+            this.getData();
+        },
+        async readTasks(signal, counts){
+            const ns = this.namespaceActive;
+            // 首页只累计当前空间的批处理组，详情保留原始任务及周期执行记录。
+            const read = async kind=>{
+                const path = '/apis/batch/v1/namespaces/'+ns+(kind === 'Job' ? '/jobs' : '/cronjobs');
+                const params = { limit: 200 };
+                const list = [];
+                do {
+                    const { data } = await k8sproxy.get(path, { params: { ...params }, signal });
+                    if (signal.aborted) return [];
+                    for (const task of data.items || []) {
+                        if (!counts) {
+                            list.push(task);
+                            continue;
+                        }
+                        const count = counts.get(taskGroupName(task, ns, kind));
+                        if (!count) continue;
+                        if (kind === 'Job') count.jobCount++;
+                        else count.cronJobCount++;
+                    }
+                    params.continue = data.metadata?.continue;
+                } while (params.continue);
+                return list;
+            };
+            const [jobs, crons] = await Promise.all([read('Job'), read('CronJob')]);
+            return { jobs, crons };
+        },
+        async getData(background = false){
+            this.request?.abort();
+            this.request = new AbortController();
+            const { signal } = this.request;
+            this.refreshing = true;
+            this.loading = !background;
+            this.error = '';
+            const ns = this.namespaceActive;
+            const name = this.selectedName;
+            const belongs = g=>isBatchGroup(g) && g.metadata.labels[GROUP_NAMESPACE_LABEL] === ns &&
+                !g.metadata.deletionTimestamp && g.metadata.name === clusterGroupName(ns, logicalGroupName(g));
+            try {
+                if (!name) {
+                    const labelSelector = GROUP_NAMESPACE_LABEL+'='+ns+',w7panel.com/resource-type=batch';
+                    const { data } = await k8sproxy.get(getAppGroupApi(), { params: { labelSelector }, signal });
+                    if (signal.aborted) return;
+                    const groups = (data.items || []).filter(belongs);
+                    const counts = new Map(groups.map(group=>[logicalGroupName(group), { jobCount: 0, cronJobCount: 0 }]));
+                    if (groups.length) await this.readTasks(signal, counts);
+                    if (signal.aborted) return;
+                    this.groups = groups;
+                    this.taskCounts = counts;
+                    return;
+                }
+                const { data: group } = await k8sproxy.get(groupPath(ns, name), { signal });
+                if (signal.aborted) return;
+                if (!belongs(group) || logicalGroupName(group) !== name) throw new Error('当前空间不存在该任务分组');
+                const { jobs, crons } = await this.readTasks(signal);
+                if (signal.aborted) return;
+                const entering = !this.currentGroup;
+                this.currentGroup = group;
+                this.setTasks(jobs, crons);
+                if (entering) this.activekey = (this.$route.query.tab === '2' || (!this.list.length && this.joblist.length)) ? '2' : '1';
+            } catch (error) {
+                if (signal.aborted) return;
+                this.error = error?.response?.data?.message || error.message || '加载计划任务失败，请刷新重试';
+                if (name) this.currentGroup = null;
+            } finally {
+                if (!signal.aborted) {
+                    this.loading = false;
+                    this.refreshing = false;
+                }
+            }
+        },
+        setTasks(jobs, crons){
+            const ns = this.namespaceActive;
+            this.allJobs = jobs;
+            const matches = (task, kind)=>taskGroupName(task, ns, kind) === this.selectedName;
+            const queued = new Set((this.currentGroup.status?.scheduling?.items || [])
+                .filter(item=>item.kind === 'Job' && item.phase === 'Queued').map(item=>item.uid));
+            this.joblist = jobs.filter(job=>matches(job,'Job')).map(job=>{
+                const row = this.formatJobHistory(job);
+                return { ...row, key: job.metadata.uid, sourceTitle: taskSource(job,'Job'),
+                    readOnly: isInstallationJob(job) || this.selectedName === 'image-build',
+                    status_text: row.suspend && queued.has(job.metadata.uid) ? '排队中' : row.status_text };
+            }).sort((a,b)=>b.stimes-a.stimes);
+            this.list = crons.filter(cron=>matches(cron,'CronJob')).map(cron=>{
+                const row = {
+                    key: cron.metadata.uid, name: cron.metadata.name, title: cron.metadata.annotations?.title || cron.metadata.annotations?.['w7panel.com/title'], type: 'cronjobs', dataItem: cron,
+                    sourceTitle: taskSource(cron,'CronJob'), readOnly: isInstallationJob(cron) || this.selectedName === 'image-build',
+                    schedule_txt: this.getCron(cron.spec.schedule) || cron.spec.schedule,
+                    last_schedule: window.formatDate(cron.status?.lastScheduleTime || '') || '-',
+                    create: window.formatDate(cron.metadata.creationTimestamp), suspend: !!cron.spec.suspend,
+                    searchJob: cron.spec.jobTemplate?.metadata?.labels?.searchJob,
+                };
+                const last = jobs.filter(job=>this.belongsToCron(job,row)).sort((a,b)=>Date.parse(b.metadata.creationTimestamp)-Date.parse(a.metadata.creationTimestamp))[0];
+                row.status_class = last && jobResult(last).status_class;
+                return row;
+            });
+        },
+        belongsToCron(job, row){
+            const meta = job.metadata;
+            const owner = meta.ownerReferences?.find(ref=>ref.kind === 'CronJob');
+            if (owner) return owner.uid && row.key ? owner.uid === row.key : owner.name === row.name;
+            if (meta.labels?.['w7panel.com/cronjob-uid']) return meta.labels['w7panel.com/cronjob-uid'] === row.key;
+            return !!row.searchJob && meta.labels?.searchJob === row.searchJob;
         },
         async showHis(item){
-            // 如果是 Job（有 dataItem），直接用 JobLog 组件
-            if(item?.type === 'jobs'){
-                this.jobLogModal.jobList = [];
-                this.jobLogModal.jobName = item.name;
-                this.jobLogModal.labelSelector = '';
-                this.jobLogModal.show = true;
-                this.jobLogModal.showTabs = false;
+            if (item.type === 'jobs') {
+                this.jobLogModal = { show: true, jobList: [], jobName: item.name, showTabs: false,
+                    namespace: item.dataItem.metadata.namespace, installation: isInstallationJob(item.dataItem) };
                 return;
             }
-
-            const jobsUrl = '/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs';
-            let jobs = [];
-            if(item.searchJob){
-                // 常规任务由 Kubernetes API 按标签过滤，避免每次点击都拉取全量 Job。
-                const cachedJobsReady = this.allJobsRequest
-                    ? this.allJobsRequest.catch(()=>null)
-                    : Promise.resolve();
-                const [res] = await Promise.all([
-                    k8sproxy.get(jobsUrl, {
-                        params: { labelSelector: 'searchJob='+item.searchJob },
-                    }),
-                    cachedJobsReady,
-                ]);
-                const currentJobs = (res?.data?.items || []).filter(job=>job.metadata?.labels?.searchJob === item.searchJob);
-                // 从页面首次状态查询缓存中补入无标签或旧标签的历史 Job。
-                const legacyJobs = this.allJobs
-                    .map(job=>job.dataItem)
-                    .filter(job=>job
-                        && job.metadata?.labels?.searchJob !== item.searchJob
-                        && this.isOwnedByCronJob(job, item.name));
-                const jobMap = new Map();
-                legacyJobs.forEach(job=>jobMap.set(job.metadata?.uid || job.metadata?.name, job));
-                currentJobs.forEach(job=>jobMap.set(job.metadata?.uid || job.metadata?.name, job));
-                jobs = Array.from(jobMap.values());
-            }else{
-                // 原生或旧 CronJob 没有可供 API 过滤的标签，保留 ownerReference 全量兼容。
-                const res = await k8sproxy.get(jobsUrl);
-                jobs = (res?.data?.items || []).filter(job=>this.isOwnedByCronJob(job, item.name));
+            const signal = this.request.signal;
+            const params = item.searchJob ? { labelSelector: 'searchJob='+item.searchJob } : {};
+            const res = await k8sproxy.get('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs', { params, signal });
+            if (signal.aborted) return;
+            const history = new Map();
+            // 补齐首次加载时找到的旧版无标签执行记录。
+            const legacy = item.searchJob ? this.allJobs.filter(job=>job.metadata.labels?.searchJob !== item.searchJob) : [];
+            for (const job of legacy.concat(res.data.items || [])) {
+                if (this.belongsToCron(job,item)) history.set(job.metadata.uid || job.metadata.name, this.formatJobHistory(job));
             }
-
-            const list = jobs.map(this.formatJobHistory).sort((i,j)=>j.stimes-i.stimes);
-            this.jobLogModal.jobList = list;
-            this.jobLogModal.jobName = '';
-            this.jobLogModal.labelSelector = '';
-            this.jobLogModal.show = true;
-            this.jobLogModal.showTabs = true;
+            this.jobLogModal = { show: true, jobList: [...history.values()].sort((a,b)=>b.stimes-a.stimes), jobName: '', showTabs: true };
         },
-        isOwnedByCronJob(job, cronJobName){
-            return job.metadata?.ownerReferences?.some(ref=>ref.kind === 'CronJob' && ref.name === cronJobName);
+        closeJobLog(){
+            this.jobLogModal = { show: false };
         },
-        jobResult,
         formatJobHistory(job){
             let duration = '';
             if(job.status?.completionTime && job.status?.startTime){
@@ -281,7 +336,7 @@ export default {
                 duration = Math.floor((completionTime - startTime) / 1000) + '秒';
             }
             return {
-                title: job.metadata?.annotations?.title || job.metadata?.name,
+                title: job.metadata?.annotations?.title || job.metadata?.annotations?.['w7panel.com/title'] || job.metadata?.name,
                 name: job.metadata?.name,
                 startTime: window.formatDate(job.status?.startTime || ''),
                 stimes: job.status?.startTime ? new Date(job.status.startTime).getTime() : 0,
@@ -292,190 +347,66 @@ export default {
                 type: 'jobs',
             };
         },
-        closeJobLog(){
-            this.jobLogModal.show = false;
-            this.jobLogModal.jobList = [];
-            this.jobLogModal.jobName = '';
-            this.jobLogModal.labelSelector = '';
-            this.jobLogModal.showTabs = true;
+        readOnly(row){
+            return row.readOnly || this.selectedName === 'image-build' || isInstallationJob(row.dataItem);
         },
-        closeForm(v){
-            this.form.show = false;
-            if(v){ this.getData(); }
-        },
-        getData(){
-            if(this.activekey=='1'){
-                k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/cronjobs').then(res=>{
-                    let list = res?.data?.items || [];
-                    this.list = list.map(i=>{
-                        return {
-                            title: i.metadata?.annotations?.title,
-                            name: i.metadata.name,
-                            schedule_txt: this.getCron(i.spec?.schedule),
-                            last_schedule: window.formatDate(i?.status?.lastScheduleTime? i?.status?.lastScheduleTime : ''),
-                            last_successful: window.formatDate(i?.status?.lastScheduleTime? i?.status?.lastScheduleTime : ''),
-                            create: window.formatDate(i?.metadata?.creationTimestamp),
-                            suspend: i?.spec?.suspend === true,
-                            searchJob: i.spec?.jobTemplate?.metadata?.labels?.['searchJob'],
-                            dataItem: i,
-                            type: 'cronjobs',
-                        }
-                    })
-                    this.comStatus();
-                })
-                
-                this.allJobsRequest = k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs').then(res=>{
-                    let list = res?.data?.items || [];
-                    list = list.map(i=>{
-                        let startTime = i.status?.startTime;
-                        return {
-                            statusClass: this.jobResult(i).status_class,
-                            sourceName: i.metadata?.annotations?.['w7.cc/job-source-name'] || '',
-                            startTime: startTime ? new Date(startTime).getTime() : 0,
-                            searchJob: i.metadata?.labels?.searchJob,
-                            ownerReferences: i.metadata?.ownerReferences || [],
-                            dataItem: i,
-                        }
-                    })
-                    this.allJobs = list;
-                    this.comStatus();
-                    return list;
-                });
-            }else if(this.activekey=='2'){
-                k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs?labelSelector=w7.cc/job-source!=cronjob').then(res=>{
-                    let list = res?.data?.items || [];
-                    list = list.filter(i=>i.metadata?.annotations?.['w7.cc/job-source']!=='deployment')
-                    let grouplist = [];
-                    list = list.map(i=>{
-                        let durationInSeconds = '';
-                        if(i.status?.completionTime && i.status.startTime){
-                            let st = new Date(i.status.startTime);
-                            let ct = new Date(i.status.completionTime);
-                            durationInSeconds = Math.floor((ct - st) / 1000) + '秒';
-                        }
-                        let o = {
-                            key: i.metadata.name,
-                            title: i.metadata?.annotations?.title || i.metadata.name,
-                            name: i.metadata.name,
-                            sourceName: i.metadata?.annotations?.['w7.cc/job-source-name'],
-                            sourceTitle: i.metadata?.annotations?.['w7.cc/job-source-title'],
-                            source: i.metadata?.annotations?.['w7.cc/job-source'],
-                            searchJob: i.metadata?.labels?.searchJob,
-
-                            startTime: window.formatDate(i.status?.startTime || ''),
-                            completionTime: window.formatDate(i.status?.completionTime || ''),
-                            durationInSeconds: durationInSeconds,
-                            ...this.jobResult(i),
-                            dataItem: i,
-                            type: 'jobs',
-                        }
-                        let matchTitle = o.title?.match(/^(\[[^\]]+\])(.*)$/)
-                        if(matchTitle){
-                            o.titleBefore = matchTitle[1];
-                            o.titleAfter = matchTitle[2];
-                        }else{
-                            o.titleBefore = o.title;
-                            o.titleAfter = '';
-                        }
-                        return o;
-                    })
-                    list.map(i=>{
-                        let isonly = list.filter(j=>j.sourceName==i.sourceName);
-                        if(isonly.length==1 || !i.sourceName){
-                            grouplist.push(i);
-                            return;
-                        }
-                        let findgroup = grouplist.find(j=>j.sourceName==i.sourceName);
-                        if(findgroup){
-                            // no-op
-                        }else{
-                            let title = "";
-                            switch(i.source){
-                                case 'cronjob': title = '周期执行 "'+i.sourceTitle+'" 的脚本任务'; break;
-                                case 'deployment': title = '应用 "'+ i.sourceTitle +'" 的脚本任务'; break;
-                                case 'job': title = '脚本任务 "'+ i.sourceTitle +'"'; break;
-                                case 'custom': title = '脚本任务 "'+ i.sourceTitle +'"'; break;
-                                default: title = i.sourceTitle; break;
-                            }
-                            let titleBefore = '';
-                            let titleAfter = '';
-                            let matchTitle = title?.match(/^(\[[^\]]+\])(.*)$/)
-                            if(matchTitle){
-                                titleBefore = matchTitle[1];
-                                titleAfter = matchTitle[2];
-                            }else{
-                                titleBefore = title;
-                                titleAfter = '';
-                            }
-                            grouplist.push({
-                                key: i.sourceName,
-                                title: title,
-                                titleAfter: titleAfter,
-                                titleBefore: titleBefore,
-                                ...i,
-                            })
-                        }
-                    })
-                    this.joblist = grouplist;
-                })
+        async currentTask(row, type){
+            if (this.readOnly(row)) return;
+            const name = this.selectedName;
+            const path = '/apis/batch/v1/namespaces/'+this.namespaceActive+'/'+type+'/'+row.name;
+            const { data } = await k8sproxy.get(path);
+            if (name !== this.selectedName || this.request?.signal.aborted || isInstallationJob(data)) return;
+            if (row.dataItem && (row.dataItem.metadata.uid !== data.metadata.uid ||
+                taskGroupName(data,this.namespaceActive,type === 'jobs' ? 'Job' : 'CronJob') !== name)) {
+                this.$message.error('任务已变化，请刷新后重试');
+                return;
             }
+            return data;
         },
-        comStatus(){
-            if(!this.list?.length){return}
-            this.list.map((li,index)=>{
-                let filter = this.allJobs.filter(i=>{
-                    let matchesSearchJob = li.searchJob && i.searchJob === li.searchJob;
-                    let ownedByCronJob = i.ownerReferences?.some(ref=>ref.kind === 'CronJob' && ref.name === li.name);
-                    return matchesSearchJob || ownedByCronJob;
-                });
-                if(!filter?.length){
-                    li.status_class = 'c-99';
-                    return;
-                }
-                filter.sort((i,j)=>j.startTime-i.startTime);
-                li.status_class = filter[0].statusClass;
-            })
-        },
-        toYaml(row){
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ row.type +'/'+row.name).then(res=>{
-                let data = res?.data || {};
-                this.yamlData = {
-                    show: true,
-                    data: data,
-                    title: data?.metadata?.annotations?.title || data?.metadata?.name,
-                    submit: (data)=>{
-                        return k8sproxy.put('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ row.type +'/' + data?.metadata?.name, data).then(res=>{
-                            this.$message.success("修改成功");
-                            this.yamlData = {...this.yamlData, show:false,};
-                            this.getData();
-                        })
+        async toYaml(row){
+            const data = await this.currentTask(row, row.type);
+            if (!data) return;
+            const path = '/apis/batch/v1/namespaces/'+this.namespaceActive+'/'+row.type+'/'+row.name;
+            this.yamlData = {
+                show: true, data, title: row.title || row.name,
+                submit: async updated=>{
+                    if (!this.permission.includes('app/cronjob/edit')) return;
+                    if (updated.metadata?.name !== row.name || updated.metadata.namespace !== this.namespaceActive ||
+                        (updated.metadata.uid && updated.metadata.uid !== data.metadata.uid) || taskGroupName(updated, this.namespaceActive, data.kind) !== this.selectedName) {
+                        return this.$message.error('不能修改任务名称、空间、UID 或分组');
                     }
-                }
-            });
+                    updated.metadata.uid = data.metadata.uid;
+                    updated.metadata.resourceVersion = data.metadata.resourceVersion;
+                    await k8sproxy.put(path, updated);
+                    this.$message.success('修改成功');
+                    this.yamlData.show = false;
+                    this.getData();
+                },
+            };
         },
-        toEdit(row,type){
-            this.form.show = true;
-            this.form.id = row.name;
-            this.form.type = type;
-            this.form.defaultData = null;
+        toEdit(row){
+            if (this.readOnly(row)) return;
+            this.form = { show: true, id: row.name, uid: row.dataItem.metadata.uid,
+                type: row.type === 'jobs' ? 'job' : 'cronjob' };
         },
         async exeOnce(row){
-            const { data } = await k8sproxy.get('/apis/batch/v1/namespaces/' + this.namespaceActive + '/cronjobs/' + row.name);
+            const data = await this.currentTask(row, 'cronjobs');
+            if (!data) return;
             const { metadata, spec } = data.spec.jobTemplate;
             return this.createRun({
                 metadata: {
-                    labels: { ...data.metadata.labels, ...metadata?.labels, 'w7.cc/job-source': 'cronjob' },
+                    labels: { ...data.metadata.labels, ...metadata?.labels, 'w7.cc/job-source': 'cronjob', 'w7panel.com/cronjob-uid': data.metadata.uid },
                     annotations: { ...data.metadata.annotations, ...metadata?.annotations },
                 },
                 spec,
             });
         },
         async copyJob(row){
-            const path = '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs';
-            const { data } = await k8sproxy.get(path + '/' + row.name);
-            return this.createRun(data);
+            const data = await this.currentTask(row, 'jobs');
+            if (data) return this.createRun(data);
         },
         async createRun(data){
+            if (isInstallationJob(data)) return;
             const path = '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs';
             const { template, ...spec } = data.spec;
             delete spec.selector;
@@ -500,20 +431,16 @@ export default {
                 this.getData();
             }
         },
-        exeImt(row, type, suspend){
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ (type=='CronJob'?'cronjobs':'jobs') +'/'+row.name).then(res=>{
-                let data = res?.data || {};
-                data.spec.suspend = type=='CronJob'? row.suspend : (suspend!==undefined? suspend : row.suspend);
-
-                k8sproxy.put('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ (type=='CronJob'?'cronjobs':'jobs') +'/'+row.name, data).then(res=>{
-                    if(res?.data){
-                        this.$message.success('操作成功');
-                        this.getData();
-                    }
-                })
-            })
+        async changeSuspend(row, suspend){
+            const data = await this.currentTask(row, 'cronjobs');
+            if (!data) return;
+            data.spec.suspend = suspend;
+            await k8sproxy.put('/apis/batch/v1/namespaces/'+this.namespaceActive+'/cronjobs/'+row.name, data);
+            this.$message.success('操作成功');
+            this.getData();
         },
         toDelete(row){
+            if (this.readOnly(row)) return;
             const uid = row.dataItem?.metadata?.uid;
             if (!uid) return this.$message.error('任务已变化，请刷新后重试');
             return k8sproxy.delete('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ row.type +'/'+row.name, {
@@ -523,7 +450,7 @@ export default {
                 this.getData();
             })
         },
-        
+
         createName(length){
             let len = length || 8;
             let s = 'abcdefghijklmnopqrstuvwxyz';
@@ -585,6 +512,8 @@ export default {
 </script>
 
 <style scoped>
+.task-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.subtext { color: var(--color-text-3); font-size: 12px; margin-top: 4px; }
 .point{display:inline-block; width:8px; height:8px; border-radius:50%; background:#999; margin-left:6px; margin-right:6px;}
 .point.c-red{background:#D00805;}
 .point.c-green{background:#00A870;}

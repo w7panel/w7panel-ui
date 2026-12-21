@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { GROUP_NAMESPACE_LABEL, logicalGroupName, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
+import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
 
 test('AppGroup metadata reads only migrated keys', () => {
     const group = { metadata: { labels: {}, annotations: {
@@ -155,4 +155,52 @@ test('resource browser filters AppGroups by label while preserving cluster URLs'
     await change('default');
     assert.equal(calls[2].url, '/k8s-proxy/apis/apps/v1/namespaces/default/deployments');
     assert.equal(calls[2].params, undefined);
+});
+
+test('manual scale explicitly cancels queued targets even when actual replicas are unchanged', () => {
+    for (const replicas of [0, 2]) {
+        const group = { 'w7panel.com/group-name': 'suite' };
+        for (const topLevel of [true, false]) {
+            const workload = {
+                metadata: { uid: 'original', annotations: topLevel ? group : {} },
+                spec: { replicas, template: { metadata: { annotations: topLevel ? {} : group } } },
+            };
+            assert.deepEqual(manualReplicaPatch(workload, replicas), {
+                metadata: { uid: 'original', annotations: { 'w7panel.com/desired-replicas': String(replicas) } },
+                spec: { replicas },
+            });
+        }
+    }
+    const ordinary = { metadata: { labels: { 'w7panel.com/group-name': 'suite' } } };
+    assert.deepEqual(manualReplicaPatch(ordinary, 2), { spec: { replicas: 2 } });
+    const detail = readFileSync('src/views/app/pages/detail-content.vue', 'utf8');
+    assert.match(detail, /resolveManualReplicaPatch\(k8sproxy, this.data, replicas\)/);
+});
+
+
+test('existing Helm release can cancel queued expansion without writing targets to unrelated releases', async () => {
+    const workload = {
+        kind: 'Deployment', metadata: { uid: 'web', namespace: 'team', annotations: {
+            'meta.helm.sh/release-name': 'q', 'meta.helm.sh/release-namespace': 'team',
+        } }, spec: { replicas: 2 },
+    };
+    const client = { get: async path => {
+        assert.equal(path, groupPath('team', 'q'));
+        return {data: {metadata: {labels: {[GROUP_NAMESPACE_LABEL]: 'team'}}}};
+    }};
+    const patch = await resolveManualReplicaPatch(client, workload, 2);
+    assert.equal(patch.metadata.uid, 'web');
+    assert.equal(patch.metadata.annotations['w7panel.com/desired-replicas'], '2');
+    client.get = async () => {throw {response:{status:404}}};
+    assert.deepEqual(await resolveManualReplicaPatch(client, workload, 2), {spec:{replicas:2}});
+    workload.spec.template = {metadata:{annotations:{'w7panel.com/group-name':'q'}}};
+    assert.deepEqual(await resolveManualReplicaPatch(client, workload, 2), {spec:{replicas:2}});
+    assert.deepEqual(await resolveManualReplicaPatch(client, workload, 3), {spec:{replicas:3}});
+    client.get = async () => ({data:{metadata:{labels:{[GROUP_NAMESPACE_LABEL]:'elsewhere'}}}});
+    await assert.rejects(resolveManualReplicaPatch(client, workload, 2), /归属空间不匹配/);
+    workload.metadata.annotations['meta.helm.sh/release-namespace'] = 'elsewhere';
+    assert.deepEqual(manualReplicaPatch(workload, 2), {spec:{replicas:2}});
+    workload.metadata.annotations['meta.helm.sh/release-namespace'] = 'team';
+    workload.metadata.annotations['w7panel.com/skip-appgroup-scheduling'] = 'true';
+    assert.deepEqual(manualReplicaPatch(workload, 2), {spec:{replicas:2}});
 });

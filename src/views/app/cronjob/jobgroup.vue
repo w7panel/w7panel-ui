@@ -1,156 +1,106 @@
 <template>
-  <div class="padding-20">
-    <route-breadcrumb />
-    <div class="layout bg-white">
-      <aside>
-        <div class="heading"
-            ><strong>资源分组</strong
-          ><a-button
-            v-if="permission.includes('app/jobgroups/add')"
-            size="small"
-            type="primary"
-            @click="editGroup()"
-            >新增</a-button
-          ></div
+  <div>
+    <div v-if="currentGroup" class="bg-white padding-20">
+      <div class="heading">
+        <strong>系统配置</strong>
+        <a-space wrap>
+          <a-link v-if="permission.includes('app/jobgroups')" @click="resourcesVisible = true">关联资源（{{ resources.length }}）</a-link>
+          <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openYaml()">查看 YAML</a-link>
+          <a-link v-if="selectedName !== 'image-build' && permission.includes('app/jobgroups/edit')" @click="editGroup(currentGroup)">编辑分组</a-link>
+          <a-popconfirm
+            v-if="canDeleteGroup(currentGroup)"
+            content="删除分组会清理显式绑定的资源，包括仅在模板中绑定的资源。仅按 Helm 发布名关联的资源会保留，因配额排队的副本和任务将恢复，手动暂停的任务保持暂停。确定继续吗？"
+            @ok="deleteGroup(currentGroup)"
+          >
+            <a-link status="danger">删除分组</a-link>
+          </a-popconfirm>
+          <a-link @click="$emit('refresh')">刷新</a-link>
+        </a-space>
+      </div>
+      <div class="summary">
+        <div
+          ><small>排队</small
+          >{{
+            queueingLabel(currentGroup.spec?.scheduling)
+          }}</div
         >
-        <a-spin :loading="loading">
-          <div
-            v-for="group in groups"
-            :key="group.metadata.name"
-            class="group"
-            :class="{ active: selectedName === group.metadata.name }"
-          >
-            <button type="button" class="group-name" @click="openGroup(group.metadata.name)">{{ group.metadata.name }}</button>
-            <span v-if="group.metadata.name !== 'image-build'" class="actions">
-              <a-link
-                v-if="permission.includes('app/jobgroups/edit')"
-                @click.stop="editGroup(group)"
-                ><icon-edit
-              /></a-link>
-              <a-popconfirm
-                v-if="permission.includes('app/jobgroups/delete')"
-                content="删除分组会一并删除所有关联资源。确定继续吗？"
-                @ok="deleteGroup(group)"
-                ><a-link status="danger" @click.stop><icon-delete /></a-link
-              ></a-popconfirm>
-            </span>
-          </div>
-          <a-empty
-            v-if="!groups.length && !loading"
-            description="暂无资源分组"
-          />
-        </a-spin>
-      </aside>
-      <main>
-        <template v-if="currentGroup">
-          <div class="heading"
-            ><strong>{{ selectedName }}</strong
-            ><div
-              ><a-link @click="openYaml(selectedName)">查看 YAML</a-link
-              ><a-link class="ml-10" @click="getGroups">刷新</a-link></div
-            ></div
-          >
-          <div class="summary">
-            <div
-              ><small>排队</small
-              >{{
-                queueingLabel(currentGroup.spec?.scheduling)
-              }}</div
-            >
-            <div
-              ><small>Job 放置策略</small
-              >{{ placementLabel(currentGroup.spec?.scheduling?.placementStrategy) }}</div
-            >
-            <div
-              ><small>资源配额（已分配 / 实际使用 / 总额 / 剩余 / 待准入）</small
-              ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
-                >{{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}</p
-              ><span v-if="!quotaRows(currentGroup).length">未限制</span></div
-            >
-            <div
-              ><small>节点标签</small
-              >{{ labelText(currentGroup.spec?.scheduling?.nodeLabels) }}</div
-            >
-            <div
-              ><small>容忍污点</small
-              >{{ currentGroup.spec?.scheduling?.tolerations?.length || 0 }} 条</div
-            >
-          </div>
-          <div class="heading task-heading"
-            ><strong>关联资源（{{ resources.length }}）</strong
-            ><div
-              ><a-link @click="openResourceBrowser()">资源对象浏览器</a-link
-              ><a-button
-                class="ml-10"
-                v-if="selectedName !== 'image-build' && permission.includes('app/cronjob/add')"
-                size="small"
-                type="primary"
-                @click="editTask()"
-                >新增任务</a-button
-              ><a-link class="ml-10" @click="getGroups">刷新</a-link></div
-            ></div
-          >
-          <a-table
-            :data="resources"
-            :loading="tasksLoading"
-            :pagination="false"
-            :bordered="false"
-            :table-layout-fixed="true"
-            :scroll="{ x: 1050 }"
-            row-key="key"
-          >
-            <template #columns>
-              <a-table-column title="资源名称" :width="360" :ellipsis="true"
-                ><template #cell="{ record }"
-                  ><a-link class="resource-name" :title="record.name" @click="record.raw && (record.kind === 'Job' || record.kind === 'CronJob') ? showLog(record) : openResourceYaml(record)">{{
-                    record.name
-                  }}</a-link></template
-                ></a-table-column
-              >
-              <a-table-column title="类型" data-index="kind" :width="120" />
-              <a-table-column title="准入状态" :width="120"
-                ><template #cell="{ record }"
-                  >{{ phaseLabel(record.phase) }}</template
-                ></a-table-column
-              >
-              <a-table-column title="副本（准入 / 期望）" :width="170"
-                ><template #cell="{ record }"
-                  >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? (record.admittedReplicas ?? 0) + ' / ' + (record.desiredReplicas ?? 0) : '—' }}</template
-                ></a-table-column
-              >
-              <a-table-column title="操作" :width="260"
-                ><template #cell="{ record }"
-                  ><span class="resource-actions"><a-link
-                    v-if="record.raw && permission.includes('app/cronjob/edit')"
-                    @click="editTask(record)"
-                    >编辑</a-link
-                  ><a-popconfirm
-                    v-if="record.raw && permission.includes('app/cronjob/delete')"
-                    content="确定删除任务吗？"
-                    @ok="deleteTask(record)"
-                    ><a-link class="ml-10" status="danger"
-                      >删除</a-link
-                    ></a-popconfirm
-                  ><a-link
-                    v-if="!['Job', 'CronJob', 'Pod'].includes(record.kind) && permission.includes('app/jobgroups/edit')"
-                    @click="openResourceYaml(record, true)"
-                    >编辑</a-link
-                  ><a-popconfirm
-                    v-if="!['Job', 'CronJob', 'Pod'].includes(record.kind) && permission.includes('app/jobgroups/delete')"
-                    content="确定删除该关联资源吗？"
-                    @ok="deleteResource(record)"
-                    ><a-link class="ml-10" status="danger">删除</a-link></a-popconfirm
-                  ><a-link class="ml-10" @click="openResourceYaml(record)">YAML</a-link
-                  ><a-link class="ml-10" @click="openResourceBrowser(record)">管理</a-link
-                  ></span></template
-                ></a-table-column
-              >
-            </template>
-          </a-table>
-        </template>
-        <a-empty v-else description="请选择左侧资源分组" />
-      </main>
+        <div
+          ><small>Job 放置策略</small
+          >{{ placementLabel(currentGroup.spec?.scheduling?.placementStrategy) }}</div
+        >
+        <div
+          ><small>资源配额（已分配 / 实际使用 / 总额 / 剩余 / 待准入）<a-tag v-if="currentGroup.status?.scheduling?.phase === 'OverQuota'" color="red">已超额</a-tag>
+          <a-tag v-else-if="currentGroup.status?.scheduling?.phase === 'InvalidResources'" color="red">资源声明无效，暂停新增准入</a-tag></small
+          ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
+            >{{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}</p
+          ><span v-if="!quotaRows(currentGroup).length">未限制</span></div
+        >
+        <div
+          ><small>节点标签</small
+          >{{ labelText(currentGroup.spec?.scheduling?.nodeLabels) }}</div
+        >
+        <div
+          ><small>容忍污点</small
+          >{{ currentGroup.spec?.scheduling?.tolerations?.length || 0 }} 条</div
+        >
+      </div>
     </div>
+    <a-drawer
+      v-if="currentGroup && permission.includes('app/jobgroups')"
+      :visible="resourcesVisible"
+      :title="selectedName + ' · 关联资源'"
+      width="min(1100px, 100vw)"
+      :footer="false"
+      @cancel="resourcesVisible = false"
+    >
+      <div class="heading">
+        <a-link @click="openResourceBrowser()">资源对象浏览器</a-link>
+        <a-link @click="$emit('refresh')">刷新</a-link>
+      </div>
+      <a-table
+        :data="resources"
+        :pagination="false"
+        :bordered="false"
+        :table-layout-fixed="true"
+        :scroll="{ x: 1050 }"
+        row-key="key"
+      >
+        <template #columns>
+          <a-table-column title="资源名称" :width="360" :ellipsis="true"
+            ><template #cell="{ record }"
+              ><a-link class="resource-name" :title="record.name" @click="record.task ? $emit('log', record.task) : openResourceYaml(record)">{{
+                record.name
+              }}</a-link></template
+            ></a-table-column
+          >
+          <a-table-column title="类型" data-index="kind" :width="120" />
+          <a-table-column title="准入状态" :width="120"
+            ><template #cell="{ record }"
+              >{{ phaseLabel(record.phase) }}</template
+            ></a-table-column
+          >
+          <a-table-column title="副本（准入 / 期望）" :width="170"
+            ><template #cell="{ record }"
+              >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? (record.admittedReplicas ?? 0) + ' / ' + (record.desiredReplicas ?? 0) : '—' }}</template
+            ></a-table-column
+          >
+          <a-table-column title="操作" :width="260"
+            ><template #cell="{ record }"
+              ><span class="resource-actions">
+                <a-link v-if="record.task" @click="$emit('log', record.task)">日志</a-link>
+                <template v-if="isBatchGroup(currentGroup) && !['Job', 'CronJob', 'Pod'].includes(record.kind)">
+                  <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openResourceYaml(record, true)">编辑</a-link>
+                  <a-popconfirm v-if="permission.includes('app/jobgroups/delete')" content="确定删除该关联资源吗？" @ok="deleteResource(record)">
+                    <a-link class="ml-10" status="danger">删除</a-link>
+                  </a-popconfirm>
+                </template>
+                <a-link class="ml-10" @click="openResourceYaml(record)">YAML</a-link>
+                <a-link class="ml-10" @click="openResourceBrowser(record)">管理</a-link>
+              </span></template>
+          </a-table-column>
+        </template>
+      </a-table>
+    </a-drawer>
     <a-drawer
       :visible="form.show"
       :title="form.exists ? '编辑分组' : '新增分组'"
@@ -251,25 +201,6 @@
         >
       </a-form>
     </a-drawer>
-    <cronjob-drawer
-      :show="taskForm.show"
-      :id="taskForm.id"
-      :type="taskForm.type"
-      :group="selectedName"
-      :placement-strategy="currentGroup?.spec?.scheduling?.placementStrategy || 'binpack'"
-      @close="closeTaskForm"
-    />
-    <job-log
-      :show="log.show"
-      mode="modal"
-      title="执行记录"
-      :job-list="log.jobs"
-      :job-name="log.name"
-      :show-tabs="log.tabs"
-      :namespace="namespaceActive"
-      :tail-lines="100"
-      @close="log.show = false"
-    />
     <yaml-drawer
       :show="yamlData.show"
       :title="yamlData.title"
@@ -284,10 +215,8 @@
 
 <script>
   import { k8sproxy } from '@/utils/api';
-  import { clusterGroupName, getAppGroupApi, getSchedulingGroup, groupPath, logicalGroupName, newBatchGroup, jobResult } from '@/utils/appgroup';
+  import { clusterGroupName, getAppGroupApi, getSchedulingGroup, groupPath, logicalGroupName, newBatchGroup, isBatchGroup } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
-  import cronjobDrawer from './cronjob-drawer.vue';
-  import jobLog from '@/components/job-log.vue';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
 
@@ -348,20 +277,19 @@
   };
 
   export default {
-    components: { yamlDrawer, cronjobDrawer, jobLog },
+    props: {
+      currentGroup: Object,
+      tasks: { type: Array, default: () => [] },
+    },
+    emits: ['refresh', 'saved', 'deleted', 'log'],
+    components: { yamlDrawer },
     data() {
       return {
         namespaceActive: '',
         permission: [],
-        groups: [],
-        selectedName: '',
-        tasks: [],
-        loading: false,
-        tasksLoading: false,
+        resourcesVisible: false,
         quotaFields,
         yamlData: { show: false, title: '', data: {}, editable: false },
-        taskForm: { show: false, id: '', type: 'cronjob' },
-        log: { show: false, jobs: [], name: '', tabs: false },
         form: {
           show: false,
           exists: false,
@@ -379,17 +307,17 @@
       };
     },
     computed: {
-      currentGroup() {
-        return this.groups.find(
-          (item) => item.metadata.name === this.selectedName
-        );
+      selectedName() {
+        return logicalGroupName(this.currentGroup);
       },
       resources() {
         const items = new Map((this.currentGroup?.status?.scheduling?.items || []).map(
           (item) => [item.kind + '/' + item.name, { ...item, key: item.kind + '/' + item.name }]
         ));
         // 创建和重建任务后，调度状态可能比 Job 列表晚一轮。
-        for (const { raw, type } of this.tasks) {
+        for (const task of this.tasks) {
+          const { dataItem: raw, type } = task;
+          if (raw.metadata.namespace && raw.metadata.namespace !== this.namespaceActive) continue;
           const kind = type === 'jobs' ? 'Job' : 'CronJob';
           if (getSchedulingGroup(raw, this.namespaceActive, kind) !== this.selectedName) continue;
           const { name, uid } = raw.metadata;
@@ -397,7 +325,7 @@
           const item = items.get(key);
           items.set(key, {
             ...(item?.uid === uid ? item : {}),
-            key, kind, name, uid, apiVersion: 'batch/v1', raw, type,
+            key, kind, name, uid, apiVersion: 'batch/v1', task,
           });
         }
         return [...items.values()];
@@ -406,9 +334,15 @@
     created() {
       this.namespaceActive = useNamespaceStore().namespace;
       this.permission = getPermission() || [];
-      this.getGroups();
     },
     methods: {
+      isBatchGroup,
+      canDeleteGroup(group) {
+        return this.permission.includes('app/jobgroups/delete') && isBatchGroup(group) &&
+          logicalGroupName(group) !== 'image-build' &&
+          !group.spec?.install && !group.spec?.addon && !group.metadata.labels?.['w7panel.com/parent'] &&
+          !group.metadata.annotations?.['w7.cc/uninstall-crds'];
+      },
       queueingLabel(policy) {
         if (policy?.queueingStrategy === 'Disabled') return '已关闭';
         return policy?.resourceLimits?.coveredResources?.length ? '已开启' : '未设置配额';
@@ -439,8 +373,13 @@
       },
       async openResourceYaml(record, editable = false) {
         const path = this.resourcePath(record);
-        if (!path) return;
+        if (!path || (editable && (!isBatchGroup(this.currentGroup) || !this.permission.includes('app/jobgroups/edit')))) return;
         const res = await k8sproxy.get(path);
+        if (!record.uid || res.data?.metadata?.uid !== record.uid ||
+            (editable && getSchedulingGroup(res.data, this.namespaceActive) !== this.selectedName)) {
+          this.$message.error('关联资源已变化，请刷新后重试');
+          return;
+        }
         this.yamlData = { show: true, title: record.kind + '/' + record.name + ' YAML', data: res.data, editable, path };
       },
       async saveResourceYaml(data) {
@@ -451,21 +390,22 @@
           this.$message.error('不能修改资源身份或所属分组');
           return;
         }
+        data.metadata.uid = original.metadata.uid;
         data.metadata.resourceVersion = original.metadata.resourceVersion;
         await k8sproxy.put(this.yamlData.path, data);
         this.yamlData.show = false;
-        await this.getGroups();
+        this.$emit('refresh');
       },
       async deleteResource(record) {
         const path = this.resourcePath(record);
-        if (!path) return;
+        if (!path || !record.uid || !isBatchGroup(this.currentGroup) || !this.permission.includes('app/jobgroups/delete')) return;
         const current = (await k8sproxy.get(path)).data;
         if (current.metadata?.uid !== record.uid || getSchedulingGroup(current, this.namespaceActive) !== this.selectedName) {
           this.$message.error('关联资源已变化，请刷新后重试');
           return;
         }
         await k8sproxy.delete(path, { data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: record.uid } } });
-        await this.getGroups();
+        this.$emit('refresh');
       },
       placementLabel(value) {
         return value === 'spread' ? '打散分布' : '集中放置';
@@ -490,146 +430,8 @@
           pending: group?.status?.scheduling?.resources?.pending?.[name] ?? '0',
         }));
       },
-      async getGroups() {
-        this.loading = true;
-        try {
-          const res = await k8sproxy.get(
-            getAppGroupApi(),
-            { params: { labelSelector: 'w7panel.com/namespace=' + this.namespaceActive + ',w7panel.com/resource-type=batch' } }
-          );
-          // 任务注解使用空间内名称，只有请求 AppGroup 才使用集群名称。
-          this.groups = (res?.data?.items || [])
-            .filter(({ metadata }) => metadata?.labels?.['w7panel.com/resource-type'] === 'batch' &&
-              metadata.labels['w7panel.com/namespace'] === this.namespaceActive)
-            .map(item => ({ ...item, metadata: { ...item.metadata, name: logicalGroupName(item) } }));
-          if (
-            !this.selectedName ||
-            !this.groups.some(
-              (item) => item.metadata.name === this.selectedName
-            )
-          )
-            this.selectedName = this.groups[0]?.metadata.name || '';
-          if (this.selectedName) await this.loadTasks();
-        } finally {
-          this.loading = false;
-        }
-      },
-      async openGroup(name) {
-        this.selectedName = name;
-        this.tasks = [];
-        await this.loadTasks();
-      },
-      async openYaml(name) {
-        const res = await k8sproxy.get(
-          groupPath(this.namespaceActive, name)
-        );
-        this.yamlData = { show: true, title: name + ' YAML', data: res.data };
-      },
-      async loadTasks() {
-        this.tasksLoading = true;
-        try {
-          const selectedName = this.selectedName;
-          const base = '/apis/batch/v1/namespaces/' + this.namespaceActive;
-          const [jobs, crons] = await Promise.all([
-            k8sproxy.get(base + '/jobs'),
-            k8sproxy.get(base + '/cronjobs'),
-          ]);
-          if (this.selectedName !== selectedName) return;
-          this.tasks = [
-            ...this.taskRows(jobs?.data?.items || [], 'jobs'),
-            ...this.taskRows(crons?.data?.items || [], 'cronjobs'),
-          ];
-        } finally {
-          this.tasksLoading = false;
-        }
-      },
-      taskRows(items, type) {
-        const kind = type === 'jobs' ? 'Job' : 'CronJob';
-        return items
-          .filter(
-            (item) =>
-              getSchedulingGroup(item, this.namespaceActive, kind) === this.selectedName &&
-              (type !== 'jobs' || (
-                item.metadata?.labels?.['w7.cc/job-source'] !== 'cronjob' &&
-                !item.metadata?.ownerReferences?.some((ref) => ref.kind === 'CronJob')
-              ))
-          )
-          .map((item) => ({
-            key: type + '/' + item.metadata.name,
-            name: item.metadata.annotations?.title || item.metadata.name,
-            type,
-            kind: type === 'jobs' ? '单次执行' : '周期执行',
-            created: window.formatDate(item.metadata.creationTimestamp || ''),
-            raw: item,
-          }));
-      },
-      editTask(record) {
-        this.taskForm = {
-          show: true,
-          id: record?.raw?.metadata?.name || '',
-          type: record?.type === 'jobs' ? 'job' : 'cronjob',
-        };
-      },
-      closeTaskForm(saved) {
-        this.taskForm.show = false;
-        if (saved) this.getGroups();
-      },
-      async toggleCron(record, enabled) {
-        const path =
-          '/apis/batch/v1/namespaces/' +
-          this.namespaceActive +
-          '/cronjobs/' +
-          record.raw.metadata.name;
-        const data = JSON.parse(JSON.stringify(record.raw));
-        data.spec.suspend = !enabled;
-        await k8sproxy.put(path, data);
-        this.getGroups();
-      },
-      async deleteTask(record) {
-        await k8sproxy.delete(
-          '/apis/batch/v1/namespaces/' +
-            this.namespaceActive +
-            '/' +
-            record.type +
-            '/' +
-            record.raw.metadata.name,
-          { data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: record.raw.metadata.uid } } }
-        );
-        this.getGroups();
-      },
-      async showLog(record) {
-        if (record.type === 'jobs') {
-          this.log = {
-            show: true,
-            jobs: [],
-            name: record.raw.metadata.name,
-            tabs: false,
-          };
-          return;
-        }
-        const res = await k8sproxy.get(
-          '/apis/batch/v1/namespaces/' + this.namespaceActive + '/jobs'
-        );
-        const jobs = (res?.data?.items || [])
-          .filter((job) =>
-            job.metadata?.ownerReferences?.some(
-              (ref) =>
-                ref.kind === 'CronJob' && ref.name === record.raw.metadata.name
-            )
-          )
-          .map((job) => ({
-            name: job.metadata.name,
-            title: job.metadata.annotations?.title || job.metadata.name,
-            startTime: window.formatDate(job.status?.startTime || ''),
-            stimes: job.status?.startTime ? new Date(job.status.startTime).getTime() : 0,
-            duration: job.status?.completionTime && job.status?.startTime
-              ? Math.floor((new Date(job.status.completionTime) - new Date(job.status.startTime)) / 1000) + '秒'
-              : '',
-            ...jobResult(job),
-            dataItem: job,
-            type: 'jobs',
-          })).sort((a,b)=>b.stimes-a.stimes);
-        this.log = { show: true, jobs, name: '', tabs: true };
+      openYaml() {
+        this.yamlData = { show: true, title: this.selectedName + ' YAML', data: this.currentGroup, editable: false };
       },
       editGroup(group) {
         const limits = group?.spec?.scheduling?.resourceLimits || {};
@@ -646,7 +448,8 @@
         this.form = {
           show: true,
           exists: Boolean(group),
-          name: group?.metadata?.name || '',
+          name: logicalGroupName(group),
+          uid: group?.metadata?.uid,
           queueing: group?.spec?.scheduling?.queueingStrategy !== 'Disabled',
           strategy: group?.spec?.scheduling?.queueingStrategy || 'BestEffortFIFO',
           placementStrategy: group?.spec?.scheduling?.placementStrategy || 'binpack',
@@ -668,13 +471,13 @@
           this.$message.error('请在镜像管理的镜像构建中配置此分组');
           return;
         }
-        const old = this.groups.find((item) => item.metadata.name === name);
-        if (this.form.exists && !old) {
+        const old = this.currentGroup;
+        if (this.form.exists && (!isBatchGroup(old) || this.selectedName !== name || this.form.uid !== old.metadata.uid)) {
           this.$message.error('分组已变化，请刷新后重试');
           return;
         }
         if (!this.form.exists && old) {
-          this.$message.error('分组名称已存在');
+          this.$message.error('请返回计划任务首页新增分组');
           return;
         }
         const limits = old?.spec?.scheduling?.resourceLimits;
@@ -749,16 +552,15 @@
           ? k8sproxy.put(groupPath(this.namespaceActive, name), group)
           : k8sproxy.post(path, group));
         this.form.show = false;
-        this.selectedName = name;
-        await this.getGroups();
+        this.$emit('saved', name);
       },
       async deleteGroup(group) {
-        const name = group.metadata.name;
-        if (name === 'image-build') return;
+        if (!this.canDeleteGroup(group)) return;
+        const name = logicalGroupName(group);
         const path = groupPath(this.namespaceActive, name);
         const { data: current } = await k8sproxy.get(path);
         const meta = current?.metadata;
-        if (!meta?.uid || meta.uid !== group.metadata.uid || !meta.resourceVersion ||
+        if (!this.canDeleteGroup(current) || !meta?.uid || meta.uid !== group.metadata.uid || !meta.resourceVersion ||
             meta.labels?.['w7panel.com/namespace'] !== this.namespaceActive ||
             logicalGroupName(current) !== name || meta.deletionTimestamp) {
           this.$message.error('分组已变化，请刷新后重试');
@@ -768,26 +570,13 @@
           apiVersion: 'v1', kind: 'DeleteOptions',
           preconditions: { uid: meta.uid, resourceVersion: meta.resourceVersion },
         } });
-        await this.getGroups();
+        this.$emit('deleted');
       },
     },
   };
 </script>
 
 <style scoped>
-  .layout {
-    display: grid;
-    grid-template-columns: 230px minmax(0, 1fr);
-    min-height: 500px;
-  }
-  .layout aside {
-    padding: 20px 12px;
-    border-right: 1px solid var(--color-border-2);
-  }
-  .layout main {
-    padding: 20px;
-    min-width: 0;
-  }
   .heading {
     display: flex;
     align-items: center;
@@ -795,39 +584,6 @@
     gap: 12px;
     margin-bottom: 16px;
     font-size: 16px;
-  }
-  .group {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 10px 12px;
-    cursor: pointer;
-    border-radius: 6px;
-  }
-  .group:hover,
-  .group.active {
-    background: var(--color-fill-2);
-  }
-  .group-name {
-    flex: 1;
-    border: 0;
-    background: transparent;
-    text-align: left;
-    color: inherit;
-    cursor: pointer;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .actions {
-    display: none;
-    gap: 10px;
-    flex: none;
-  }
-  .group:hover .actions,
-  .group:focus-within .actions {
-    display: flex;
   }
   .summary {
     display: grid;
@@ -847,9 +603,6 @@
   }
   .summary p {
     margin: 0;
-  }
-  .task-heading {
-    margin-top: 28px;
   }
   .resource-name {
     display: inline-block;
@@ -888,13 +641,6 @@
     width: 100%;
   }
   @media (max-width: 800px) {
-    .layout {
-      grid-template-columns: 1fr;
-    }
-    .layout aside {
-      border-right: 0;
-      border-bottom: 1px solid var(--color-border-2);
-    }
     .summary {
       grid-template-columns: 1fr;
     }

@@ -30,3 +30,22 @@ const matchExports = {};
 vm.runInNewContext(matchCode, { exports: matchExports, require: () => ({ default: routes }) });
 assert.equal(matchExports.keyToPermissionPath('cloud'), 'system/cloud');
 assert.equal(matchExports.keyToPermissionPath('hidden-detail'), 'system/hidden/detail');
+
+// Verify the menu and action grants against the actual application route metadata.
+const appSource = fs.readFileSync('src/router/routes/modules/app.ts', 'utf8');
+const appCode = ts.transpileModule(appSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
+const appExports = {};
+vm.runInNewContext(appCode,{exports:appExports,require:()=>({DEFAULT_LAYOUT:{}})});
+const appTree = menuExports.buildPermissionMenuTree(appExports.default)[0];
+assert.equal(appTree.children.filter(node=>node.route==='app/cronjob').length,1);
+assert.equal(appTree.children.some(node=>node.route==='app/jobgroups'),false);
+const tasks = appTree.children.find(node=>node.route==='app/cronjob');
+assert.ok(tasks.children.some(node=>node.route==='app/jobgroups/edit' && node.title==='配置分组'));
+const appMatch = {};
+vm.runInNewContext(matchCode,{exports:appMatch,require:()=>appExports});
+assert.ok(appMatch.hasPermission(['app/jobgroups'],'/app/cronjob','app-cronjob'));
+assert.equal(appMatch.hasPermission(['app/jobgroups'],'app/cronjob/delete'),false);
+assert.equal(appMatch.hasPermission(['app/cronjob/add'],'app/jobgroups/add'),false);
+assert.equal(appMatch.keyToPermissionPath('app-jobgroups-delete'),'app/jobgroups/delete');
+assert.ok(appMatch.expandPermissionValues(['app/*']).includes('app/jobgroups/edit'));
+assert.match(fs.readFileSync('src/router/index.ts','utf8'), /path: '\/app\/jobgroups', redirect: \{ name: 'app-cronjob' \}/);

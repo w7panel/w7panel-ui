@@ -382,7 +382,12 @@
                                 </div>
                             </div>
                         </div>
-                        <a-input-number v-else v-model="replicasForm.replicas" placeholder="请输入实例数量" mode="button" class="mt-20" style="width:200px;" />
+                        <template v-else>
+                            <a-input-number v-model="replicasForm.replicas" :min="0" :precision="0" placeholder="请输入实例数量" mode="button" class="mt-20" style="width:200px;" />
+                            <div v-if="getSchedulingGroup(data, namespaceActive, data?.kind || 'Deployment')" class="mt-10 c-99">
+                                提交当前实例数量可取消排队中的扩容。
+                            </div>
+                        </template>
                     </div>
                 </a-form-item>
             </a-form>
@@ -437,6 +442,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import { getSchedulingGroup, resolveManualReplicaPatch } from '@/utils/appgroup';
 import axios from 'axios'
 import { useNamespaceStore } from '@/store';
 import { getUserInfo } from '@/utils/auth';
@@ -536,6 +542,7 @@ export default {
         // this.getConfigmap();
     },
     methods: {
+        getSchedulingGroup,
         getDataUpdate(data){
             let spec = data?.spec || {};
             let source = spec.updateStrategy || {};
@@ -704,7 +711,7 @@ export default {
                 }
             })
         },
-        submitReplicas(){
+        async submitReplicas(){
             if(this.userInfo?.['k3k.io/cluster-mode']=='shared' && !this.replicasForm.passed){
                 this.$message.error('检测失败，剩余配额不足')
                 return;
@@ -712,14 +719,27 @@ export default {
             if(this.submitLoading){ return; }
             this.submitLoading = true;
             if(!this.replicasForm.isAuto){
-                k8sproxy.patch("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.$route.params.kind +"/"+this.$route.params.id,{spec:{replicas: this.replicasForm.replicas}},{
-                    headers: {'Content-Type': 'application/strategic-merge-patch+json'}
-                }).then(res=>{
-                    k8sproxy.delete('/apis/autoscaling/v2/namespaces/'+this.namespaceActive+'/horizontalpodautoscalers/'+this.$route.params.id,{noAlert:true});
+                const path = "/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.$route.params.kind +"/"+this.$route.params.id;
+                const hpaPath = '/apis/autoscaling/v2/namespaces/'+this.namespaceActive+'/horizontalpodautoscalers/'+this.$route.params.id;
+                try {
+                    const replicas = this.replicasForm.replicas;
+                    if (!Number.isInteger(replicas) || replicas < 0) {
+                        this.$message.error('请输入非负整数');
+                        return;
+                    }
+                    const patch = await resolveManualReplicaPatch(k8sproxy, this.data, replicas);
+                    await k8sproxy.patch(path, patch, {
+                        headers: {'Content-Type': 'application/strategic-merge-patch+json'}
+                    });
+                    k8sproxy.delete(hpaPath,{noAlert:true});
                     this.replicasForm.dialog = false;
                     this.$message.success("修改成功");
                     this.$emit('refresh');
-                }).finally(()=>{ this.submitLoading = false; })
+                } catch (error) {
+                    this.$message.error(error?.response?.data?.message || error?.message || '修改副本数失败');
+                } finally {
+                    this.submitLoading = false;
+                }
             }else{
                 let metrics = this.replicasForm.list.filter(i=>i.value).map((i)=>{
                     let dw = i.type=='Utilization'? '' : (i.name=="cpu"?'m':'Mi');

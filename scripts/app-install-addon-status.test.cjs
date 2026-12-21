@@ -12,11 +12,11 @@ function setup(installation,group){
   clearTimeout(){},setTimeout(){polls++;return 1},
   k8sproxy:{async get(url){calls.push(url);const data=url.startsWith('/apis/addon.w7panel.com/')?installation:group;if(data instanceof Error)throw data;return {data}}},
  });
- const state={namespaceActive:'tenant',installationName:'requested',complete:{items:[]},is_component:true,identifie:'site',setAppManifestType(){},async getStatusApp(){},$emit(){}};
+ const state={namespaceActive:'tenant',installationName:'requested',complete:{job:null},is_component:true,identifie:'site',setAppManifestType(){},async getStatusApp(){},$emit(){}};
  return {state,calls,get polls(){return polls},run:()=>getStatus.call(state,'requested')};
 }
 const missing=()=>Object.assign(new Error('missing'),{response:{status:404}});
-const readyGroup={spec:{install:{isHelm:true}},status:{install:{phase:'deployed',items:[]}}};
+const readyGroup={spec:{install:{isHelm:true}},status:{install:{phase:'deployed'}}};
 test('waits for AppGroup creation after persisting Install',async()=>{
  const ctx=setup({metadata:{generation:1},status:{phase:'Pending'}},missing());await ctx.run();
  assert.equal(ctx.state.complete.status,3);assert.equal(ctx.polls,1);
@@ -38,15 +38,15 @@ test('reports deleted declaration instead of waiting forever for AppGroup',async
 });
 
 test('AppGroup failure does not override current Addon Installing phase',async()=>{
- const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Installing'}},{status:{install:{phase:'failed',items:[]}}});await ctx.run();
+ const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Installing'}},{status:{install:{phase:'failed'}}});await ctx.run();
  assert.equal(ctx.state.complete.status,3);assert.equal(ctx.polls,1);
 });
 test('Addon failure still loads AppGroup deployment details',async()=>{
- const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Failed',message:'执行失败'}},readyGroup);let details=0;ctx.state.getStatusApp=async()=>{details++};await ctx.run();
+ const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Failed',message:'执行失败'}},{status:{install:{phase:'failed',job:{namespace:'default',name:'failed'}}}});let details=0;ctx.state.getStatusApp=async()=>{details++};await ctx.run();
  assert.equal(ctx.state.complete.status,2);assert.equal(details,1);assert.equal(ctx.polls,1);
 });
 test('Addon Ready remains successful when a cleaned deployment Job has unknown state',async()=>{
- const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Ready'}},{status:{install:{phase:'unknown',items:[]}}});await ctx.run();
+ const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Ready'}},{status:{install:{phase:'unknown'}}});await ctx.run();
  assert.equal(ctx.state.complete.status,1);assert.equal(ctx.polls,0);
 });
 test('opening AppGroup deployment details discovers its BootstrapInstall declaration',async()=>{
@@ -70,38 +70,38 @@ test('deployment details use the source annotation and reject a foreign namespac
 });
 test('updates wait for the current generation and matching AppGroup install ID before loading logs',async()=>{
  const record={metadata:{generation:2},status:{observedGeneration:1,phase:'Ready',installId:'old'}};
- const group={metadata:{annotations:{'w7panel.com/install-id':'old'}},status:{install:{items:[{identifie:'site',resources:[{kind:'Job',name:'installer'}]}]}}};
+ const group={status:{install:{id:'old',job:{namespace:'default',name:'installer'}}}};
  const ctx=setup(record,group);
  let reads=0;ctx.state.getStatusApp=async()=>{reads++};
- ctx.state.complete={activeKey:'site',installId:'old',items:[{identifie:'site',resources:[{kind:'Job',name:'installer',log:'old log'}]}]};
+ ctx.state.complete={installId:'old',job:{namespace:'default',name:'installer',log:'old log'}};
  ctx.state.logs={show:true};
  await ctx.run();
- assert.equal(reads,0);assert.equal(ctx.state.complete.items.length,0);assert.equal(ctx.state.logs.show,false);
+ assert.equal(reads,0);assert.equal(ctx.state.complete.job,null);assert.equal(ctx.state.logs.show,false);
  Object.assign(record.status,{observedGeneration:2,phase:'Installing',installId:'new'});
  await ctx.run();assert.equal(reads,0);assert.equal(ctx.polls,2);
- group.metadata.annotations['w7panel.com/install-id']='new';
- await ctx.run();assert.equal(reads,1);assert.equal(ctx.state.complete.items[0].resources[0].log,undefined);
- ctx.state.complete.items[0].resources[0].log='current log';
- record.status.installId='retry';group.metadata.annotations['w7panel.com/install-id']='retry';
- await ctx.run();assert.equal(reads,2);assert.equal(ctx.state.complete.items[0].resources[0].log,undefined);
+ group.status.install.id='new';
+ await ctx.run();assert.equal(reads,1);assert.equal(ctx.state.complete.job.log,undefined);
+ ctx.state.complete.job.log='current log';
+ record.status.installId='retry';group.status.install.id='retry';
+ await ctx.run();assert.equal(reads,2);assert.equal(ctx.state.complete.job.log,undefined);
 });
 test('a failed update keeps the error but never reads an older Job',async()=>{
  const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Failed',message:'提交失败',installId:'new'}},
- {metadata:{annotations:{'w7panel.com/install-id':'old'}},status:{install:{items:[{identifie:'old'}]}}});
+ {status:{install:{id:'old',job:{namespace:'default',name:'old'}}}});
  let reads=0;ctx.state.getStatusApp=async()=>{reads++};await ctx.run();
  assert.equal(reads,0);assert.equal(ctx.state.complete.status,2);assert.equal(ctx.state.complete.message,'提交失败');
 });
 test('submission ignores a consistent but stale Install and AppGroup, then follows the new deployment without parsing Job names',async()=>{
  const record={metadata:{generation:2},status:{observedGeneration:2,phase:'Ready',installId:'old'}};
- const old={kind:'Job',name:'legacy',phase:'deployed'};
- const group={metadata:{annotations:{'w7panel.com/install-id':'old'}},status:{install:{items:[{identifie:'site',resources:[old]}]}}};
+ const old={name:'legacy',namespace:'tenant'};
+ const group={status:{install:{id:'old',job:old}}};
  const ctx=setup(record,group);
- Object.assign(ctx.state.complete,{previousGeneration:2,previousId:'old',previousJobs:['legacy']});
+ Object.assign(ctx.state.complete,{previousGeneration:2,previousId:'old',previousJob:{namespace:'tenant',name:'legacy'}});
  const reads=[];
- ctx.state.getStatusApp=async()=>{reads.push(...ctx.state.complete.items.flatMap(item=>item.resources.map(job=>job.name)))};
+ ctx.state.getStatusApp=async()=>{reads.push(ctx.state.complete.job.name)};
  await ctx.run();
  assert.equal(ctx.state.complete.status,3);
- assert.equal(ctx.state.complete.items.length,0);
+ assert.equal(ctx.state.complete.job,null);
  assert.deepEqual(reads,[]);
  assert.equal(ctx.polls,1);
  record.metadata.generation=3;
@@ -111,10 +111,10 @@ test('submission ignores a consistent but stale Install and AppGroup, then follo
  record.status.installId='current';
  await ctx.run();
  assert.deepEqual(reads,[]);
- group.metadata.annotations['w7panel.com/install-id']='current';
+ group.status.install.id='current';
  await ctx.run();
  assert.deepEqual(reads,[]);
- group.status.install.items[0].resources=[old,{kind:'Job',name:'custom-job',phase:'deploying'}];
+ group.status.install.job={name:'custom-job',namespace:'default'};
  await ctx.run();
  assert.deepEqual(reads,['custom-job']);
  record.status.phase='Ready';
@@ -124,25 +124,26 @@ test('submission ignores a consistent but stale Install and AppGroup, then follo
 });
 test('an automatic retry follows a new execution only for this submission',async()=>{
  const record={metadata:{generation:3},status:{observedGeneration:3,phase:'Installing',installId:'retry',retryCount:1}};
- const group={metadata:{annotations:{'w7panel.com/install-id':'retry'}},status:{install:{items:[{identifie:'site'}]}}};
+ const group={status:{install:{id:'retry',job:{namespace:'default',name:'site'}}}};
  const ctx=setup(record,group);
- Object.assign(ctx.state.complete,{previousGeneration:2,previousId:'old',previousJobs:['legacy']});
+ Object.assign(ctx.state.complete,{previousGeneration:2,previousId:'old',previousJob:{namespace:'tenant',name:'legacy'}});
  await ctx.run();
  assert.equal(ctx.state.complete.installId,'retry');
  record.metadata.generation=4;
  await ctx.run();
  assert.equal(ctx.state.complete.status,3);
- assert.equal(ctx.state.complete.items.length,0);
+ assert.equal(ctx.state.complete.job,null);
  assert.equal(ctx.polls,2);
 });
 test('update snapshots the actual source before PUT and uses the unchanged backend response',async()=>{
  const fn=source.slice(source.indexOf('        async previousDeployment('),source.indexOf('        // 安装状态\n        async getStatus('));
  let query;
  const calls=[];
- const group={metadata:{annotations:{'w7panel.com/install-id':'old','w7panel.com/addon-record':JSON.stringify({resource:'installs',name:'record',namespace:'tenant'})}},
-  status:{install:{items:[{resources:[{name:'previous-job',kind:'Job'}]}]}}};
+ const record={metadata:{generation:5},status:{installId:'old'}};
+ const group={metadata:{annotations:{'w7panel.com/addon-record':JSON.stringify({resource:'installs',name:'record',namespace:'tenant'})}},
+  status:{install:{id:'old',job:{name:'previous-job',namespace:'default'}}}};
  const state=vm.runInNewContext('({'+fn+'})',{groupPath,
-  k8sproxy:{async get(url){calls.push(url);return {data:url.endsWith('/appgroups/tenant.site')?group:{metadata:{generation:5},status:{installId:'old'}}}}},
+  k8sproxy:{async get(url){calls.push(url);return {data:url.endsWith('/appgroups/tenant.site')?group:record}}},
   panelApi:{async put(url){calls.push(url);return {data:{releaseName:'site',installationName:'record',namespace:'tenant'}}}},
  });
  Object.assign(state,{crdNotice:{upgrade:true},$route:{query:{}},$router:{async push(route){query=route.query}},getStatus(){}});
@@ -153,7 +154,12 @@ test('update snapshots the actual source before PUT and uses the unchanged backe
  assert.equal(query.previousInstallId,'old');
  assert.equal(query.previousGeneration,5);
  assert.equal(state.complete.previousId,'old');
- assert.equal(state.complete.previousJobs[0],'previous-job');
+ group.status.install.id='previous-attempt';
+ assert.equal((await state.previousDeployment({releaseName:'site',namespace:'tenant'})).previousId,'old');
+ delete record.status.installId;
+ assert.equal((await state.previousDeployment({releaseName:'site',namespace:'tenant'})).previousId,'previous-attempt');
+ assert.equal(state.complete.previousJob.name,'previous-job');
+ assert.equal(state.complete.previousJob.namespace,'default');
  assert.equal(state.complete.status,3);
 });
 test('a terminal result with the old ID cannot flash success, but a submission error remains visible',async()=>{
@@ -167,14 +173,14 @@ test('a terminal result with the old ID cannot flash success, but a submission e
  await ctx.run();
  assert.equal(ctx.state.complete.status,2);
  assert.equal(ctx.state.complete.message,'提交失败');
- assert.equal(ctx.state.complete.items.length,0);
+ assert.equal(ctx.state.complete.job,null);
 });
 
 test('result header shows only icons for success and failure but explains blocked and unknown states', async () => {
  const {compile, createSSRApp} = require('vue');
  const {renderToString} = require('vue/server-renderer');
  const start = source.indexOf('<icon-check-circle-fill v-if="complete.status');
- const header = source.slice(start, source.indexOf('<a-tabs v-model:active-key="complete.activeKey"', start));
+ const header = source.slice(start, source.indexOf('<div class="task mt-20">', start));
  const render = compile(header.slice(0, header.lastIndexOf('</div>')), {isCustomElement: () => true});
  const show = (status, message) => renderToString(createSSRApp({render, data: () => ({complete:{status,message}})}));
  for (const [status, label] of [[1,'安装成功'],[2,'安装失败']]) {
@@ -184,4 +190,54 @@ test('result header shows only icons for success and failure but explains blocke
  }
  assert.match(await show(3,'购买账号授权不可用'),/购买账号授权不可用/);
  assert.match(await show(4,''),/任务结果无法确认/);
+});
+
+test('only the selected Job retains logs across polls, including namesakes in another namespace',async()=>{
+ const job={name:'setup',namespace:'tenant'};
+ const group={status:{install:{id:'attempt',job,phase:'deploying'}}};
+ const ctx=setup({metadata:{generation:2},status:{observedGeneration:2,phase:'Installing',installId:'attempt'}},group);
+ const complete=ctx.state.complete;
+ complete.previousJob={namespace:'default',name:'setup'};
+ await ctx.run();
+ assert.equal(complete.job.namespace,'tenant');
+ complete.job.log='tenant output';
+ await ctx.run();
+ assert.equal(complete.job.log,'tenant output');
+ group.status.install.job={namespace:'other',name:'setup'};
+ await ctx.run();
+ assert.equal(complete.job.log,undefined);
+ group.status.install.job=complete.previousJob;
+ await ctx.run();
+ assert.equal(complete.job,null);
+});
+
+test('direct Helm installs use phase and never query runtime workloads for logs',async()=>{
+ const group={status:{install:{phase:'deploying'},runtime:{ready:true,items:[{kind:'Job',namespace:'default',name:'shell'}]}}};
+ const ctx=setup(null,group);
+ ctx.state.installationName='';
+ let reads=0;
+ ctx.state.getStatusApp=async()=>{reads++};
+ await ctx.run();
+ assert.equal(ctx.state.complete.status,3);
+ group.status.install.phase='deployed';
+ await ctx.run();
+ assert.equal(ctx.state.complete.status,1);
+ assert.equal(ctx.state.complete.job,null);
+ assert.equal(reads,0);
+});
+
+test('an obsolete annotation cannot select logs while the AppGroup status is stale',async()=>{
+ const group={metadata:{annotations:{'w7panel.com/install-id':'new'}},status:{install:{id:'old',job:{name:'old',namespace:'default'}}}};
+ const ctx=setup({metadata:{generation:3},status:{observedGeneration:3,phase:'Installing',installId:'new'}},group);
+ let reads=0;
+ ctx.state.getStatusApp=async()=>{reads++};
+ await ctx.run();
+ assert.equal(reads,0);
+ delete group.status.install.id;
+ await ctx.run();
+ assert.equal(reads,0);
+ group.status.install={id:'new',job:{name:'new',namespace:'default'}};
+ await ctx.run();
+ assert.equal(reads,1);
+ assert.equal(ctx.state.complete.job.name,'new');
 });

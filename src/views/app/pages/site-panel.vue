@@ -43,10 +43,14 @@ import { SITE_PANEL_VIEWS, selectTerminalPod, sitePodSelector, sitePanelPods, si
 
 export default {
     name: 'SitePanelEmbed',
+    props: {
+        workload: Object,
+        tool: String,
+    },
     components: { AppFiles, PodTerminal, PodInstanceSelect, PodLog },
     data: () => ({ loading: false, refreshing: false, loadedScope: '', error: '', fileData: null, application: null, pods: [], podName: '', container: '', logReady: false, logHeight: 520, requestId: 0 }),
     computed: {
-        view() { return this.$route.params.view; },
+        view() { return this.tool || this.$route.params.view; },
         group() { return this.$route.params.group; },
         namespace() { return typeof this.$route.query.namespace === 'string' ? this.$route.query.namespace : 'default'; },
         resourceNamespace() { return this.application?.metadata?.namespace || this.namespace; },
@@ -76,13 +80,15 @@ export default {
         }
     },
     mounted() {
-        this.frameBridge = { canLeave: () => this.canLeave() };
-        window.__W7_SITE_PANEL__ = this.frameBridge;
-        this.beforeUnload = event => {
-            if (!this.hasFileDraft()) return;
-            event.preventDefault(); event.returnValue = '';
-        };
-        window.addEventListener('beforeunload', this.beforeUnload);
+        if (!this.workload) {
+            this.frameBridge = { canLeave: () => this.canLeave() };
+            window.__W7_SITE_PANEL__ = this.frameBridge;
+            this.beforeUnload = event => {
+                if (!this.hasFileDraft()) return;
+                event.preventDefault(); event.returnValue = '';
+            };
+            window.addEventListener('beforeunload', this.beforeUnload);
+        }
         this.resizeObserver = new ResizeObserver(() => {
             this.logHeight = Math.max(240, this.$refs.root.clientHeight - 68);
             window.dispatchEvent(new Event('resize'));
@@ -135,11 +141,15 @@ export default {
                     this.loadedScope = scope;
                     return;
                 }
-                const appGroup = (await k8sproxy.get(groupPath(namespace, groupName), { noAlert: true })).data;
-                const main = (appGroup.status?.runtime?.items || []).filter(item => item.kind === 'Deployment' && item.name === groupName);
-                if (main.length !== 1) throw new Error('未找到唯一的站点主应用');
-                const ns = encodeURIComponent(main[0].namespace || namespace);
-                const application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main[0].name)}`, { noAlert: true })).data;
+                let application = this.workload;
+                if (!application) {
+                    const appGroup = (await k8sproxy.get(groupPath(namespace, groupName), { noAlert: true })).data;
+                    const main = (appGroup.status?.runtime?.items || []).filter(item => item.kind === 'Deployment' && item.name === groupName);
+                    if (main.length !== 1) throw new Error('未找到唯一的站点主应用');
+                    const ns = encodeURIComponent(main[0].namespace || namespace);
+                    application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main[0].name)}`, { noAlert: true })).data;
+                }
+                const ns = encodeURIComponent(application.metadata?.namespace || namespace);
                 const { data } = await k8sproxy.get(`/api/v1/namespaces/${ns}/pods`, { params: { labelSelector: sitePodSelector(application) }, noAlert: true });
                 if (requestId !== this.requestId) return;
                 const log = view === 'logs' ? this.$refs.log : null;

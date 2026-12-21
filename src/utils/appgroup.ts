@@ -67,6 +67,40 @@ export function getSchedulingGroup(resource: any, namespace: string, kind = reso
     return getSchedulingGroup(resource?.spec?.template, namespace, 'Pod');
 }
 
+// 排队期间 spec.replicas 只是当前值。手动提交相同数值也要覆盖原来的扩容目标。
+export function manualReplicaPatch(resource: any, replicas: number) {
+    const spec = { replicas };
+    const annotations = resource?.metadata?.annotations;
+    const binding = getSchedulingGroup(resource, resource?.metadata?.namespace || DEFAULT_APP_GROUP_NAMESPACE, resource?.kind || 'Deployment');
+    if (!binding && annotations?.['w7panel.com/desired-replicas'] == null) return { spec };
+    return {
+        metadata: {
+            uid: resource.metadata?.uid,
+            annotations: { 'w7panel.com/desired-replicas': String(replicas) },
+        },
+        spec,
+    };
+}
+
+// 存量 Helm 服务的目标可能只保存在分组状态中。提交相同数量时核对实际归属，
+// 普通 Helm 发布不应遗留调度目标，改成其他副本数时由后端照常记录。
+export async function resolveManualReplicaPatch(client: any, resource: any, replicas: number) {
+    const patch = manualReplicaPatch(resource, replicas);
+    const annotations = resource?.metadata?.annotations;
+    if (!patch.metadata || annotations?.['w7panel.com/group-name'] ||
+        annotations?.['w7panel.com/desired-replicas'] != null) return patch;
+    // 顶层发布身份优先。分组删除后，模板可能仍有 Webhook 注入的旧组名。
+    if (!annotations?.['meta.helm.sh/release-name'] &&
+        resource?.spec?.template?.metadata?.annotations?.['w7panel.com/group-name']) return patch;
+    const specOnly = { spec: patch.spec };
+    if (replicas !== resource.spec?.replicas) return specOnly;
+    const namespace = resource.metadata.namespace || DEFAULT_APP_GROUP_NAMESPACE;
+    const name = getSchedulingGroup(resource, namespace, resource.kind || 'Deployment');
+    const group = await loadAppGroup(client, namespace, name);
+    if (!group || group.metadata.deletionTimestamp) return specOnly;
+    return patch;
+}
+
 export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete' | 'official-app') {
     return group?.metadata?.labels?.[`w7panel.com/${name}`] === 'true';
 }
@@ -146,6 +180,12 @@ export function isBatchGroup(group: any) {
 
 export function clusterGroupName(namespace: string, name: string) {
     return !namespace || namespace === DEFAULT_APP_GROUP_NAMESPACE ? name : namespace + '.' + name;
+}
+
+// 旧详情链接可能带 w7ns 前缀。普通的 namespace. 也可能是发布名本身的一部分。
+export function groupReleaseName(namespace: string, name: string) {
+    const prefix = 'w7ns.' + namespace + '.';
+    return namespace && namespace !== DEFAULT_APP_GROUP_NAMESPACE && name.startsWith(prefix) ? name.slice(prefix.length) : name;
 }
 
 export function logicalGroupName(group: any) {
@@ -358,6 +398,64 @@ export function newBatchGroup(namespace: string, name: string, title = name) {
             source: 'local', identifie: name, info: { name, title },
         },
     };
+}
+
+function taskAnnotations(task: any, kind: string) {
+    const job = kind === 'CronJob' ? task.spec?.jobTemplate : task;
+    for (const metadata of [task.metadata, job?.metadata, job?.spec?.template?.metadata]) {
+        const a = metadata?.annotations || {};
+        if (a['w7panel.com/group-name'] || a['meta.helm.sh/release-name'] || a['w7panel.com/skip-appgroup-scheduling'] === 'true') return a;
+    }
+    return {};
+}
+
+// 首页统计与详情共用展示归属。展示标签不参与调度，也不能在编辑时写成调度注解。
+export function taskGroupName(task: any, namespace: string, kind: string) {
+    const meta = task?.metadata;
+    if (!meta?.name || meta.deletionTimestamp) return '';
+    const l = meta.labels || {};
+    const a = meta.annotations || {};
+    const source = 'w7.cc/job-source';
+    let ns = meta.namespace || namespace;
+    if (kind === 'Job') {
+        if (l[source] === 'cronjob' || a[source] === 'cronjob' || l['w7panel.com/cronjob-uid'] || meta.ownerReferences?.some((ref: any) => ref.kind === 'CronJob')) return '';
+        if (ns === 'default' && l['w7panel.com/helm-install'] === 'true') ns = l['w7panel.com/appgroup-namespace'] || ns;
+    }
+    if (ns !== namespace) return '';
+    const binding = taskAnnotations(task, kind);
+    if (binding['w7panel.com/group-name']) return binding['w7panel.com/group-name'];
+    if (binding['meta.helm.sh/release-namespace'] && binding['meta.helm.sh/release-namespace'] !== ns) return '';
+    const fromApp = ['appgroup', 'deployment'].includes(a[source] || l[source]);
+    return l['w7panel.com/group-name'] || l['w7.cc/group-name'] || l['w7panel.com/release-name'] ||
+        binding['meta.helm.sh/release-name'] || (fromApp && (l.group || a['w7.cc/job-source-name'])) || '';
+}
+
+export function isInstallationJob(task: any) {
+    if (!task) return false;
+    const a = task?.metadata?.annotations || {};
+    const l = task?.metadata?.labels || {};
+    return a['w7panel.com/helm-install'] === 'true' || l['w7panel.com/helm-install'] === 'true' ||
+        a['w7.cc/helm-install'] === 'true' || l['w7.cc/helm-install'] === 'true' || !!a['helm.sh/hook'] ||
+        ['install', 'upgrade', 'uninstall', 'requireinstall', 'helm'].includes(l['w7panel.com/shell-type'] || l['w7.cc/shell-type']) ||
+        a['w7panel.com/skip-appgroup-scheduling'] === 'true' ||
+        task.spec?.template?.metadata?.annotations?.['w7panel.com/skip-appgroup-scheduling'] === 'true';
+}
+
+export function taskSource(task: any, kind: string) {
+    const a = task.metadata.annotations || {};
+    const l = task.metadata.labels || {};
+    if (kind === 'Job' && isInstallationJob(task)) {
+        if (a['helm.sh/hook']) return '应用生命周期脚本';
+        const shellType = l['w7panel.com/shell-type'] || l['w7.cc/shell-type'];
+        if (shellType === 'upgrade') return '应用升级';
+        if (shellType === 'uninstall') return '应用卸载';
+        return '应用安装';
+    }
+    if (a['w7panel.com/custom-hook'] === 'true' || a['w7.cc/custom-hook'] === 'true') return '应用脚本';
+    if (getSchedulingGroup(task, task.metadata.namespace, kind) === 'image-build') return '镜像构建';
+    if (['appgroup', 'deployment'].includes(a['w7.cc/job-source'] || l['w7.cc/job-source']) ||
+        a['meta.helm.sh/release-name'] || l['w7panel.com/group-name'] || l['w7.cc/group-name']) return '应用任务';
+    return '计划任务';
 }
 
 export async function getImageBuildGroup(client: any, namespace: string) {

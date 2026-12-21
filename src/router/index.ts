@@ -76,6 +76,8 @@ const router = createRouter(({
       path: '/',
       redirect: { name: 'cluster-panel' },
     },
+    // 兼容已有书签，访问权限和菜单均由计划任务路由处理。
+    { path: '/app/jobgroups', redirect: { name: 'app-cronjob' } },
     ...appRoutes,
     REDIRECT_MAIN,
     NOT_FOUND_ROUTE,
