@@ -33,11 +33,8 @@
         <a-form v-else-if="config" :model="config" class="startup-form" label-align="left"
             :label-col-props="{span: 8}" :wrapper-col-props="{span: 16}" :disabled="saving || stale">
             <a-form-item v-for="(field,index) in config.fields" :key="field.name" :field="'fields[' + index + '].value'"
-                :required="field.required" :validate-trigger="[]" :extra="field.description"
+                :label="field.label" :required="field.required" :validate-trigger="[]" :extra="field.description"
                 :validate-status="errors[field.name] ? 'error' : undefined" :help="errors[field.name]">
-                <template #label>
-                    <span class="param-label">{{ field.label }}<small v-if="field.label !== field.name">{{ field.name }}</small></span>
-                </template>
                 <div class="param-control">
                     <a-input-password v-if="field.password" v-model="field.value" :aria-label="field.label"
                         placeholder="请输入" autocomplete="new-password" />
@@ -132,8 +129,6 @@ export default {
 <style scoped>
 .startup-form{overflow-wrap:anywhere}
 .startup-form :deep(.arco-form-item:last-child){margin-bottom:0}
-.param-label{display:inline-block;max-width:100%;vertical-align:top;line-height:1.5;white-space:normal}
-.param-label small{display:block;font-size:12px;color:var(--color-text-3)}
 .param-control{display:flex;align-items:center;gap:8px;width:100%;min-width:0}
 .param-control > :first-child{flex:1;min-width:0}
 .param-unit{flex-shrink:0;color:var(--color-text-2)}

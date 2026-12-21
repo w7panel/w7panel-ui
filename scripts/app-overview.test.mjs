@@ -369,7 +369,7 @@ test('startup editor uses store labels and control types for the matching module
         ]};
     }};
     const config = await loadInstallConfig(client, group, row, null, null, panel);
-    assert.deepEqual(requests, [{path:'/zpk/config',params:{repoUrl,namespace:'team'}}]);
+    assert.deepEqual(requests, [{path:'/zpk/config',params:{repoUrl:repoUrl + '?configuration_only=true',namespace:'team'}}]);
     assert.deepEqual(config.fields.map(f=>[f.label,f.type,f.value]), [
         ['超时时间','text','15'], ['权限','multiselect','read,write'], ['脚本','textarea','first\nsecond'], ['模式','select','blue'],
     ]);
@@ -383,6 +383,21 @@ test('startup editor uses store labels and control types for the matching module
     assert.deepEqual(calls[1].body.at(-1),{op:'add',path:'/spec/installOptions/1/envkv/1/value',value:'read,admin'});
     await loadInstallConfig(client, group, row, null, [row], panel);
     assert.equal(requests.length,1);
+});
+
+test('startup config adds configuration_only inside repoUrl without changing the stored URL', async () => {
+    const { row, group, client } = installFixture();
+    const requests = [];
+    const panel = { async get(path, {params}) { requests.push(params); return {data:[]}; } };
+    for (const query of ['version=2', 'version=2&configuration_only=false', 'version=2&configuration_only=true']) {
+        const zpkUrl = 'https://example.test/seller?' + query + '#module';
+        group.spec.install = {zpkUrl};
+        await loadInstallConfig(client, group, row, null, null, panel);
+        assert.deepEqual(requests.shift(), {
+            repoUrl: 'https://example.test/seller?version=2&configuration_only=true#module', namespace: 'team',
+        });
+        assert.equal(group.spec.install.zpkUrl, zpkUrl);
+    }
 });
 
 test('unavailable or ambiguous store definitions retain installed annotations and masked fields', async () => {

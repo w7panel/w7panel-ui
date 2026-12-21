@@ -303,12 +303,22 @@ function startParams(app, group) {
     return Array.isArray(params) ? params : [];
 }
 
+function configurationRepoUrl(repoUrl) {
+    const hash = repoUrl.indexOf('#');
+    const url = hash < 0 ? repoUrl : repoUrl.slice(0, hash);
+    const query = url.indexOf('?');
+    const path = query < 0 ? url : url.slice(0, query);
+    const params = new URLSearchParams(query < 0 ? '' : url.slice(query + 1));
+    params.set('configuration_only', 'true');
+    return path + '?' + params + (hash < 0 ? '' : repoUrl.slice(hash));
+}
+
 async function storeStartParams(panelApi, repoUrl, namespace, module) {
     if (!panelApi || !repoUrl) return [];
     try {
         // Request the installation schema. Passing releaseName would lock current values for upgrade.
         const { data } = await panelApi.get('/zpk/config', {
-            params: { repoUrl, namespace }, noAlert: true, timeout: 10000,
+            params: { repoUrl: configurationRepoUrl(repoUrl), namespace }, noAlert: true, timeout: 10000,
         });
         if (!Array.isArray(data)) return [];
         const matches = module ? data.filter(item => normalizeIdentifie(item.identifie) === module) : data;
