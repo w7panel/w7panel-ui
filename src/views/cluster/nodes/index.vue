@@ -18,6 +18,7 @@
                     <a-menu-item key="1">节点管理</a-menu-item>
                     <a-menu-item key="2">存储节点管理</a-menu-item>
                     <a-menu-item key="3">GPU节点管理</a-menu-item>
+                    <a-menu-item v-if="isFounder && !isSubCluster" key="oversold">超卖管理</a-menu-item>
                     <a-menu-item v-if="isFounder" key="4">组网管理</a-menu-item>
                 </a-menu>
             </a-layout-sider>
@@ -164,6 +165,7 @@
                 <div v-if="selectMenu[0]=='3'">
                     <set-gpu :show="selectMenu[0]=='3'" @close="clscf.dialog=false;" />
                 </div>
+                <oversold v-if="isFounder && !isSubCluster && selectMenu[0]=='oversold'" />
                 <div v-if="isFounder && selectMenu[0]=='4'" class="kilo-page">
                     <div v-if="kiloStatus=='loading'" class="kilo-status">正在检查组网组件…</div>
                     <a-empty v-else-if="kiloStatus=='missing'" class="mt-40">组网组件未安装，<span class="c-blue cursor" @click="installKilo.show=true">点击安装</span></a-empty>
@@ -407,6 +409,7 @@ import jsyaml from "js-yaml";
 import storeInstallDrawer from '@/components/store-install-drawer.vue';
 import gatewayPluginMicroapp from '@/components/gateway-plugin-microapp.vue';
 import systemInfo from './system-info.vue';
+import oversold from './oversold.vue';
 
 const templateYaml = `apiVersion: helm.cattle.io/v1
 kind: HelmChart
@@ -606,6 +609,7 @@ export default {
         storeInstallDrawer,
         gatewayPluginMicroapp,
         systemInfo,
+        oversold,
     },
     computed: {
         kubeconfigAddresses(){
