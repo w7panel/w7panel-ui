@@ -44,12 +44,12 @@
                 <a-tab-pane key="1" :title="'周期执行（'+list.length+'）'" />
                 <a-tab-pane key="2" :title="'单次执行（'+joblist.length+'）'" />
             </a-tabs>
-            <a-table :data="activekey === '1' ? list : joblist" :loading="loading" row-key="key" :pagination="false" :bordered="false">
+            <a-table class="cptable" :data="activekey === '1' ? list : joblist" :loading="loading" row-key="key" :pagination="false" :bordered="false">
                 <template #columns>
                     <a-table-column title="任务名称">
                         <template #cell="{record}">
                             <span class="point" :class="record.status_class"></span>
-                            <a-link @click="showHis(record)">{{record.title || record.name}}</a-link>
+                            <a-link :title="record.type === 'jobs' ? '查看日志' : '查看执行记录'" @click="showHis(record)">{{record.title || record.name}}</a-link>
                             <div v-if="record.title && record.title !== record.name" class="subtext">{{record.name}}</div>
                         </template>
                     </a-table-column>
@@ -69,23 +69,26 @@
                         <a-table-column title="执行时间" data-index="startTime" />
                         <a-table-column title="执行时长" data-index="duration" />
                     </template>
-                    <a-table-column title="操作">
+                    <a-table-column v-if="selectedName !== 'image-build'" title="操作" :width="148">
                         <template #cell="{record}">
-                            <a-link @click="showHis(record)">{{record.type === 'jobs' ? '日志' : '执行记录'}}</a-link>
                             <template v-if="!record.readOnly">
                                 <a-tooltip v-if="debug || record.type === 'cronjobs'" content="YAML">
                                     <i class="opt-icon" @click="toYaml(record)"><icon-code /></i>
                                 </a-tooltip>
                                 <a-tooltip v-if="permission.includes('app/cronjob/add')" :content="record.type === 'jobs' ? '立即执行' : '执行一次'">
-                                    <i class="opt-icon" @click="record.type === 'jobs' ? copyJob(record) : exeOnce(record)"><icon-play-arrow /></i>
+                                    <i class="opt-icon" @click="record.type === 'jobs' ? copyJob(record) : exeOnce(record)">
+                                        <icon-play-circle v-if="record.type === 'jobs'" />
+                                        <icon-play-arrow v-else />
+                                    </i>
                                 </a-tooltip>
                                 <a-tooltip v-if="permission.includes('app/cronjob/edit')" content="编辑">
                                     <i class="opt-icon" @click="toEdit(record)"><icon-edit /></i>
                                 </a-tooltip>
-                                <a-popconfirm v-if="permission.includes('app/cronjob/delete')" content="确认要删除该任务吗？" @ok="toDelete(record)" position="lt" type="warning" :ok-button-props="{status:'danger'}">
+                                <a-popconfirm v-if="permission.includes('app/cronjob/delete')" content="确认要删除该任务吗？" @ok="toDelete(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                     <a-tooltip content="删除"><i class="opt-icon"><icon-delete /></i></a-tooltip>
                                 </a-popconfirm>
                             </template>
+                            <span v-else>—</span>
                         </template>
                     </a-table-column>
                 </template>

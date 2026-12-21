@@ -467,6 +467,22 @@ test('resource lookups use the namespace independently of list category', async 
   assert.deepEqual(await resources.loadResourcesByGroupNames(client,resources.APPGROUP_API,['demo'],true),[batch]);
 });
 
+test('task titles open history and the action column uses panel icons and delete confirmation', () => {
+  const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
+  const detail = source.slice(source.indexOf('关联任务'), source.indexOf('<job-log'));
+  const actions = detail.slice(detail.indexOf('title="操作"'));
+  assert.match(detail, /<a-table\b[^>]*class="cptable"/);
+  assert.match(detail, /<a-link[^>]+@click="showHis\(record\)"[^>]*>\s*{{record.title \|\| record.name}}/);
+  assert.doesNotMatch(actions, /showHis|执行记录|日志/);
+  assert.match(actions, /<icon-play-circle\b/);
+  assert.match(actions, /<icon-play-arrow\b/);
+  const confirm = actions.match(/<a-popconfirm\b[^>]*>/)[0];
+  assert.match(confirm, /class="popconfirm-delete"/);
+  assert.match(confirm, /type="warning"/);
+  assert.match(confirm, /:ok-button-props="[^"]*danger/);
+  assert.match(confirm, /@ok="toDelete\(record\)"/);
+});
+
 test('scheduled task deletion is scoped to the displayed Job or CronJob UID', async () => {
   const view = vueMethods('views/app/cronjob/cronjob', api);
   view.getData = () => {};
