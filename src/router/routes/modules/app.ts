@@ -37,7 +37,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                 name: 'app-traditional-apps',
                 component: () => import('@/views/app/apps/index.vue'),
                 meta: {
-                    locale: '传统应用',
+                    locale: '建站应用',
                     requiresAuth: true,
                     roles: ['*'],
                     key: 'app-apps',
@@ -50,7 +50,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                 name: 'app-traditional-app-market',
                 component: () => import('@/views/app/product-market/index.vue'),
                 meta: {
-                    locale: '新建传统应用',
+                    locale: '新建建站应用',
                     hideInMenu: true,
                     requiresAuth: true,
                     roles: ['*'],
