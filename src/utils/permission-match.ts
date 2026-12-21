@@ -145,6 +145,8 @@ export function hasPermission(values: string[] = [], path?: string, legacyKey?: 
   if (!permissions?.length) return false;
   if (permissions.includes('*')) return true;
   const normalizedPath = normalizePermissionPath(path);
+  // 合并菜单后，保留旧分组用户的页面入口，操作权限仍逐项检查。
+  if (normalizedPath === 'app/cronjob' && permissions.includes('app/jobgroups')) return true;
   const normalizedLegacyKey = normalizePermissionPath(legacyKey);
   const candidates = new Set([
     normalizedPath,

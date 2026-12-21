@@ -4,7 +4,6 @@
             <tr>
                 <td>任务名称</td>
                 <td>状态</td>
-                <!-- <td>挂起</td> -->
                 <td>执行开始时间</td>
                 <td>执行完成时间</td>
                 <td>执行时间</td>
@@ -15,19 +14,16 @@
                     <span class="c-blue cursor" @click="toLog(item)" style="white-space: pre;">{{item.title||item.name}}</span>
                 </td>
                 <td>{{item.suspend?'挂起': item.status}}</td>
-                <!-- <td>
-                    <a-switch v-model="item.suspend" @change="exeImt(item,'Job')"></a-switch>
-                </td> -->
                 <td>{{item.startTime}}</td>
                 <td>{{item.completionTime}}</td>
                 <td>{{item.durationInSeconds}}</td>
                 <td>
-                    <a-tooltip v-if="debug" content="yaml">
+                    <a-tooltip v-if="debug && !item.installation" content="yaml">
                         <span class="opt-icon" @click="openYaml(item)">
                             <icon-code />
                         </span>
                     </a-tooltip>
-                    <a-popconfirm content="确定要删除该任务吗" @ok="toDelete(item)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
+                    <a-popconfirm v-if="!item.installation" content="确定要删除该任务吗" @ok="toDelete(item)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                         <a-tooltip content="删除">
                             <span class="opt-icon">
                                 <icon-delete />
@@ -45,13 +41,13 @@
         <!-- yaml -->
         <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
         <!-- log -->
-        <jobLog :show="log.show" :showTabs="false" title="任务日志" :name="log.name" @close="log.show=false;"></jobLog>
+        <jobLog :show="log.show" :showTabs="false" title="任务日志" :name="log.name" :installation="log.installation" @close="log.show=false;"></jobLog>
     </div>
 </template>
 
 <script>
 import { k8sproxy } from '@/utils/api';
-import axios from 'axios';
+import { isInstallationJob, jobResult } from '@/utils/appgroup';
 import { useNamespaceStore } from '@/store';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import { getUserInfo } from '@/utils/auth';
@@ -87,22 +83,23 @@ export default {
             k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs?labelSelector=app='+appname,{loading:true}).then(res=>{
                 let list = res?.data?.items || [];
                 this.joblist = list.map(i=>{
-                    let status = i.status?.active > 0? '启动中' : (i.status?.succeeded? '成功' : '失败');
+                    const result = jobResult(i);
                     let durationInSeconds = '';
-                    if(i.status.completionTime && i.status.startTime){
+                    if(i.status?.completionTime && i.status.startTime){
                         let st = new Date(i.status.startTime);
                         let ct = new Date(i.status.completionTime);
                         durationInSeconds = Math.floor((ct - st) / 1000) + '秒';
                     }
                     return {
-                        title: i.metadata?.annotations?.title,
+                        title: i.metadata?.annotations?.title || i.metadata?.annotations?.['w7panel.com/title'],
                         name: i.metadata?.name,
                         startTime: window.formatDate(i?.status?.startTime? i?.status?.startTime : ''),
                         completionTime: window.formatDate(i?.status?.completionTime? i?.status?.completionTime : ''),
                         durationInSeconds: durationInSeconds,
-                        suspend: i?.spec?.suspend === true,
-                        status: status,
-                        selector: i?.spec?.selector?.matchLabels,
+                        installation: isInstallationJob(i),
+                        uid: i.metadata.uid,
+                        suspend: result.suspend,
+                        status: result.status_text,
                     }
                 })
                 // 根据completionTime排序
@@ -112,43 +109,33 @@ export default {
             })
         },
         toDelete(item){
-            k8sproxy.delete('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs/'+item.name,{loading:true}).then(res=>{
-                this.$message.sucdess('删除成功');
+            if (item.installation || !item.uid) return;
+            k8sproxy.delete('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs/'+item.name,{loading:true, data:{apiVersion:'v1',kind:'DeleteOptions',preconditions:{uid:item.uid}}}).then(res=>{
+                this.$message.success('删除成功');
                 this.getList();
             })
         },
         toLog(item){
-            let selector = item?.selector;
-            if(!selector){return;}
-            // let label = Object.keys(selector).map(key=>`${key}=${selector[key]}`).join(',');
-            this.log = {
-                show: true,
-                name: item.name,
-            }
-        },
-        exeImt(row, type, suspend){
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ (type=='CronJob'?'cronjobs':'jobs') +'/'+row.name).then(res=>{
-                let data = res?.data || {};
-                data.spec.suspend = type=='CronJob'? row.suspend : (suspend!==undefined? suspend : row.suspend);
-                k8sproxy.put('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/'+ (type=='CronJob'?'cronjobs':'jobs') +'/'+row.name, data).then(res=>{
-                    if(res?.data){
-                        this.$message.success('操作成功');
-                        this.getList();
-                    }
-                })
-            })
+            this.log = { show: true, name: item.name, installation: item.installation };
         },
         openYaml(item){
+            if (item.installation) return;
             k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs/'+item.name).then(res=>{
                 let data = res?.data || {};
+                if (isInstallationJob(data) || item.uid !== data.metadata?.uid) return;
                 this.yamlData = {
                     show: true,
                     data: data,
                     title: data?.metadata?.annotations?.title || data?.metadata?.name,
-                    submit: (data)=>{
-                        return k8sproxy.put('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs/' + data?.metadata?.name, data).then(res=>{
+                    submit: (updated)=>{
+                        if (updated.metadata?.name !== item.name || updated.metadata.namespace !== this.namespaceActive) {
+                            return this.$message.error('不能修改任务名称或空间');
+                        }
+                        updated.metadata.uid = item.uid;
+                        updated.metadata.resourceVersion = data.metadata.resourceVersion;
+                        return k8sproxy.put('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs/' + item.name, updated).then(res=>{
                             this.$message.success("修改成功");
-                            this.yamlData = {...this.yamlData, show:false,};
+                            this.yamlData.show = false;
                             this.getList();
                         })
                     }

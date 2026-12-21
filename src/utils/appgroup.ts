@@ -394,6 +394,64 @@ export function newBatchGroup(namespace: string, name: string, title = name) {
     };
 }
 
+function taskAnnotations(task: any, kind: string) {
+    const job = kind === 'CronJob' ? task.spec?.jobTemplate : task;
+    for (const metadata of [task.metadata, job?.metadata, job?.spec?.template?.metadata]) {
+        const a = metadata?.annotations || {};
+        if (a['w7panel.com/group-name'] || a['meta.helm.sh/release-name'] || a['w7panel.com/skip-appgroup-scheduling'] === 'true') return a;
+    }
+    return {};
+}
+
+// 首页统计与详情共用展示归属。展示标签不参与调度，也不能在编辑时写成调度注解。
+export function taskGroupName(task: any, namespace: string, kind: string) {
+    const meta = task?.metadata;
+    if (!meta?.name || meta.deletionTimestamp) return '';
+    const l = meta.labels || {};
+    const a = meta.annotations || {};
+    const source = 'w7.cc/job-source';
+    let ns = meta.namespace || namespace;
+    if (kind === 'Job') {
+        if (l[source] === 'cronjob' || a[source] === 'cronjob' || l['w7panel.com/cronjob-uid'] || meta.ownerReferences?.some((ref: any) => ref.kind === 'CronJob')) return '';
+        if (ns === 'default' && l['w7panel.com/helm-install'] === 'true') ns = l['w7panel.com/appgroup-namespace'] || ns;
+    }
+    if (ns !== namespace) return '';
+    const binding = taskAnnotations(task, kind);
+    if (binding['w7panel.com/group-name']) return binding['w7panel.com/group-name'];
+    if (binding['meta.helm.sh/release-namespace'] && binding['meta.helm.sh/release-namespace'] !== ns) return '';
+    const fromApp = ['appgroup', 'deployment'].includes(a[source] || l[source]);
+    return l['w7panel.com/group-name'] || l['w7.cc/group-name'] || l['w7panel.com/release-name'] ||
+        binding['meta.helm.sh/release-name'] || (fromApp && (l.group || a['w7.cc/job-source-name'])) || '';
+}
+
+export function isInstallationJob(task: any) {
+    if (!task) return false;
+    const a = task?.metadata?.annotations || {};
+    const l = task?.metadata?.labels || {};
+    return a['w7panel.com/helm-install'] === 'true' || l['w7panel.com/helm-install'] === 'true' ||
+        a['w7.cc/helm-install'] === 'true' || l['w7.cc/helm-install'] === 'true' || !!a['helm.sh/hook'] ||
+        ['install', 'upgrade', 'uninstall', 'requireinstall', 'helm'].includes(l['w7panel.com/shell-type'] || l['w7.cc/shell-type']) ||
+        a['w7panel.com/skip-appgroup-scheduling'] === 'true' ||
+        task.spec?.template?.metadata?.annotations?.['w7panel.com/skip-appgroup-scheduling'] === 'true';
+}
+
+export function taskSource(task: any, kind: string) {
+    const a = task.metadata.annotations || {};
+    const l = task.metadata.labels || {};
+    if (kind === 'Job' && isInstallationJob(task)) {
+        if (a['helm.sh/hook']) return '应用生命周期脚本';
+        const shellType = l['w7panel.com/shell-type'] || l['w7.cc/shell-type'];
+        if (shellType === 'upgrade') return '应用升级';
+        if (shellType === 'uninstall') return '应用卸载';
+        return '应用安装';
+    }
+    if (a['w7panel.com/custom-hook'] === 'true' || a['w7.cc/custom-hook'] === 'true') return '应用脚本';
+    if (getSchedulingGroup(task, task.metadata.namespace, kind) === 'image-build') return '镜像构建';
+    if (['appgroup', 'deployment'].includes(a['w7.cc/job-source'] || l['w7.cc/job-source']) ||
+        a['meta.helm.sh/release-name'] || l['w7panel.com/group-name'] || l['w7.cc/group-name']) return '应用任务';
+    return '计划任务';
+}
+
 export async function getImageBuildGroup(client: any, namespace: string) {
     const name = 'image-build';
     try {

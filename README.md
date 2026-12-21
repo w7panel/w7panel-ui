@@ -209,11 +209,11 @@ bash compress-ui-test.sh all
 
 OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内网 Issuer 和发现地址。SDK 配置使用 Issuer，制品库 `${system.oidc_endpoint}` 使用完整发现地址。
 
-### 资源分组
+### 计划任务的分组配置
 
-资源分组页面新增 Job、CronJob 时根据放置策略生成 Pod 模板。集中放置写入组标签和同节点亲和性，打散分布不添加条件。编辑和立即执行保留原模板的并行数、完成次数、服务账号、节点条件、挂载和资源配置。新 Job 清理旧控制器标识和暂停快照。没有配置上限时显示“未设置配额”。`image-build` 从镜像管理发起构建，分组页隐藏普通任务新增入口。
+计划任务页面新增 Job、CronJob 时根据放置策略生成 Pod 模板。集中放置写入组标签和同节点亲和性，打散分布不添加条件。编辑和立即执行保留原模板的并行数、完成次数、服务账号、节点条件、挂载和资源配置。新 Job 清理旧控制器标识和暂停快照。没有配置上限时显示“未设置配额”。`image-build` 从镜像管理发起构建，分组页隐藏普通任务新增入口。
 
-任务表单、CronJob 的任务模板、分组列表和镜像构建统一使用 `metadata.annotations["w7panel.com/group-name"]`。资源分组页的 `getSchedulingGroup` 优先使用显式组名，未显式归组的业务任务和工作负载按同空间 Helm 发布名匹配。资源顶层未声明归属或跳过标记时，继续检查 Job 和 Pod 模板。标有 `w7panel.com/skip-appgroup-scheduling: "true"` 的安装任务跳过发布名匹配。应用列表新建默认只写同名标签。资源分组和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表与资源分组仅按创建时的 apps、batch 分类展示，组内资源变化不改变列表。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
+任务表单、CronJob 的任务模板、分组列表和镜像构建统一使用 `metadata.annotations["w7panel.com/group-name"]`。关联资源的 `getSchedulingGroup` 优先使用显式组名，未显式归组的业务任务和工作负载按同空间 Helm 发布名匹配。资源顶层未声明归属或跳过标记时，继续检查 Job 和 Pod 模板。标有 `w7panel.com/skip-appgroup-scheduling: "true"` 的安装任务跳过发布名匹配。应用列表新建默认只写同名标签。计划任务和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表排除 batch 组，计划任务只展示 batch 组。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
 
 分组表单在 `spec.scheduling` 中保存调度配置。编辑时沿用已有名称，包括 `nightly.v2` 这样的历史组名。只改配额时保留原容忍项顺序和 `tolerationSeconds`。勾选节点容忍选项时仅追加缺失的规则，取消勾选时保留其他自定义项。
 
@@ -221,8 +221,12 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 普通应用列表固定使用 `w7panel.com/namespace=default`，保留应用类型筛选。Seller 交付到其他空间的应用按入口提供的空间和原始 release 名定位。集群级 AppGroup 的详情地址、列表选择器和批处理创建参数复用 `src/utils/appgroup.ts`。AppGroup 只在非默认空间添加前缀，例如 `team.mysql`。资源管理页按 `w7panel.com/namespace` 标签显示和筛选 AppGroup，详情使用完整对象名。工作负载读取使用 `status.runtime.items[].namespace`。
 
+### 计划任务
+
+`/app/cronjob` 按空间和 `w7panel.com/resource-type=batch` 查询 AppGroup，空组直接显示，清理最后一个任务后组仍保留。存在任务组时，首页通过 `readTasks` 并行分页读取本空间的 Job、CronJob，每页 200 条，按 `taskGroupName` 计数。首页可见时每 15 秒刷新。旧入口 `/app/jobgroups` 只做重定向，原有分组操作权限沿用。通过 `?group=组内逻辑名` 打开详情时再次校验空间和类型。周期执行记录只归入原任务。首页只提供新增分组，保存后进入分组详情。自定义组详情的“关联任务”提供新增任务，表单直接使用当前组的逻辑名和放置策略，无需再选组。镜像构建组不提供此操作。迁移得到的默认任务组按普通自定义组管理，可以删除，页面不会自动创建或重建。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 回归。
+
 ### AppGroup 展示和编辑
 
 应用标题统一通过 `src/utils/appgroup.ts` 的 `getAppGroupTitle` 读取。列表改名只写 `/spec/info/title`，详情合并更新 `spec.info`。原始制品信息来自 `spec.addon`。Helm 详情显示 `status.install.version`，目标 `spec.install.version` 不同时单列。批处理配置使用 `spec.scheduling`，结果使用 `status.scheduling`。升级时应先完成配套服务端的 AppGroup 字段迁移。
 
-应用详情手动调整副本数使用 `resolveManualReplicaPatch` 和 `manualReplicaPatch`。提交当前数量可取消等待中的扩容。仅按 Helm 发布名归组的旧服务在同值提交时定向查询实际 AppGroup 和归属空间，分组已删除时避免新增目标注解。资源分组页显示 `OverQuota` 和 `InvalidResources`，删除确认说明显式绑定的清理范围、保留的 Helm 资源恢复排队目标和手动暂停保护。回归运行 `LOCAL_MOCK=true node --test scripts/appgroup-metadata.test.mjs scripts/jobgroup-page.test.cjs`。
+应用详情手动调整副本数使用 `resolveManualReplicaPatch` 和 `manualReplicaPatch`。提交当前数量可取消等待中的扩容。仅按 Helm 发布名归组的旧服务在同值提交时定向查询实际 AppGroup 和归属空间，分组已删除时避免新增目标注解。分组详情显示 `OverQuota` 和 `InvalidResources`，删除确认说明显式绑定的清理范围、保留的 Helm 资源恢复排队目标和手动暂停保护。回归运行 `LOCAL_MOCK=true node --test scripts/appgroup-metadata.test.mjs scripts/jobgroup-page.test.cjs`。

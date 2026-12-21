@@ -16,21 +16,25 @@ const api = {
   get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/group-name': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'cronjobDrawer', 'jobLog', 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];
   const model = {
     ...component.data(), ...component.methods,
-    namespaceActive: 'default', groups: group ? [group] : [],
+    namespaceActive: 'default', currentGroup: group, tasks: [],
+    permission: ['app/jobgroups','app/jobgroups/edit','app/jobgroups/delete'],
+    get selectedName() { return component.computed.selectedName.call(this); },
     $message: { error: (message) => errors.push(message) },
-    getGroups: async () => {},
+    $emit() {},
   };
   return { model, errors };
 }
 
 function group(spec) {
-  return { metadata: { name: 'batch' }, spec: { info: { name: "batch" }, scheduling: { nodeLabels: {}, tolerations: [], ...spec } } };
+  const batch = groupsApi.newBatchGroup('default','batch');
+  batch.spec.scheduling = {nodeLabels:{}, tolerations:[], ...spec};
+  return batch;
 }
 
 test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit', async () => {
@@ -83,7 +87,7 @@ test('existing dotted names remain editable without relaxing new group names', a
   assert.equal(requestPath, groupsApi.getAppGroupApi() + '/nightly.v2');
   assert.equal(saved.metadata.resourceVersion, '25');
   assert.equal(saved.spec.scheduling.resourceLimits.resources.pods, '4');
-  model.groups = [];
+  model.currentGroup = null;
   model.editGroup(existing);
   await model.saveGroup();
   assert.equal(errors.length, 1);
@@ -163,7 +167,7 @@ test('bandwidth split mirrors upstream when disabled', async () => {
 
 test('associated resources can be edited and deleted in the group page', async () => {
   const { model, errors } = pageModel();
-  model.selectedName = 'batch';
+  model.currentGroup = groupsApi.newBatchGroup('default','batch');
   const record = { kind: 'Deployment', name: 'web', uid: 'uid-1' };
   await model.openResourceYaml(record, true);
   assert.equal(model.yamlData.editable, true);
@@ -197,20 +201,27 @@ test('associated resources can be edited and deleted in the group page', async (
 test('task list excludes CronJob execution Jobs but retains logical tasks', () => {
   global.window = { formatDate: () => '' };
   const { model } = pageModel();
-  model.selectedName = 'batch';
+  model.currentGroup = groupsApi.newBatchGroup('default','batch');
   const annotated = { annotations: { 'w7panel.com/group-name': 'batch' } };
   const own = { metadata: { ...annotated, name: 'own' } };
   const labelOnly = { metadata: { labels: { 'w7panel.com/group-name': 'batch' }, name: 'label-only' } };
   const child = { metadata: { ...annotated, name: 'child', ownerReferences: [{ kind: 'CronJob', name: 'cron' }] } };
   const manualRun = { metadata: { ...annotated, name: 'manual', labels: { 'w7.cc/job-source': 'cronjob' } } };
-  assert.deepEqual(model.taskRows([own, child, manualRun, labelOnly], 'jobs').map((item) => item.name), ['own']);
-  assert.deepEqual(model.taskRows([{ metadata: { ...annotated, name: 'cron' } }], 'cronjobs').map((item) => item.name), ['cron']);
+  const tasks = vueMethods('views/app/cronjob/cronjob', {});
+  tasks.namespaceActive = model.namespaceActive;
+  tasks.selectedName = model.selectedName;
+  tasks.currentGroup = model.currentGroup;
+  const cron = { metadata: { ...annotated, name:'cron',uid:'daily' }, spec:{schedule:'* * * * *'} };
+  tasks.setTasks([own,child,manualRun,labelOnly],[cron]);
+  assert.deepEqual(tasks.joblist.map(row=>row.name),['own','label-only']);
+  model.tasks = [...tasks.joblist,...tasks.list];
+  assert.deepEqual(component.computed.resources.call(model).map(row=>row.name),['own','cron']);
 });
 
 test('Helm tasks use the same namespace, explicit group and installation marker as admission', async () => {
   global.window = { formatDate: () => '' };
   const { model, errors } = pageModel();
-  model.selectedName = 'batch';
+  model.currentGroup = groupsApi.newBatchGroup('default','batch');
   const resource = (name, extra = {}) => ({
     metadata: { name, namespace: 'default', uid: name, annotations: { 'meta.helm.sh/release-name': 'batch', ...extra } },
   });
@@ -222,7 +233,7 @@ test('Helm tasks use the same namespace, explicit group and installation marker 
     resource('explicit', { 'meta.helm.sh/release-name': 'other', 'w7panel.com/group-name': 'batch' }),
   ];
   for (const type of ['jobs', 'cronjobs']) {
-    model.tasks = model.taskRows(items, type);
+    model.tasks = items.map(dataItem=>({dataItem,type}));
     assert.deepEqual(component.computed.resources.call(model).map(row => row.name), ['worker', 'explicit']);
   }
   const web = { ...resource('web'), kind: 'Deployment', apiVersion: 'apps/v1' };
@@ -249,26 +260,26 @@ test('group page shows measured usage and opens observed Pod YAML', () => {
   assert.match(page, /\['Job', 'CronJob', 'Pod'\]\.includes\(record\.kind\)/);
 });
 
-function vueMethods(path, client) {
+function vueMethods(path, client, route) {
   const body = fs.readFileSync('src/' + path + '.vue', 'utf8').match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
     .replace(/^\s*import .*$/gm, '').replace(/components:\s*\{[^}]*\}/, 'components:{}')
     .replace('export default', 'return ');
   const view = new Function('k8sproxy', ...Object.keys(groupsApi), body)(client, ...Object.values(groupsApi));
-  return { ...view.data(), ...view.methods, namespaceActive: 'team' };
+  const model = { ...view.data(), ...view.methods, namespaceActive: 'team' };
+  if (route) {
+    model.$route = route;
+    for (const [name, get] of Object.entries(view.computed)) Object.defineProperty(model, name, { get });
+  }
+  return model;
 }
 
 test('new Job and CronJob round-trip through the group list before status arrives', async () => {
   global.window = { formatDate: () => '' };
   const model = pageModel().model;
   model.namespaceActive = 'team';
-  model.loadTasks = async () => {};
-  const original = api.get;
-  api.get = async () => ({ data: { items: [groupsApi.newBatchGroup('team', 'batch')] } });
-  try {
-    await component.methods.getGroups.call(model);
-  } finally { api.get = original; }
+  model.currentGroup = groupsApi.newBatchGroup('team','batch');
   assert.equal(model.selectedName, 'batch');
-  model.editGroup(model.groups[0]);
+  model.editGroup(model.currentGroup);
   await model.saveGroup();
   assert.equal(requestPath, '/apis/w7panel.com/v1alpha1/appgroups/team.batch');
   assert.equal(saved.metadata.name, 'team.batch');
@@ -282,8 +293,8 @@ test('new Job and CronJob round-trip through the group list before status arrive
     assert.equal(task.metadata.annotations['w7panel.com/group-name'], 'batch');
     assert.equal(task.metadata.annotations['w7panel.com/jobgroup'], undefined);
     if (runtype === '1') assert.equal(task.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'], 'batch');
-    model.tasks = model.taskRows([task], runtype === '1' ? 'cronjobs' : 'jobs');
-    assert.equal(component.computed.resources.call(model)[0].raw, task);
+    model.tasks = [{dataItem:task, type:runtype === '1' ? 'cronjobs' : 'jobs'}];
+    assert.equal(component.computed.resources.call(model)[0].task.dataItem, task);
     form.group = '';
     assert.equal(form.formTodata().metadata.annotations['w7panel.com/group-name'], undefined);
   }
@@ -370,14 +381,13 @@ test('edits and deletes use the namespace key and current group identity', async
   const path = groupsApi.getAppGroupApi() + '/team.batch';
   const { model, errors } = pageModel();
   model.namespaceActive = 'team';
-  model.loadTasks = async () => {};
+  model.currentGroup = stored;
   const original = api.get;
   const current = structuredClone(stored);
   api.get = async url => ({ data: url === path ? current : { items: [stored] } });
   try {
-    await component.methods.getGroups.call(model);
     assert.equal(model.selectedName, 'batch');
-    const selected = model.groups[0];
+    const selected = model.currentGroup;
     model.editGroup(selected);
     await model.saveGroup();
     assert.equal(requestPath, path);
@@ -394,7 +404,10 @@ test('edits and deletes use the namespace key and current group identity', async
     await model.deleteGroup(selected);
     assert.equal(requestPath, path);
     assert.deepEqual(deleteOptions.data.preconditions, {uid:'original',resourceVersion:'9'});
-    await model.deleteTask({type:'jobs',raw:{metadata:{name:'once',uid:'j1'}}});
+    const tasks = vueMethods('views/app/cronjob/cronjob',api);
+    tasks.getData = () => {};
+    tasks.$message = {success(){},error:assert.fail};
+    await tasks.toDelete({type:'jobs',name:'once',dataItem:{metadata:{uid:'j1'}}});
     assert.equal(requestPath, '/apis/batch/v1/namespaces/team/jobs/once');
     assert.equal(deleteOptions.data.preconditions.uid, 'j1');
   } finally { api.get = original; }
@@ -596,4 +609,363 @@ test('resource group warns about explicit cleanup and reports over-quota status'
   assert.match(page, /因配额排队的副本和任务将恢复，手动暂停的任务保持暂停/);
   assert.match(page, /InvalidResources/);
   assert.match(page, /currentGroup.status\?\.scheduling\?\.phase === 'OverQuota'/);
+});
+
+const plannedPage = 'views/app/cronjob/cronjob';
+function applicationGroup(name) {
+  const group = groupsApi.newBatchGroup('team',name);
+  group.metadata.labels['w7panel.com/resource-type'] = 'apps';
+  group.status = {};
+  return group;
+}
+
+test('task home lists live batch groups including empty ones and only creates groups', async () => {
+  const empty = groupsApi.newBatchGroup('team', 'empty');
+  const unlabeled = applicationGroup('legacy');
+  delete unlabeled.metadata.labels['w7panel.com/resource-type'];
+  const deleting = groupsApi.newBatchGroup('team','deleting');
+  deleting.metadata.deletionTimestamp = '2026-12-21T00:00:00Z';
+  const items = [empty, applicationGroup('suite'), unlabeled, deleting, groupsApi.newBatchGroup('elsewhere','other'),
+    groupsApi.newBatchGroup('team','backup'), groupsApi.newBatchGroup('team','image-build')];
+  const calls = [];
+  const g = 'w7panel.com/group-name';
+  const appJob = {metadata:{name:'run',namespace:'team',annotations:{[g]:'suite'}}};
+  const cron = {metadata:{name:'daily',namespace:'team'},spec:{jobTemplate:{metadata:{annotations:{[g]:'backup'}}}}};
+  const view = vueMethods(plannedPage, {
+    get: async (url,{params}) => {
+      calls.push(url);
+      if (url===groupsApi.getAppGroupApi()) {
+        assert.equal(params.labelSelector,'w7panel.com/namespace=team,w7panel.com/resource-type=batch');
+        return {data:{items}};
+      }
+      assert.equal(params.limit,200);
+      return {data:{items:url.endsWith('/team/cronjobs') ? [cron] : [appJob]}};
+    },
+  }, {path:'/app/cronjob',query:{}});
+  view.permission = ['*'];
+  await view.getData();
+  assert.equal(view.error, '');
+  assert.deepEqual(calls, [groupsApi.getAppGroupApi(),'/apis/batch/v1/namespaces/team/jobs',
+    '/apis/batch/v1/namespaces/team/cronjobs']);
+  assert.deepEqual(view.visibleGroups.map(g=>[g.name,g.jobCount,g.cronJobCount]),
+    [['empty',0,0],['backup',0,1],['image-build',0,0]]);
+  assert.equal(view.taskCounts.has('suite'), false);
+  const source = fs.readFileSync('src/'+plannedPage+'.vue','utf8');
+  assert.doesNotMatch(source,/显示无任务分组|分组类型|groupOptions/);
+  const home = source.slice(0,source.indexOf('<div v-else-if="currentGroup"'));
+  assert.match(home,/新增分组/);
+  assert.doesNotMatch(home,/新增任务|openCronjobDrawer/);
+  view.permission=['app/cronjob/add','app/jobgroups/add'];
+  view.openCronjobDrawer();
+  assert.equal(view.form.show,false);
+  const navigated = [];
+  view.$router = {push: target=>navigated.push(target)};
+  view.onGroupSaved('empty');
+  assert.deepEqual(navigated, [{path:'/app/cronjob',query:{group:'empty'}}]);
+  items.push(applicationGroup('default-jobs'));
+  await view.getData();
+  assert.ok(!view.visibleGroups.some(g=>g.name==='default-jobs'));
+});
+
+test('tasks can only be added inside the current editable batch group', async () => {
+  const route = {path:'/app/cronjob',query:{group:'empty'}};
+  const view = vueMethods(plannedPage,{},route);
+  const batch = groupsApi.newBatchGroup('team','empty');
+  view.permission = ['app/cronjob/add'];
+  for (const group of [null, applicationGroup('empty'), groupsApi.newBatchGroup('team','other')]) {
+    view.currentGroup = group;
+    view.openCronjobDrawer();
+    assert.equal(view.form.show,false);
+  }
+  route.query.group = 'image-build';
+  view.currentGroup = groupsApi.newBatchGroup('team','image-build');
+  view.openCronjobDrawer();
+  assert.equal(view.form.show,false);
+  route.query.group = 'empty';
+  view.currentGroup = batch;
+  view.permission = ['app/jobgroups/add'];
+  view.openCronjobDrawer();
+  assert.equal(view.form.show,false);
+  view.permission = ['app/cronjob/add'];
+  let refreshed = 0;
+  view.getData = ()=>{refreshed++;};
+  for (const [tab,type] of [['1','cronjob'],['2','job']]) {
+    view.activekey = tab;
+    view.openCronjobDrawer();
+    assert.equal(view.form.show,true);
+    assert.equal(view.form.type,type);
+    view.closeForm(true, tab);
+    assert.equal(view.form.show,false);
+    assert.equal(view.selectedName,'empty');
+    assert.equal(view.activekey,tab);
+  }
+  assert.equal(refreshed,2);
+  assert.match(fs.readFileSync('src/'+plannedPage+'.vue','utf8'),/:group="selectedName"/);
+  assert.doesNotMatch(fs.readFileSync('src/'+plannedPage+'-drawer.vue','utf8'),/所属分组|groupOptions|update:group/);
+});
+
+test('a space without batch groups skips job scans and does not expose the application as a target', async () => {
+  const calls = [];
+  const view = vueMethods(plannedPage, {get:async path=>{
+    calls.push(path);
+    return {data:{items:[applicationGroup('shop')]}};
+  }}, {query:{}});
+  await view.getData();
+  assert.equal(view.error, '');
+  assert.deepEqual(calls,[groupsApi.getAppGroupApi()]);
+  assert.deepEqual(view.visibleGroups,[]);
+  assert.equal(view.canAddTask,false);
+});
+
+test('home counts every page, ignores execution history and drops deleted tasks on refresh', async () => {
+  const group = groupsApi.newBatchGroup('team','shop');
+  const g = 'w7panel.com/group-name';
+  const job = (name,meta={})=>({metadata:{name,namespace:'team',labels:{[g]:'shop'},...meta}});
+  const jobs = [
+    job('child',{ownerReferences:[{kind:'CronJob'}]}),
+    job('manual',{annotations:{'w7.cc/job-source':'cronjob'}}),
+    job('history',{labels:{[g]:'shop','w7panel.com/cronjob-uid':'old'}}),
+    job('deleting',{deletionTimestamp:'2026-12-01T00:00:00Z'}),
+    job('other',{annotations:{[g]:'other'}}),
+    job('external',{namespace:'foreign'}),
+  ];
+  const hook = job('hook',{annotations:{'helm.sh/hook':'pre-install','w7panel.com/skip-appgroup-scheduling':'true'}});
+  let pageTwo = [hook, job('completed',{labels:{},annotations:{'meta.helm.sh/release-name':'shop'}})];
+  const view = vueMethods(plannedPage,{get:async (path,options)=>{
+    if (path===groupsApi.getAppGroupApi()) return {data:{items:[group]}};
+    if (path.endsWith('/team/cronjobs')) return {data:{items:[]}};
+    assert.ok(path.endsWith('/team/jobs'));
+    if (options.params.continue==='next') return {data:{items:pageTwo}};
+    return {data:{metadata:{continue:'next'},items:jobs}};
+  }},{query:{}});
+  await view.getData();
+  assert.equal(view.error,'');
+  assert.equal(view.visibleGroups[0].jobCount,2);
+  assert.deepEqual(view.allJobs,[]);
+  pageTwo = [];
+  await view.getData(true);
+  assert.deepEqual(view.visibleGroups.map(g=>[g.name,g.jobCount,g.cronJobCount]),[['shop',0,0]]);
+});
+
+test('default namespace reads jobs once and excludes installers for a different namespace', async () => {
+  const group = groupsApi.newBatchGroup('default','build');
+  const labels = {'w7panel.com/group-name':'build','w7panel.com/helm-install':'true'};
+  const jobs = [{metadata:{name:'local',namespace:'default',labels}},
+    {metadata:{name:'other',namespace:'default',labels:{...labels,'w7panel.com/appgroup-namespace':'team'}}}];
+  let reads = 0;
+  const view = vueMethods(plannedPage,{get:async path=>{
+    if (path===groupsApi.getAppGroupApi()) return {data:{items:[group]}};
+    if (path.endsWith('/default/jobs')) {
+      reads++;
+      return {data:{items:jobs}};
+    }
+    return {data:{items:[]}};
+  }},{query:{}});
+  view.namespaceActive='default';
+  await view.getData();
+  assert.equal(view.visibleGroups[0].jobCount,1);
+  assert.equal(reads,1);
+});
+
+test('the migration group name is available for normal creation and does not exist implicitly',async ()=>{
+  const view = vueMethods(plannedPage,{get:async()=>({data:{items:[]}}),post:assert.fail},{query:{}});
+  await view.getData();
+  assert.equal(view.canAddTask,false);
+  const {model,errors} = pageModel();
+  model.editGroup();
+  model.form.name='default-jobs';
+  await model.saveGroup();
+  assert.deepEqual(errors,[]);
+  assert.equal(saved.metadata.name,'default-jobs');
+  assert.equal(saved.metadata.labels['w7panel.com/default-jobs'],undefined);
+});
+
+test('batch detail reads only local jobs, protects lifecycle hooks and groups CronJob history', async () => {
+  global.window = {formatDate:()=>''};
+  const g = 'w7panel.com/group-name';
+  const group = groupsApi.newBatchGroup('team','suite');
+  const job = name=>({metadata:{uid:name,name,namespace:'team',labels:{[g]:'suite'},annotations:{'w7.cc/job-source-name':'main'}}});
+  const hook = job('hook');
+  hook.metadata.annotations['helm.sh/hook']='post-install';
+  const custom = job('custom');
+  custom.metadata.annotations['w7panel.com/custom-hook']='true';
+  custom.metadata.annotations['w7panel.com/title']='更新索引';
+  const wrong = job('wrong');
+  wrong.metadata.annotations[g]='other';
+  const cron = job('daily');
+  cron.spec={schedule:'5 * * * *',jobTemplate:{metadata:{labels:{searchJob:'x'}}}};
+  const child = job('auto');
+  child.metadata.ownerReferences=[{kind:'CronJob',uid:'daily',name:'daily'}];
+  const manual = job('manual');
+  Object.assign(manual.metadata.labels,{'w7.cc/job-source':'cronjob',searchJob:'x','w7panel.com/cronjob-uid':'daily'});
+  const orphan = structuredClone(child);
+  orphan.metadata.uid='old';
+  orphan.metadata.ownerReferences[0].uid='deleted';
+  const jobs = [hook,custom,child,manual,wrong,orphan];
+  const requests = [];
+  const view = vueMethods(plannedPage, {
+    get: async (path,options)=>{
+      requests.push(path);
+      if (path===groupsApi.groupPath('team','suite')) return {data:group};
+      if (path.endsWith('/team/cronjobs')) return {data:{items:[cron]}};
+      assert.ok(path.endsWith('/team/jobs'));
+      return { data:{ items:options.params?.labelSelector ? [manual] : jobs } };
+    },
+    delete:assert.fail,post:assert.fail,put:assert.fail,
+  },{query:{group:'suite'}});
+  await view.getData();
+  assert.equal(view.error,'');
+  assert.deepEqual(view.joblist.map(row=>row.sourceTitle), ['应用生命周期脚本','应用脚本']);
+  assert.equal(view.joblist[1].title,'更新索引');
+  assert.equal(view.joblist[1].readOnly,false);
+  assert.equal(view.list.length,1);
+  const row = view.joblist[0];
+  assert.equal(row.readOnly,true);
+  await view.toDelete(row);
+  await view.copyJob(row);
+  await view.toYaml(row);
+  view.toEdit(row);
+  assert.equal(view.form.show,false);
+  assert.equal(requests.length,3);
+  await view.showHis(row);
+  assert.equal(view.jobLogModal.namespace,'team');
+  assert.equal(view.jobLogModal.jobName,'hook');
+  assert.equal(view.jobLogModal.installation,true);
+  await view.showHis(view.list[0]);
+  assert.deepEqual(view.jobLogModal.jobList.map(row=>row.name), ['auto','manual']);
+  view.permission=['app/cronjob/add'];
+  view.openCronjobDrawer();
+  assert.equal(view.form.show,true);
+  assert.equal(view.selectedName,'suite');
+});
+
+test('form uses the detail group for both task kinds, with no fallback when the group is missing', async () => {
+  const requests = [];
+  const view = vueMethods('views/app/cronjob/cronjob-drawer',{
+    get: assert.fail,
+    post: async (path,data)=>{
+      requests.push({path,data});
+      return {data};
+    },
+  });
+  view.$refs={form:{validate:fn=>fn()},appformcontainer:{formToData:()=>({containers:[{image:'busybox'}]})}};
+  view.form.title='日报';
+  const errors=[];
+  view.$message={success(){},error:msg=>errors.push(msg)};
+  let closed;
+  view.$emit=(...args)=>{closed=args;};
+  for (const group of ['', 'image-build']) {
+    view.group=group;
+    await view.submit();
+  }
+  assert.equal(requests.length,0);
+  assert.equal(errors.length,2);
+  view.group='daily';
+  for (const [tab,resource] of [['1','cronjobs'],['2','jobs']]) {
+    view.visible=true;
+    view.form.runtype=tab;
+    await view.submit();
+    const {path,data}=requests.at(-1);
+    assert.equal(path,'/apis/batch/v1/namespaces/team/'+resource);
+    assert.equal(data.metadata.annotations['w7panel.com/group-name'],'daily');
+    if (tab==='1') assert.equal(data.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'],'daily');
+    assert.deepEqual(closed,['close',true,tab]);
+  }
+  assert.equal(requests.length,2);
+});
+
+test('task settings reject a non-batch group before saving', async () => {
+  const app = applicationGroup('suite');
+  const {model,errors}=pageModel(app);
+  model.namespaceActive='team';
+  model.$emit=assert.fail;
+  requestPath = '';
+  model.editGroup(app);
+  await model.saveGroup();
+  assert.match(errors[0],/分组已变化/);
+  assert.equal(requestPath,'');
+});
+
+test('a delayed group response cannot populate the next group or its task list', async () => {
+  global.window = {formatDate:()=>''};
+  let resolveFirst;
+  const first = new Promise(resolve=>{resolveFirst=resolve;});
+  const route = {query:{group:'first'}};
+  const view = vueMethods(plannedPage, {get:async url=>{
+    if (url.endsWith('team.first')) return first;
+    if (url.endsWith('team.next')) return {data:groupsApi.newBatchGroup('team','next')};
+    return {data:{items:[]}};
+  }},route);
+  const pending = view.getData();
+  route.query.group='next';
+  await view.getData();
+  resolveFirst({data:applicationGroup('first')});
+  await pending;
+  assert.equal(view.currentGroup.metadata.name,'team.next');
+  assert.equal(view.error,'');
+  assert.deepEqual(view.joblist,[]);
+});
+
+test('legacy installer markers stay read only and Helm-only edits retain their original binding', () => {
+  assert.ok(groupsApi.isInstallationJob({metadata:{annotations:{'w7.cc/helm-install':'true'}}}));
+  assert.ok(groupsApi.isInstallationJob({metadata:{labels:{'w7.cc/shell-type':'upgrade'}}}));
+  const form = vueMethods('views/app/cronjob/cronjob-drawer', {});
+  form.id='task';
+  form.group='suite';
+  form.form.runtype='2';
+  form.data={
+    metadata:{name:'task',annotations:{'meta.helm.sh/release-name':'suite'},labels:{'w7.cc/job-source':'appgroup'}},
+    spec:{template:{spec:{containers:[{image:'worker'}]}}},
+  };
+  form.$refs={appformcontainer:{formToData:()=>({containers:form.data.spec.template.spec.containers})}};
+  const job=form.formTodata();
+  assert.equal(job.metadata.annotations['w7panel.com/group-name'],undefined);
+  assert.equal(job.metadata.annotations['w7.cc/job-source'],'appgroup');
+  assert.equal(groupsApi.taskGroupName(job,'team','Job'),'suite');
+});
+
+test('migrated and build groups stay visible at zero, only ordinary batch groups are deletable', async () => {
+  const standard = groupsApi.newBatchGroup('team','default-jobs','默认任务');
+  standard.metadata.labels['w7panel.com/default-jobs']='true';
+  const build = groupsApi.newBatchGroup('team','image-build');
+  const jobs = [];
+  const view = vueMethods(plannedPage,{get:async path=>({data:{items:path===groupsApi.getAppGroupApi()
+    ? [standard,build] : path.endsWith('/team/jobs') ? jobs : []}})},{query:{}});
+  await view.getData();
+  assert.deepEqual(view.visibleGroups.map(row=>row.name),['default-jobs','image-build']);
+  jobs.push({metadata:{name:'compile',namespace:'team',annotations:{'w7panel.com/group-name':'image-build'}}});
+  await view.getData();
+  assert.deepEqual(view.visibleGroups.map(row=>[row.name,row.jobCount]),[['default-jobs',0],['image-build',1]]);
+  const {model} = pageModel(standard);
+  assert.equal(model.canDeleteGroup(standard),true);
+  assert.equal(model.canDeleteGroup(build),false);
+  assert.equal(model.canDeleteGroup(applicationGroup('app')),false);
+  const batch = groupsApi.newBatchGroup('team','batch');
+  assert.equal(model.canDeleteGroup(batch),true);
+  batch.spec.install = {type:'helm'};
+  assert.equal(model.canDeleteGroup(batch),false);
+  model.permission=['app/cronjob/delete'];
+  assert.equal(model.canDeleteGroup(groupsApi.newBatchGroup('team','jobs')),false);
+});
+
+test('neither ordinary, legacy nor admin permissions can open an application by task URL', async () => {
+  const app = applicationGroup('suite');
+  const batch = groupsApi.newBatchGroup('team','batch');
+  for (const permission of [['app/cronjob'],['app/jobgroups'],['*']]) {
+    const route = {query:{}};
+    const calls = [];
+    const view=vueMethods(plannedPage,{get:async path=>{
+      calls.push(path);
+      return {data:path.endsWith('team.suite') ? app : {items:path===groupsApi.getAppGroupApi() ? [app,batch] : []}};
+    }},route);
+    view.permission=permission;
+    await view.getData();
+    assert.deepEqual(view.groups,[batch]);
+    route.query.group='suite';
+    await view.getData();
+    assert.equal(view.currentGroup,null);
+    assert.match(view.error,/不存在/);
+    assert.equal(calls.length,4);
+    assert.ok(!calls.some(url=>url.endsWith('/default/jobs')));
+  }
 });

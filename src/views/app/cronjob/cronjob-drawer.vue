@@ -1,5 +1,5 @@
 <template>
-    <a-drawer :width="1000" :visible="visible" @ok="submit" @cancel="closeDrawer()" unmountOnClose :popup-container="$popupContainer">
+    <a-drawer :width="1000" :visible="visible" :ok-loading="saving" @ok="submit" @cancel="closeDrawer()" unmountOnClose :popup-container="$popupContainer">
         <template #title>{{id?'修改定时任务':'添加任务'}}</template>
         <div class="bg-white bg-padding df jc-b">
             <a-form ref="form" :model="form" label-suffix="" label-width="130px" class="form-33-label mt-20 fc" auto-label-width>
@@ -47,10 +47,9 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
-import { jobMetadataForCreate } from '@/utils/appgroup';
+import { jobMetadataForCreate, isInstallationJob } from '@/utils/appgroup';
 
 import cronJob from "@/components/cron-job.vue"
-import axios from "axios"
 import {useNamespaceStore} from "@/store";
 import appForm from '@/components/app-form.vue';
 import appFormVolumes from '@/components/app-form-volumes.vue';
@@ -101,10 +100,11 @@ const containerTemplate = {
 }
 
 export default {
-    props: ['id','show','defaultData','type','group','placementStrategy'],
+    props: ['id','show','defaultData','type','group','placementStrategy','uid'],
     data(){
         return {
             visible: false,
+            saving: false,
             namespaceActive: '',
             data: {},
             defaultSchedule: '0 0 1 * ?',
@@ -144,6 +144,13 @@ export default {
     watch: {
         show(v){
             this.visible = v;
+            if (!v) return;
+            this.data = null;
+            this.containerEditor.data = null;
+            this.getApps();
+            this.getMirror();
+            this.getStorage();
+            this.getConfigmap();
             this.containerEditor.volumes = null;
             this.defaultSchedule = '0 0 1 * ?';
             this.form = {
@@ -155,13 +162,8 @@ export default {
             this.getData();
         },
     },
-    async created(){
+    created(){
         this.namespaceActive = useNamespaceStore().namespace;
-        await this.getApps();
-        this.getData();
-        this.getMirror();
-        this.getStorage();
-        this.getConfigmap();
     },
     methods: {
         addVolumes(val){
@@ -257,7 +259,7 @@ export default {
         },
         closeDrawer(v){
             this.visible = false;
-            this.$emit('close', v);
+            this.$emit('close', v, this.form.runtype);
         },
         changeApp(item){
             let index = this.form.container.findIndex(v=>v.key==item.key);
@@ -301,20 +303,31 @@ export default {
                 }else{
                     let data = this.defaultData;
                     this.data = JSON.parse(JSON.stringify(this.defaultData));
-                    this.form.title = data?.metadata?.annotations?.title || '';
+                    this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data;
                     this.containerEditor.data = JSON.parse(JSON.stringify(this.defaultData));
                 }
                 return;
             }
+            const id = this.id;
+            const canEdit = task=>{
+                if (!this.visible || this.id !== id) return false;
+                if ((this.uid && this.uid !== task.metadata?.uid) || isInstallationJob(task)) {
+                    this.$message.error('任务已变化或仅支持查看日志，请刷新后重试');
+                    this.closeDrawer();
+                    return false;
+                }
+                return true;
+            };
             if(this.type=='cronjob'){
                 k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/cronjobs/'+this.id).then(res=>{
                     let data = res?.data || {};
                     
+                    if (!canEdit(data)) return;
                     this.data = JSON.parse(JSON.stringify(data));
                     this.defaultSchedule = data?.spec?.schedule;
-                    this.form.title = data?.metadata?.annotations?.title || '';
+                    this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data?.spec?.jobTemplate;
                     this.form.schedule = data?.spec?.schedule;
@@ -324,8 +337,9 @@ export default {
             }else if(this.type=='job'){
                 k8sproxy.get('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs/'+this.id).then(res=>{
                     let data = res?.data || {};
+                    if (!canEdit(data)) return;
                     this.data = JSON.parse(JSON.stringify(data));
-                    this.form.title = data?.metadata?.annotations?.title || '';
+                    this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data;
                     this.containerEditor.data = this.data;
@@ -388,7 +402,7 @@ export default {
             data.metadata.annotations = data.metadata?.annotations || {};
             data.metadata.annotations.recordApp = JSON.stringify(this.form.recordApp);
             data.metadata.annotations.title = this.form.title;
-            const group = this.group || data.metadata.annotations['w7panel.com/group-name'];
+            const group = (!this.id && this.group) || data.metadata.annotations['w7panel.com/group-name'];
             if(group) data.metadata.annotations['w7panel.com/group-name'] = group;
 
 
@@ -407,7 +421,7 @@ export default {
             const selected = saveSelectContainerLabels?.[0];
             const selectors = [];
             if(selected && Object.keys(selected).length) selectors.push(selected);
-            // 只在资源分组中新增任务时应用放置策略。编辑和再次执行沿用保存的模板。
+            // 只在新增任务时应用分组的放置策略。编辑和再次执行沿用保存的模板。
             if(this.group && !this.id && this.placementStrategy === 'binpack'){
                 metadata.labels['w7panel.com/group-name'] = this.group;
                 selectors.push({ 'w7panel.com/group-name': this.group });
@@ -474,7 +488,7 @@ export default {
                 delete jobSpec.suspend;
                 data.spec = jobSpec;
                 data.metadata.annotations = data.metadata.annotations || {};
-                data.metadata.annotations["w7.cc/job-source"] = 'custom';
+                data.metadata.annotations["w7.cc/job-source"] ||= data.metadata.labels?.["w7.cc/job-source"] || 'custom';
                 data.metadata.annotations["w7.cc/job-source-name"] = data.metadata?.annotations?.['w7.cc/job-source-name'] || data.metadata.name;
                 data.metadata.annotations["w7.cc/job-source-title"] = data.metadata?.annotations?.['w7.cc/job-source-title'] || this.form.title;
                 data.metadata.labels = data.metadata?.labels || {};
@@ -486,52 +500,37 @@ export default {
         },
         
         submit(){
-            this.$refs.form.validate((err) => {
+            return this.$refs.form.validate(async (err) => {
                 if (err) { this.$refs.form.scrollToField(Object.keys(err)[0]); return;}
-                let data = this.formTodata();
-// console.log(data);
-// return;
-
-                if(this.id){
-                    if(this.form.runtype=='2'){
-                        // data.metadata.annotations["w7.cc/job-source-name"] = data.metadata.name;
-                        data.metadata.name = this.createName(12);
-                        data.metadata.annotations = data.metadata.annotations || {};
-                        data.metadata.labels = data.metadata?.labels || {};
-                        // data.metadata.labels.searchJob = this.createName(10);
+                if (!this.group || this.group === 'image-build') {
+                    this.$message.error('请从可用的任务分组详情进入');
+                    return;
+                }
+                if (this.saving || (this.id && !this.data)) return;
+                const data = this.formTodata();
+                const form = this.form;
+                this.saving = true;
+                try {
+                    const once = form.runtype === '2';
+                    const path = '/apis/batch/v1/namespaces/'+this.namespaceActive+(once ? '/jobs' : '/cronjobs');
+                    if (this.id && once) {
                         data.metadata = {
-                            name: data.metadata.name,
-                            namespace: this.namespaceActive,
+                            name: this.createName(12), namespace: this.namespaceActive,
                             ...jobMetadataForCreate(data.metadata),
                         };
                         delete data.status;
-                        k8sproxy.post('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs', data ,{loading:true}).then(res=>{
-                            if(res?.data){
-                                this.$message.success('操作成功');
-                                this.closeDrawer(true);
-                            }
-                        })
-                        return;
                     }
-                    let url = '/k8s-proxy/apis/batch/v1/namespaces/'+ this.namespaceActive +'/cronjobs/'+this.id;
-                    axios.put(url, data ,{loading:true}).then(res=>{
-                        if(res?.data){
-                            this.$message.success('操作成功');
-                            this.closeDrawer(true);
-                        }
-                    })
-                }else{
-                    let url = '/k8s-proxy/apis/batch/v1/namespaces/'+this.namespaceActive+'/cronjobs';
-                    if(this.form.runtype=='2'){
-                        // url = '/k8s-proxy/api/v1/namespaces/'+this.namespaceActive+'/podtemplates';
-                        url = '/k8s-proxy/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs';
+                    const res = await (this.id && !once
+                        ? k8sproxy.put(path+'/'+this.id, data, { loading: true, noAlert: true })
+                        : k8sproxy.post(path, data, { loading: true, noAlert: true }));
+                    if (res?.data && form === this.form) {
+                        this.$message.success('操作成功');
+                        this.closeDrawer(true);
                     }
-                    axios.post(url, data, {loading:true}).then(res=>{
-                        if(res?.data){
-                            this.$message.success('操作成功');
-                            this.closeDrawer(true);
-                        }
-                    })
+                } catch (error) {
+                    this.$message.error(error?.response?.data?.message || error.message || '保存任务失败');
+                } finally {
+                    this.saving = false;
                 }
             });
         },
