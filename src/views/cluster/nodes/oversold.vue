@@ -4,8 +4,6 @@ import { k8sproxy } from '@/utils/api'
 
 const ratioKey = 'oversold.w7panel.w7.com/ratio'
 const stateKey = 'oversold.w7panel.w7.com/applied'
-const defaults = { cpu: 100, memory: 100 }
-const resources = [{ key: 'cpu', label: 'CPU' }, { key: 'memory', label: '内存' }]
 const nodes = ref([])
 const busy = ref(false)
 const error = ref('')
@@ -26,23 +24,40 @@ function annotation(node, key) {
   catch { return null }
 }
 
-function wanted(node) { return annotation(node, ratioKey) || defaults }
+function wanted(node) { return annotation(node, ratioKey) || {} }
 function applied(node) { return annotation(node, stateKey) }
+function resources(node) { return Object.keys(node.status?.allocatable || {}).sort() }
+function percent(node, key) { return wanted(node)[key] ?? 100 }
+function newDraft(node) {
+  return { values: Object.fromEntries(resources(node).map(key => [key, percent(node, key)])), originalRatio: node.metadata.annotations?.[ratioKey], dirty: false }
+}
+
+function display(key, value) {
+  if (value == null) return '—'
+  if (key !== 'cpu') return value
+  const milli = String(value).match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([numkKMGTPE]?)$/)
+  if (!milli) return value
+  const units = { n: 1e-6, u: 1e-3, m: 1, k: 1e6, K: 1e6, M: 1e9, G: 1e12, T: 1e15, P: 1e18, E: 1e21 }
+  return `${Number(milli[1]) * (units[milli[2]] ?? 1000)}m`
+}
 
 function status(node) {
   const config = wanted(node)
   const state = applied(node)
-  if (config.cpu === 100 && config.memory === 100 && !state) return '未启用'
-  if (!state || config.cpu !== state.ratio?.cpu || config.memory !== state.ratio?.memory) return '待生效'
-  const matches = resources.every(({ key }) => {
+  if (!Object.values(config).some(value => value !== 100) && !state) return '未启用'
+  const matches = Boolean(state) && resources(node).every(key => {
+    const ratio = percent(node, key)
+    if (ratio !== (state.ratio?.[key] ?? 100)) return false
+    if (ratio === 100) return state.raw?.allocatable?.[key] == null
     const appliedValue = state.value?.allocatable?.[key]
-    return appliedValue != null && node.status?.allocatable?.[key] === appliedValue
+    return appliedValue != null && display(key, node.status.allocatable[key]) === display(key, appliedValue)
   })
-  return matches ? '已生效' : '待生效'
+  const missing = Object.entries(config).some(([key, value]) => value !== 100 && !Object.hasOwn(node.status?.allocatable || {}, key))
+  return matches && !missing ? '已生效' : '待生效'
 }
 
 function original(node, key) {
-  return applied(node)?.raw?.allocatable?.[key] ?? (status(node) === '未启用' ? node.status?.allocatable?.[key] : null) ?? '—'
+  return applied(node)?.raw?.allocatable?.[key] ?? node.status?.allocatable?.[key]
 }
 
 async function load() {
@@ -53,7 +68,8 @@ async function load() {
     nodes.value = payload.items.sort((left, right) => left.metadata.name.localeCompare(right.metadata.name))
     for (const node of nodes.value) {
       const id = node.metadata.uid
-      if (!draft[id]?.dirty) draft[id] = { ...wanted(node), originalRatio: node.metadata.annotations?.[ratioKey], dirty: false }
+      if (!draft[id]?.dirty) draft[id] = newDraft(node)
+      else for (const key of resources(node)) if (!Object.hasOwn(draft[id].values, key)) draft[id].values[key] = percent(node, key)
     }
     error.value = ''
   } catch (failure) { error.value = requestError(failure) }
@@ -62,10 +78,10 @@ async function load() {
 
 async function save(node, reset = false) {
   const { name, uid } = node.metadata
-  const { cpu, memory } = reset ? defaults : draft[uid]
+  const values = draft[uid].values
   errors[uid] = ''
-  if (![cpu, memory].every(value => Number.isInteger(value) && value >= 100 && value <= 200)) {
-    errors[uid] = 'CPU 和内存比例必须是 100–200 之间的整数。'
+  if (!reset && !resources(node).every(key => Number.isInteger(values[key]) && values[key] >= 100 && values[key] <= 200)) {
+    errors[uid] = '资源比例必须是 100–200 之间的整数。'
     return
   }
   saving[uid] = true
@@ -78,18 +94,26 @@ async function save(node, reset = false) {
       errors[uid] = '节点配置已变更，请确认刷新后的比例再保存。'
       return
     }
+    const ratios = reset ? {} : { ...wanted(latest), ...Object.fromEntries(resources(node).filter(key => Object.hasOwn(latest.status?.allocatable || {}, key)).map(key => [key, values[key]])) }
+    const configured = Object.fromEntries(Object.entries(ratios).filter(([, value]) => value !== 100))
     const { data: updated } = await k8sproxy.patch(path, {
-      metadata: { resourceVersion: latest.metadata.resourceVersion, annotations: { [ratioKey]: JSON.stringify({ cpu, memory }) } },
+      metadata: { resourceVersion: latest.metadata.resourceVersion, annotations: { [ratioKey]: Object.keys(configured).length ? JSON.stringify(configured) : null } },
     }, {
       noAlert: true,
       headers: { 'Content-Type': 'application/merge-patch+json' },
     })
     nodes.value = nodes.value.map(item => item.metadata.uid === uid ? updated : item)
-    draft[uid] = { cpu, memory, originalRatio: updated.metadata.annotations?.[ratioKey], dirty: false }
+    draft[uid] = newDraft(updated)
   } catch (failure) {
     if (failure.response?.status === 409) draft[uid].dirty = false
     errors[uid] = requestError(failure)
   } finally { saving[uid] = false; await load() }
+}
+
+function resetResource(node, key) {
+  const config = draft[node.metadata.uid]
+  config.values[key] = 100
+  config.dirty = true
 }
 
 onMounted(() => { load(); timer = setInterval(load, 10000) })
@@ -105,38 +129,38 @@ onUnmounted(() => clearInterval(timer))
     <section class="workspace" aria-labelledby="node-settings">
       <div class="section-head">
         <h2 id="node-settings">节点配置</h2>
-        <p>CPU 和内存可分别设置为 100–200%。保存后需由超卖 Webhook 在 kubelet 下次上报时应用。</p>
+        <p>每项可分配资源可独立设置为 100–200%。保存后，Agent 会在 kubelet 下次上报时应用。</p>
       </div>
-      <p class="notice"><strong>超卖提示</strong>　只增加可调度额度，不增加物理资源。内存压力过高时仍可能驱逐 Pod 或触发 OOM。</p>
+      <p class="notice"><strong>超卖提示</strong>　只增加调度额度，不增加物理资源。设备和大页（HugePages）不足时 Pod 可能启动失败；提高 Pod 配额不会放宽 kubelet 的 Pod 上限。内存不足仍可能触发驱逐或 OOM。</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="!nodes.length && !error" class="empty-state">{{ busy ? '正在读取节点…' : '暂无节点' }}</p>
       <div v-if="nodes.length" class="table-scroll" role="region" aria-label="节点资源配置表" tabindex="0">
         <table class="data-table" aria-labelledby="node-settings">
-          <thead><tr><th scope="col">节点</th><th scope="col">状态</th><th scope="col">CPU</th><th scope="col">内存</th><th scope="col">操作</th></tr></thead>
-          <tbody>
-            <tr v-for="node in nodes" :key="node.metadata.uid">
-              <th scope="row">{{ node.metadata.name }}</th>
-              <td><span class="state" :data-state="status(node)">{{ status(node) }}</span></td>
-              <td v-for="item in resources" :key="item.key">
-                <dl>
-                  <dt>节点总量</dt><dd>{{ node.status?.capacity?.[item.key] ?? '—' }}</dd>
-                  <dt>可分配</dt><dd>{{ original(node, item.key) }} → {{ node.status?.allocatable?.[item.key] ?? '—' }}</dd>
-                </dl>
-                <div class="ratio">
-                  <label>比例
-                    <input v-model.number="draft[node.metadata.uid][item.key]" :form="`ratio-${node.metadata.uid}`"
-                      :aria-label="`${node.metadata.name} ${item.label} 比例（%）`" type="number" min="100" max="200" step="1" required
-                      :disabled="saving[node.metadata.uid]" @input="draft[node.metadata.uid].dirty = true" /> %
-                  </label>
-                  <small>已保存 {{ wanted(node)[item.key] }}%</small>
-                </div>
-              </td>
+          <thead><tr><th scope="col">节点 / 状态</th><th scope="col">资源</th><th scope="col">原始 → 当前可分配</th><th scope="col">超卖比例</th></tr></thead>
+          <tbody v-for="node in nodes" :key="node.metadata.uid">
+            <tr class="node-heading">
+              <th scope="rowgroup" colspan="3">{{ node.metadata.name }} <span class="state" :data-state="status(node)">{{ status(node) }}</span></th>
               <td class="actions">
                 <form :id="`ratio-${node.metadata.uid}`" @submit.prevent="save(node)">
                   <button type="submit" class="primary" :disabled="busy || saving[node.metadata.uid] || !draft[node.metadata.uid].dirty">{{ saving[node.metadata.uid] ? '保存中…' : '保存比例' }}</button>
-                  <button type="button" :disabled="busy || saving[node.metadata.uid] || status(node) === '未启用'" @click="save(node, true)">恢复 100%</button>
+                  <button type="button" :disabled="busy || saving[node.metadata.uid] || status(node) === '未启用'" @click="save(node, true)">全节点恢复 100%</button>
                   <p v-if="errors[node.metadata.uid]" class="error" role="alert">{{ errors[node.metadata.uid] }}</p>
                 </form>
+              </td>
+            </tr>
+            <tr v-for="key in resources(node)" :key="key">
+              <td></td><th scope="row">{{ key }}</th>
+              <td class="quantity">{{ display(key, original(node, key)) }} → {{ display(key, node.status.allocatable[key]) }}</td>
+              <td>
+                <div class="ratio">
+                  <label>
+                    <input v-model.number="draft[node.metadata.uid].values[key]" :form="`ratio-${node.metadata.uid}`"
+                      :aria-label="`${node.metadata.name} ${key} 比例（%）`" type="number" min="100" max="200" step="1" required
+                      :disabled="saving[node.metadata.uid]" @input="draft[node.metadata.uid].dirty = true" /> %
+                  </label>
+                  <small>已保存 {{ percent(node, key) }}%</small>
+                  <button type="button" :aria-label="`${node.metadata.name} ${key} 恢复 100%`" :disabled="saving[node.metadata.uid] || draft[node.metadata.uid].values[key] === 100" @click="resetResource(node, key)">恢复</button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -181,8 +205,9 @@ h1 { margin: 0; color: var(--accent); font-size: 14px; font-weight: 600; }
 .state { display: inline-block; padding: 2px 8px; border-radius: 2px; background: var(--fill); color: var(--muted); white-space: nowrap; }
 .state[data-state="已生效"] { background: #e8ffea; color: #176737; }
 .state[data-state="待生效"] { background: #fff7e8; color: #754400; }
-dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0 0 4px; }
-dd { margin: 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.quantity { font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.data-table .node-heading { background: var(--fill); }
+.data-table tbody td, .data-table tbody th { padding-block: 4px; vertical-align: middle; }
 .ratio, .ratio label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .ratio small { white-space: nowrap; }
 input, button { min-height: 32px; border: 1px solid var(--border); border-radius: 2px; background: var(--surface); color: inherit; font: inherit; }
