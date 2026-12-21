@@ -16,6 +16,18 @@
                     </div>
                 </a-form-item>
 
+                <a-form-item v-if="form.runtype=='1'" label="并发策略" field="concurrencyPolicy">
+                    <a-select v-model="form.concurrencyPolicy">
+                        <a-option value="Forbid">禁止并发（上一轮未结束时不启动）</a-option>
+                        <a-option value="Allow">允许并发</a-option>
+                        <a-option value="Replace">替换上一轮任务</a-option>
+                    </a-select>
+                </a-form-item>
+                <a-form-item label="超时（秒）" field="activeDeadlineSeconds"
+                    :rules="[{type:'number', min:1, message:'请输入大于 0 的整数'}]">
+                    <a-input-number v-model="form.activeDeadlineSeconds" :min="1" :precision="0" placeholder="留空表示不限制" />
+                </a-form-item>
+
                 <a-form-item label="执行顺序">
                     <a-radio-group v-model="form.sequence" size="large" style="width:100%;">
                         <a-radio :value="1">并发执行</a-radio>
@@ -118,6 +130,8 @@ export default {
                 runtype: '1',
                 schedule: '0 0 1 * ?',
                 sequence: 1,
+                concurrencyPolicy: 'Forbid',
+                activeDeadlineSeconds: 300,
             },
             mirror: [],
 
@@ -151,6 +165,8 @@ export default {
                 runtype: '1',
                 schedule: '0 0 1 * ?',
                 sequence: 1,
+                concurrencyPolicy: 'Forbid',
+                activeDeadlineSeconds: 300,
             }
             this.getData();
         },
@@ -304,6 +320,7 @@ export default {
                     this.form.title = data?.metadata?.annotations?.title || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data;
+                    this.form.activeDeadlineSeconds = data.spec?.activeDeadlineSeconds ?? 300;
                     this.containerEditor.data = JSON.parse(JSON.stringify(this.defaultData));
                 }
                 return;
@@ -318,6 +335,8 @@ export default {
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data?.spec?.jobTemplate;
                     this.form.schedule = data?.spec?.schedule;
+                    this.form.concurrencyPolicy = data.spec?.concurrencyPolicy || 'Allow';
+                    this.form.activeDeadlineSeconds = data.spec?.jobTemplate?.spec?.activeDeadlineSeconds;
                     this.containerEditor.data = this.data?.spec?.jobTemplate;
                     
                 })
@@ -328,6 +347,7 @@ export default {
                     this.form.title = data?.metadata?.annotations?.title || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data;
+                    this.form.activeDeadlineSeconds = data.spec?.activeDeadlineSeconds;
                     this.containerEditor.data = this.data;
                 })
             }
@@ -424,6 +444,7 @@ export default {
 
             const jobSpec = {
                 ...previousJob,
+                activeDeadlineSeconds: this.form.activeDeadlineSeconds ?? undefined,
                 template: {
                     metadata,
                     spec: {
@@ -439,7 +460,7 @@ export default {
             }
             const previousMetadata = data.spec?.jobTemplate?.metadata;
             const cronjobSpec = {
-                concurrencyPolicy: data.spec?.concurrencyPolicy || "Allow",
+                concurrencyPolicy: this.form.concurrencyPolicy,
                 jobTemplate: {
                     metadata: {
                         ...previousMetadata,
