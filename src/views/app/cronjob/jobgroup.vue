@@ -29,7 +29,7 @@
               /></a-link>
               <a-popconfirm
                 v-if="permission.includes('app/jobgroups/delete')"
-                content="删除分组会一并删除所有关联资源。确定继续吗？"
+                content="删除分组会清理显式绑定的资源，包括仅在模板中绑定的资源。仅按 Helm 发布名关联的资源会保留，因配额排队的副本和任务将恢复，手动暂停的任务保持暂停。确定继续吗？"
                 @ok="deleteGroup(group)"
                 ><a-link status="danger" @click.stop><icon-delete /></a-link
               ></a-popconfirm>
@@ -62,7 +62,8 @@
               >{{ placementLabel(currentGroup.spec?.scheduling?.placementStrategy) }}</div
             >
             <div
-              ><small>资源配额（已分配 / 实际使用 / 总额 / 剩余 / 待准入）</small
+              ><small>资源配额（已分配 / 实际使用 / 总额 / 剩余 / 待准入）<a-tag v-if="currentGroup.status?.scheduling?.phase === 'OverQuota'" color="red">已超额</a-tag>
+              <a-tag v-else-if="currentGroup.status?.scheduling?.phase === 'InvalidResources'" color="red">资源声明无效，暂停新增准入</a-tag></small
               ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
                 >{{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}</p
               ><span v-if="!quotaRows(currentGroup).length">未限制</span></div

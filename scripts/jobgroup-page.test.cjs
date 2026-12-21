@@ -589,3 +589,11 @@ test('queue indicator requires coverage and an enabled strategy', () => {
   assert.equal(model.queueingLabel({queueingStrategy:'Disabled',resourceLimits}), '已关闭');
   assert.equal(model.queueingLabel({resourceLimits:{coveredResources:[]}}), '未设置配额');
 });
+
+test('resource group warns about explicit cleanup and reports over-quota status', () => {
+  assert.match(page, /仅在模板中绑定的资源/);
+  assert.match(page, /仅按 Helm 发布名关联的资源会保留/);
+  assert.match(page, /因配额排队的副本和任务将恢复，手动暂停的任务保持暂停/);
+  assert.match(page, /InvalidResources/);
+  assert.match(page, /currentGroup.status\?\.scheduling\?\.phase === 'OverQuota'/);
+});

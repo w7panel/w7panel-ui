@@ -67,6 +67,40 @@ export function getSchedulingGroup(resource: any, namespace: string, kind = reso
     return getSchedulingGroup(resource?.spec?.template, namespace, 'Pod');
 }
 
+// 排队期间 spec.replicas 只是当前值。手动提交相同数值也要覆盖原来的扩容目标。
+export function manualReplicaPatch(resource: any, replicas: number) {
+    const spec = { replicas };
+    const annotations = resource?.metadata?.annotations;
+    const binding = getSchedulingGroup(resource, resource?.metadata?.namespace || DEFAULT_APP_GROUP_NAMESPACE, resource?.kind || 'Deployment');
+    if (!binding && annotations?.['w7panel.com/desired-replicas'] == null) return { spec };
+    return {
+        metadata: {
+            uid: resource.metadata?.uid,
+            annotations: { 'w7panel.com/desired-replicas': String(replicas) },
+        },
+        spec,
+    };
+}
+
+// 存量 Helm 服务的目标可能只保存在分组状态中。提交相同数量时核对实际归属，
+// 普通 Helm 发布不应遗留调度目标，改成其他副本数时由后端照常记录。
+export async function resolveManualReplicaPatch(client: any, resource: any, replicas: number) {
+    const patch = manualReplicaPatch(resource, replicas);
+    const annotations = resource?.metadata?.annotations;
+    if (!patch.metadata || annotations?.['w7panel.com/group-name'] ||
+        annotations?.['w7panel.com/desired-replicas'] != null) return patch;
+    // 顶层发布身份优先。分组删除后，模板可能仍有 Webhook 注入的旧组名。
+    if (!annotations?.['meta.helm.sh/release-name'] &&
+        resource?.spec?.template?.metadata?.annotations?.['w7panel.com/group-name']) return patch;
+    const specOnly = { spec: patch.spec };
+    if (replicas !== resource.spec?.replicas) return specOnly;
+    const namespace = resource.metadata.namespace || DEFAULT_APP_GROUP_NAMESPACE;
+    const name = getSchedulingGroup(resource, namespace, resource.kind || 'Deployment');
+    const group = await loadAppGroup(client, namespace, name);
+    if (!group || group.metadata.deletionTimestamp) return specOnly;
+    return patch;
+}
+
 export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete' | 'official-app') {
     return group?.metadata?.labels?.[`w7panel.com/${name}`] === 'true';
 }

@@ -224,3 +224,5 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 ### AppGroup 展示和编辑
 
 应用标题统一通过 `src/utils/appgroup.ts` 的 `getAppGroupTitle` 读取。列表改名只写 `/spec/info/title`，详情合并更新 `spec.info`。原始制品信息来自 `spec.addon`。Helm 详情显示 `status.install.version`，目标 `spec.install.version` 不同时单列。批处理配置使用 `spec.scheduling`，结果使用 `status.scheduling`。升级时应先完成配套服务端的 AppGroup 字段迁移。
+
+应用详情手动调整副本数使用 `resolveManualReplicaPatch` 和 `manualReplicaPatch`。提交当前数量可取消等待中的扩容。仅按 Helm 发布名归组的旧服务在同值提交时定向查询实际 AppGroup 和归属空间，分组已删除时避免新增目标注解。资源分组页显示 `OverQuota` 和 `InvalidResources`，删除确认说明显式绑定的清理范围、保留的 Helm 资源恢复排队目标和手动暂停保护。回归运行 `LOCAL_MOCK=true node --test scripts/appgroup-metadata.test.mjs scripts/jobgroup-page.test.cjs`。
