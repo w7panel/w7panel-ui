@@ -542,10 +542,14 @@ test('new CronJobs and Jobs get a deadline, but only CronJobs get a concurrency 
   const cron = drawer.formTodata();
   assert.equal(cron.spec.concurrencyPolicy, 'Forbid');
   assert.equal(cron.spec.jobTemplate.spec.activeDeadlineSeconds, 300);
+  assert.equal('backoffLimit' in JSON.parse(JSON.stringify(cron)).spec.jobTemplate.spec, false);
+  drawer.form.backoffLimit = 0;
+  assert.equal(drawer.formTodata().spec.jobTemplate.spec.backoffLimit, 0);
   drawer.form.runtype = '2';
   const job = drawer.formTodata();
   assert.equal(job.kind, 'Job');
   assert.equal(job.spec.activeDeadlineSeconds, 300);
+  assert.equal(job.spec.backoffLimit, 0);
   assert.equal('concurrencyPolicy' in job.spec, false);
 });
 
@@ -579,8 +583,21 @@ test('editing a CronJob title preserves concurrency, scheduling and Job settings
   assert.equal(template.spec.activeDeadlineSeconds, 900);
   assert.deepEqual(JSON.parse(JSON.stringify(template.spec.template.spec)), spec);
   drawer.form.activeDeadlineSeconds = undefined;
+  drawer.form.backoffLimit = undefined;
   const payload = JSON.parse(JSON.stringify(drawer.formTodata()));
   assert.equal('activeDeadlineSeconds' in payload.spec.jobTemplate.spec, false);
+  assert.equal('backoffLimit' in payload.spec.jobTemplate.spec, false);
+});
+
+test('ordinary Job form preserves an explicit zero retry limit', async () => {
+  const existing = { metadata: { name: 'manual' }, spec: { backoffLimit: 0 } };
+  const drawer = vueMethods('views/app/cronjob/cronjob-drawer', { get: async () => ({ data: existing }) });
+  drawer.id = 'manual';
+  drawer.type = 'job';
+  drawer.getData();
+  await Promise.resolve();
+  drawer.$refs = { appformcontainer: { formToData: () => ({ containers: [] }) } };
+  assert.equal(drawer.formTodata().spec.backoffLimit, 0);
 });
 
 test('manual CronJob runs use clean identities and retain the Job template', async () => {

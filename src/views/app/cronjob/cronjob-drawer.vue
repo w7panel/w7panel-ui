@@ -27,6 +27,10 @@
                     :rules="[{type:'number', min:1, message:'请输入大于 0 的整数'}]">
                     <a-input-number v-model="form.activeDeadlineSeconds" :min="1" :precision="0" placeholder="留空表示不限制" />
                 </a-form-item>
+                <a-form-item label="失败重试次数" field="backoffLimit"
+                    :rules="[{type:'number', min:0, max:2147483647, message:'请输入 0～2147483647 的整数'}]">
+                    <a-input-number v-model="form.backoffLimit" :min="0" :max="2147483647" :precision="0" placeholder="0 表示不重试，留空使用默认值" />
+                </a-form-item>
 
                 <a-form-item label="执行顺序">
                     <a-radio-group v-model="form.sequence" size="large" style="width:100%;">
@@ -132,6 +136,7 @@ export default {
                 sequence: 1,
                 concurrencyPolicy: 'Forbid',
                 activeDeadlineSeconds: 300,
+                backoffLimit: undefined,
             },
             mirror: [],
 
@@ -167,6 +172,7 @@ export default {
                 sequence: 1,
                 concurrencyPolicy: 'Forbid',
                 activeDeadlineSeconds: 300,
+                backoffLimit: undefined,
             }
             this.getData();
         },
@@ -321,6 +327,7 @@ export default {
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data;
                     this.form.activeDeadlineSeconds = data.spec?.activeDeadlineSeconds ?? 300;
+                    this.form.backoffLimit = data.spec?.backoffLimit;
                     this.containerEditor.data = JSON.parse(JSON.stringify(this.defaultData));
                 }
                 return;
@@ -337,6 +344,7 @@ export default {
                     this.form.schedule = data?.spec?.schedule;
                     this.form.concurrencyPolicy = data.spec?.concurrencyPolicy || 'Allow';
                     this.form.activeDeadlineSeconds = data.spec?.jobTemplate?.spec?.activeDeadlineSeconds;
+                    this.form.backoffLimit = data.spec?.jobTemplate?.spec?.backoffLimit;
                     this.containerEditor.data = this.data?.spec?.jobTemplate;
                     
                 })
@@ -348,6 +356,7 @@ export default {
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data;
                     this.form.activeDeadlineSeconds = data.spec?.activeDeadlineSeconds;
+                    this.form.backoffLimit = data.spec?.backoffLimit;
                     this.containerEditor.data = this.data;
                 })
             }
@@ -445,6 +454,7 @@ export default {
             const jobSpec = {
                 ...previousJob,
                 activeDeadlineSeconds: this.form.activeDeadlineSeconds ?? undefined,
+                backoffLimit: this.form.backoffLimit ?? undefined,
                 template: {
                     metadata,
                     spec: {
