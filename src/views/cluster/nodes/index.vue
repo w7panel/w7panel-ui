@@ -22,7 +22,7 @@
                     <a-menu-item v-if="isFounder" key="4">组网管理</a-menu-item>
                 </a-menu>
             </a-layout-sider>
-            <a-layout-content class="ml-6 bg-white" :class="{'padding-20': selectMenu[0]!='4', 'kilo-content': selectMenu[0]=='4'}">
+            <a-layout-content class="ml-6 bg-white" :class="{'padding-20': selectMenu[0]!='4' && selectMenu[0]!='oversold', 'kilo-content': selectMenu[0]=='4'}">
                 <a-table v-if="selectMenu[0]=='1'" :data="list" class="nodestable" :scroll="{ x: 1600 }" :pagination="false" :bordered="false">
                     <template #columns>
                         <a-table-column title="节点名称" fixed="left" :width="300">

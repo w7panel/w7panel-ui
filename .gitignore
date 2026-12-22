@@ -62,6 +62,7 @@ src/views/cluster/*
 !src/views/cluster/nodes/
 src/views/cluster/nodes/*
 !src/views/cluster/nodes/oversold.vue
+!scripts/oversold.test.cjs
 !src/views/app/
 src/views/app/*
 !src/views/app/pages/

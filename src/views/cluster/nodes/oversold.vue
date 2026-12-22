@@ -32,13 +32,61 @@ function newDraft(node) {
   return { values: Object.fromEntries(resources(node).map(key => [key, percent(node, key)])), originalRatio: node.metadata.annotations?.[ratioKey], dirty: false }
 }
 
-function display(key, value) {
-  if (value == null) return '—'
-  if (key !== 'cpu') return value
-  const milli = String(value).match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)([numkKMGTPE]?)$/)
-  if (!milli) return value
-  const units = { n: 1e-6, u: 1e-3, m: 1, k: 1e6, K: 1e6, M: 1e9, G: 1e12, T: 1e15, P: 1e18, E: 1e21 }
-  return `${Number(milli[1]) * (units[milli[2]] ?? 1000)}m`
+const capacityUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
+const decimalPowers = { '': 0, n: -9, u: -6, m: -3, k: 3, K: 3, M: 6, G: 9, T: 12, P: 15, E: 18 }
+
+function cpuMilli(value) {
+  const match = String(value).match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?([numkKMGTPE]?)$/)
+  if (!match) return value
+  const [, number, exponent = '0', suffix] = match
+  return Number(number + 'e' + (Number(exponent) + decimalPowers[suffix] + 3))
+}
+
+function capacityBytes(value) {
+  const match = String(value).match(/^([+-]?)(\d+\.?\d*|\.\d+)([KMGTPE]i|[numkKMGTPE]|[eE][+-]?\d+)?$/)
+  if (!match) return null
+  const [, sign, number, suffix = ''] = match
+  const [whole, fraction = ''] = number.split('.')
+  const binaryPower = suffix.endsWith('i') ? 10 * ('KMGTPE'.indexOf(suffix[0]) + 1) : 0
+  const decimalPower = binaryPower ? 0 : decimalPowers[suffix] ?? Number(suffix.slice(1))
+  const scale = fraction.length - decimalPower
+  // Canonical node quantities have bounded precision and magnitude.
+  if (Math.abs(scale) > 100) return null
+  return { digits: BigInt(sign + whole + fraction) << BigInt(binaryPower), scale }
+}
+
+function capacityAmount({ digits, scale }, unit) {
+  if (digits === 0n) return '0'
+  const bits = unit * 10
+  // Multiplying by 5^bits and shifting the decimal point divides by 2^bits exactly.
+  const places = scale + bits
+  const magnitude = (digits < 0n ? -digits : digits) * 5n ** BigInt(bits)
+  const text = magnitude.toString().padStart(places + 1, '0')
+  const whole = places > 0 ? text.slice(0, -places) : text + '0'.repeat(-places)
+  const fraction = places > 0 ? text.slice(-places).replace(/0+$/, '') : ''
+  return (digits < 0n ? '-' : '') + whole + (fraction ? '.' + fraction : '')
+}
+
+function displayPair(key, raw, current) {
+  const values = [raw, current]
+  const fallback = values.map(value => value === '' ? '—' : value ?? '—')
+  if (key === 'cpu') {
+    return values.map((value, index) => {
+      const milli = cpuMilli(value)
+      return Number.isFinite(milli) ? `${milli / 1000} 核` : fallback[index]
+    }).join(' → ')
+  }
+  if (key === 'memory' || key === 'ephemeral-storage' || key.startsWith('hugepages-')) {
+    const bytes = values.map(capacityBytes)
+    const largestUnit = bytes.some(value => value && value.digits !== 0n) ? capacityUnits.length - 1 : 0
+    for (let unit = largestUnit; unit >= 0; unit--) {
+      const amounts = bytes.map(value => value && capacityAmount(value, unit))
+      // Use a smaller unit when either value needs a long decimal or falls below one unit.
+      if (unit && amounts.some(amount => amount && amount !== '0' && (/^-?0\./.test(amount) || /\.\d{7}/.test(amount)))) continue
+      return amounts.map((amount, index) => amount == null ? fallback[index] : `${amount} ${capacityUnits[unit]}`).join(' → ')
+    }
+  }
+  return fallback.join(' → ')
 }
 
 function status(node) {
@@ -50,7 +98,10 @@ function status(node) {
     if (ratio !== (state.ratio?.[key] ?? 100)) return false
     if (ratio === 100) return state.raw?.allocatable?.[key] == null
     const appliedValue = state.value?.allocatable?.[key]
-    return appliedValue != null && display(key, node.status.allocatable[key]) === display(key, appliedValue)
+    const currentValue = node.status.allocatable[key]
+    return appliedValue != null && (key === 'cpu'
+      ? cpuMilli(currentValue) === cpuMilli(appliedValue)
+      : currentValue === appliedValue)
   })
   const missing = Object.entries(config).some(([key, value]) => value !== 100 && !Object.hasOwn(node.status?.allocatable || {}, key))
   return matches && !missing ? '已生效' : '待生效'
@@ -150,7 +201,7 @@ onUnmounted(() => clearInterval(timer))
             </tr>
             <tr v-for="key in resources(node)" :key="key">
               <td></td><th scope="row">{{ key }}</th>
-              <td class="quantity">{{ display(key, original(node, key)) }} → {{ display(key, node.status.allocatable[key]) }}</td>
+              <td class="quantity">{{ displayPair(key, original(node, key), node.status.allocatable[key]) }}</td>
               <td>
                 <div class="ratio">
                   <label>
