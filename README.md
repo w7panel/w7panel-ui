@@ -156,6 +156,8 @@ bash compress-ui-test.sh all
 
 安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
+应用详情的资源概览统一显示一个带宽值，单位为 Mbps。修改组配额时同步更新 Install 的 `spec.scheduling.resourceLimits.resources` 中的 `egress-bandwidth` 和 `ingress-bandwidth`，清空时两项均写入 `"0"`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
+
 ## 应用安装脚本命名
 
 安装专用工具和回归脚本统一使用 `app-install-` 前缀，保留原有 JS / TS 类型与导出方法：
@@ -210,6 +212,8 @@ bash compress-ui-test.sh all
 OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内网 Issuer 和发现地址。SDK 配置使用 Issuer，制品库 `${system.oidc_endpoint}` 使用完整发现地址。
 
 ### 计划任务的分组配置
+
+分组的配额勾选控制覆盖范围，未勾选时保留最新有效值。上行和下行可分别设置或共用上行配置。并发数按 Pod 正整数填写。分组复用节点标签表格的精确匹配模式，未匹配标签仍可取消。自定义容忍项通过“编辑调度 YAML”修改，保存范围为 `spec.scheduling`。任务表单按每个 Pod 填写 Mbps，按勾选的方向校验带宽。关闭排队仍保留全部已勾选的配额，额度不足时拒绝新任务的执行请求。单次任务状态栏显示 `-`，编辑时提示会保留原记录并创建新 Job。
 
 计划任务页面新增 Job、CronJob 时根据放置策略生成 Pod 模板。集中放置写入组标签和同节点亲和性，打散分布不添加条件。编辑和立即执行保留原模板的并行数、完成次数、服务账号、节点条件、挂载和资源配置。新 Job 清理旧控制器标识和暂停快照。没有配置上限时显示“未设置配额”。`image-build` 从镜像管理发起构建，分组页隐藏普通任务新增入口。
 

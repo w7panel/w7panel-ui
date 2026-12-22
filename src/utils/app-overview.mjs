@@ -1,4 +1,4 @@
-import { GROUP_NAMESPACE_LABEL, logicalGroupName } from './appgroup.ts';
+import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, logicalGroupName } from './appgroup.ts';
 
 export const workloadKinds = {
     Deployment: '无状态应用', StatefulSet: '有状态应用', DaemonSet: '守护进程应用',
@@ -6,8 +6,8 @@ export const workloadKinds = {
 const gpu = 'nvidia.com/gpu';
 const ingress = 'ingress-bandwidth';
 const egress = 'egress-bandwidth';
-const names = { cpu: 'CPU', memory: '内存', [gpu]: 'GPU', [ingress]: '下行带宽',
-    [egress]: '上行带宽', pods: '副本', 'ephemeral-storage': '系统盘' };
+const names = { cpu: 'CPU', memory: '内存', [gpu]: 'GPU', [ingress]: '带宽',
+    [egress]: '带宽', pods: '副本', 'ephemeral-storage': '系统盘' };
 const desiredKey = 'w7panel.com/desired-replicas';
 const pausedKey = 'w7panel.com/replicas-before-stop';
 const MB = 1024 ** 2;
@@ -85,7 +85,14 @@ export function perPod(app, key) {
     return containerTotal(template.spec.containers, key) + containerTotal(template.spec.initContainers || [], key);
 }
 
-export function workloadRow(row, app, group) {
+export function workloadStatus(row, group, namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL] || 'default') {
+    const item = group?.status?.runtime?.items?.find(item => item.name === row.name
+        && item.kind?.toLowerCase() === row.kind.toLowerCase()
+        && (item.namespace || namespace) === row.namespace);
+    return item ? ['已停用', '运行中', '未就绪'][appGroupRuntimeStatus(item)] : '未知';
+}
+
+export function workloadRow(row, app, group, namespace) {
     const daemon = row.kind === 'DaemonSet';
     const admission = group?.status?.scheduling?.items?.find(item => item.uid && item.uid === app.metadata.uid && item.name === row.name);
     const desired = app.metadata.annotations?.[desiredKey] ?? admission?.desiredReplicas;
@@ -94,8 +101,8 @@ export function workloadRow(row, app, group) {
     const replicas = suspended ? 0 : target;
     const ready = (daemon ? app.status?.numberReady : app.status?.readyReplicas) || 0;
     const stopped = suspended || (!daemon && replicas === 0);
-    const status = stopped ? '已停用' : admission?.phase === 'Queued' ? '排队中'
-        : ready >= replicas && replicas > 0 ? '运行中' : '未就绪';
+    // Replica targets and scheduling still govern actions, independently of the runtime badge.
+    const status = workloadStatus(row, group, namespace);
     const saved = Number(app.metadata.annotations?.[pausedKey]);
     const targetReplicas = stopped && !suspended ? (Number.isInteger(saved) && saved > 0 ? saved : 1) : target;
     return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended };
@@ -120,34 +127,77 @@ function configuredLimits(group, installResources = {}) {
     });
 }
 
-// Overview values come exclusively from declared quotas, even when no pods are running.
+// 带宽启动参数同时设置两个方向，概览和配额表单共用一项。
 export function quotaSummary(group, installResources) {
-    return combineBandwidth(configuredLimits(group, installResources));
+    return configuredLimits(group, installResources).filter(row => row.key !== ingress);
+}
+
+export function groupQuotaFields(group, installResources) {
+    return quotaSummary(group, installResources).filter(({ key }) => Object.hasOwn(names, key)).map(({ key, name, total }) => {
+        const [unit, factor] = displayUnit(key, total);
+        const value = total > 0 ? String(total / factor) : '';
+        return { key, name, unit, factor, original: total, value, initial: value };
+    });
+}
+
+export function changeMemoryUnit(field, unit) {
+    const factor = unit === 'GB' ? MB * 1024 : MB;
+    if (field.value && Number.isFinite(Number(field.value))) {
+        field.value = String(Number(field.value) * field.factor / factor);
+    }
+    field.factor = factor;
+    field.unit = unit;
+    field.initial = field.original ? String(field.original / factor) : '';
+}
+
+export function groupQuotaChanges(fields) {
+    const resources = {}, errors = {};
+    for (const { key, unit, factor, value, initial } of fields) {
+        const input = (value ?? '').trim();
+        if (input === initial) continue;
+        const amount = Number(input);
+        const scaled = amount * (key === 'cpu' ? 1000 : factor);
+        const integer = Math.round(scaled);
+        if (input && !/^\d+(\.\d+)?$/.test(input)) errors[key] = '请输入非负数字';
+        else if (!Number.isSafeInteger(integer)) errors[key] = '配额超出范围';
+        else if ((amount > 0 && !integer) || Math.abs(scaled - integer) > 1e-6) {
+            errors[key] = key === 'cpu' ? 'CPU 最多保留三位小数' : isBandwidth(key) ? '带宽最多保留六位小数'
+                : factor === 1 ? '请输入整数' : '请填写能换算成整数字节的数值';
+        } else if (!integer) {
+            if (initial) resources[key] = '0';
+        } else if (key === 'cpu') resources[key] = integer % 1000 ? integer + 'm' : String(amount);
+        else if (isBandwidth(key)) resources[key] = integer % 1e6 ? String(integer) : amount + 'M';
+        else if (factor === MB || factor === MB * 1024) {
+            resources[key] = integer % factor ? String(integer) : amount + (unit === 'GB' ? 'Gi' : 'Mi');
+        } else resources[key] = String(integer);
+    }
+    if (Object.hasOwn(resources, egress)) resources[ingress] = resources[egress];
+    return { resources, errors };
+}
+
+export async function saveGroupQuotas(client, record, fields) {
+    if (record?.kind !== 'install' || !record.uid || !record.resourceVersion) throw new Error('请刷新后确认 Install 记录');
+    const { resources, errors } = groupQuotaChanges(fields);
+    if (Object.keys(errors).length) throw new Error('请检查配额输入');
+    if (!Object.keys(resources).length) return;
+    // Merge only changed keys, including when scheduling does not exist yet.
+    return client.patch(record.path, {
+        metadata: { uid: record.uid, resourceVersion: record.resourceVersion },
+        spec: { scheduling: { resourceLimits: { resources } } },
+    }, { headers: { 'Content-Type': 'application/merge-patch+json' }, noAlert: true });
 }
 
 // Keep workload and scheduling calculations separate for validation on edit and start.
 export function quotaRows(group, apps, installResources) {
     const allocated = group?.status?.scheduling?.resources?.allocated;
-    const rows = configuredLimits(group, installResources).map(limit => {
+    // 界面合并显示，准入仍要分别核对两个方向的实际占用和配额。
+    return configuredLimits(group, installResources).map(limit => {
         const { key } = limit;
         const sum = replicas => apps.reduce((n, row) => n + (row.app ? perPod(row.app, key) * replicas(row) : NaN), 0);
         const computed = sum(row => row.replicas);
         const used = allocated?.[key] != null ? quantity(allocated[key]) : sum(admittedReplicas);
         return { ...limit, used, computed };
     });
-    const symmetric = apps.every(row => row.app && perPod(row.app, ingress) === perPod(row.app, egress));
-    return symmetric ? combineBandwidth(rows) : rows;
-}
-
-function combineBandwidth(rows) {
-    const up = rows.find(row => row.key === egress);
-    const down = rows.find(row => row.key === ingress);
-    if (up.total === down.total && up.used === down.used && up.computed === down.computed) {
-        up.name = '带宽';
-        up.paired = true;
-        rows.splice(rows.indexOf(down), 1);
-    }
-    return rows;
 }
 
 // ZPK divides the module's CPU, memory and bandwidth by the installation replica
@@ -189,7 +239,7 @@ function resourceFields(row, quotas, option, parameters, entries, indices) {
         const [unit, factor] = displayUnit(key, original);
         const value = original ? String(original / factor) : '';
         const down = key === egress && quotas.find(q => q.key === ingress);
-        fields.push({ ...quota, name: key === egress ? '带宽' : quota.name, down,
+        fields.push({ ...quota, down,
             param, index, override, base, divisor, replicas, unit, factor, original, value, initial: value });
     }
     return fields;
@@ -278,16 +328,24 @@ function installOptionIndex(options, row, group) {
     const label = 'w7panel.com/identifie';
     const legacy = 'w7.cc/identifie';
     const podLabels = spec.template.metadata?.labels;
-    const identifie = metadata.labels?.[label] || metadata.annotations?.[label] || podLabels?.[label]
+    const isMain = row.name === logicalGroupName(group);
+    const root = group.spec?.identifie || group.spec?.addon?.name;
+    const panelId = metadata.labels?.[label] || metadata.annotations?.[label] || podLabels?.[label]
         || metadata.labels?.[legacy] || metadata.annotations?.[legacy] || podLabels?.[legacy]
         || group.status?.install?.items?.find(item => item.resources?.some(resource =>
             resource.kind === row.kind && resource.name === row.name &&
             (resource.namespace || groupNamespace(group)) === row.namespace))?.identifie
-        || (row.name === logicalGroupName(group) && (group.spec?.identifie || group.spec?.addon?.name));
+        || (isMain && root);
+    // Custom Helm charts may only label the subchart with its Kubernetes app name.
+    const helmChild = !panelId && !isMain && (metadata.labels?.['app.kubernetes.io/name'] || podLabels?.['app.kubernetes.io/name']);
+    const identifie = normalizeIdentifie(panelId || helmChild);
     if (!options?.length) throw new Error('Install 未提供安装选项');
-    if (options.length === 1 && (!identifie || !options[0].identifie)) return 0;
+    if (!helmChild && options.length === 1 && (!identifie || !options[0].identifie)) return 0;
     const matches = options.map((option, index) => ({ option, index })).filter(({ option }) =>
-        identifie && normalizeIdentifie(option.identifie) === normalizeIdentifie(identifie));
+        identifie && normalizeIdentifie(option.identifie) === identifie);
+    if (helmChild && (!matches.length || identifie === normalizeIdentifie(root))) {
+        throw new Error('该工作负载没有对应的 Install 模块，无法单独配置');
+    }
     if (matches.length !== 1) throw new Error('无法唯一匹配该应用的 Install 模块，请检查制品标识');
     return matches[0].index;
 }

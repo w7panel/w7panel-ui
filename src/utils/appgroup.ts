@@ -168,6 +168,10 @@ export function filterAppGroupWorkloadItems(items: any[] = []) {
     return items.filter(isAppGroupWorkloadItem);
 }
 
+export function appGroupRuntimeStatus(runtime: { isZeroReplicas?: boolean; ready?: boolean }) {
+    return runtime.isZeroReplicas ? 0 : runtime.ready ? 1 : 2;
+}
+
 export const GROUP_NAMESPACE_LABEL = 'w7panel.com/namespace';
 
 export function getAppGroupApi() {

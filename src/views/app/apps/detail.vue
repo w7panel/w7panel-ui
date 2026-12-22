@@ -228,7 +228,7 @@ import { createWujieRequestCredentialsPlugin } from '@/utils/wujie-request-crede
 import { createWujieHostRoutePlugin } from '@/utils/wujie-route';
 import { wujieFetch } from '@/utils/wujie-cors-fetch';
 import {
-    filterAppGroupWorkloadItems,
+    appGroupRuntimeStatus, filterAppGroupWorkloadItems,
     getAppGroupApplicationType,
     getAppGroupIdentifie,
     getAppGroupListRouteName,
@@ -2019,7 +2019,7 @@ export default {
                         let kind = items[i]?.kind?.toLowerCase() + 's';
                         let a = this.applist.find(app=>app.name==items[i].name && app.kind==kind && app.namespace===(items[i].namespace || this.namespaceActive));
                         if(!a){continue;}
-                        let is = items[i].isZeroReplicas? 0 : ( items[i].ready?1:2);
+                        let is = appGroupRuntimeStatus(items[i]);
                         a.status = is;
                         if(is!=1){status=is;}
                     }
@@ -2056,7 +2056,7 @@ export default {
                     kind: kind,
                     title: groupItem.namespace && groupItem.namespace !== this.namespaceActive
                         ? (groupItem.title || name) + ' (' + groupItem.namespace + ')' : groupItem.title || name,
-                    status: groupItem.isZeroReplicas? 0 : (groupItem.ready?1:2),
+                    status: appGroupRuntimeStatus(groupItem),
                     suffix: data?.spec?.suffix || '', // || data?.metadata?.labels?.['w7panel.com/suffix'] || '',
                     groupName: this.$route.params.group,
                     canedit: true,
