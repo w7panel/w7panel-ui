@@ -17,24 +17,25 @@
                 </label>
             </div>
             <slot name="actions" />
-            <a-button v-if="!connected && phase !== 'ending'" type="primary" :disabled="!container" :loading="!!phase" @click="connect">
+            <a-button v-if="!connected && phase !== 'ending'" type="primary" :disabled="!canConnect || !container" :loading="!!phase" @click="connect()">
                 打开终端
             </a-button>
             <a-popconfirm v-if="mode === 'tui' && connected" content="结束此容器的 TUI 会话？所有连接到此会话的终端都会断开。" @ok="endSession">
                 <a-button status="danger">结束会话</a-button>
             </a-popconfirm>
         </div>
+        <a-alert v-if="!canConnect" type="warning">当前没有终端访问权限。</a-alert>
         <a-alert v-if="phase" role="status">{{ phaseLabels[phase] }}</a-alert>
         <a-alert v-if="error" type="error">{{ error }}</a-alert>
         <a-alert v-if="sessionEnded" role="status">TUI 会话已结束或不存在。点击“打开终端”可开始新会话。</a-alert>
         <div v-if="connected" class="pod-terminal-screen" :class="{ 'pod-terminal-screen--tui': mode === 'tui' }">
             <div class="pod-terminal-viewport">
-                <slot v-if="mode === 'cli'" name="cli" :container="container" :command="cliCommand" :type="shellType">
+                <slot v-if="mode === 'cli'" name="cli" :container="container" :command="cliCommand" :type="shellType" :on-opened="markOpened">
                     <web-shell :key="container" :show="true" :pod="pod.metadata.name" :namespace="namespace"
-                        :container-name="container" :type="shellType" :default-command="cliCommand" />
+                        :container-name="container" :type="shellType" :default-command="cliCommand" @opened="markOpened" />
                 </slot>
                 <web-shell v-else :show="true" :pod="pod.metadata.name" :namespace="namespace" :container-name="container"
-                    :default-command="attachCommand" :disconnect-only="true" @session-ended="showSessionEnded" />
+                    :default-command="attachCommand" :disconnect-only="true" @opened="markOpened" @session-ended="showSessionEnded" />
             </div>
         </div>
     </section>
@@ -43,7 +44,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import WebShell from '@/components/web-shell.vue';
-import { AUTO_SHELL, TUI_ANNOTATION, endTui, prepareTui, selectTerminalContainer, tuiAttachCommand, tuiSocketName } from '@/utils/pod-terminal';
+import { AUTO_SHELL, TUI_ANNOTATION, endTui, prepareTui, saveTerminalSelection, selectTerminalContainer, terminalSelection, tuiAttachCommand, tuiSocketName } from '@/utils/pod-terminal';
 
 const props = defineProps({
     pod: { type: Object, required: true },
@@ -52,6 +53,9 @@ const props = defineProps({
     fixedContainer: Boolean,
     initialMode: String,
     autoStart: Boolean,
+    historyKey: String,
+    canConnect: { type: Boolean, default: true },
+    canResume: { type: Boolean, default: true },
     shell: String,
     command: String,
     containerOptions: Array,
@@ -59,8 +63,11 @@ const props = defineProps({
 const emit = defineEmits(['selection-change']);
 const podContainers = computed(() => [...(props.pod.spec?.containers || []), ...(props.pod.spec?.initContainers || [])].map(item => item.name));
 const containers = computed(() => props.containerOptions || podContainers.value);
-const container = ref(selectTerminalContainer(containers.value, props.requestedContainer));
-const mode = ref(props.initialMode === 'tui' ? 'tui' : 'cli');
+const saved = props.historyKey ? terminalSelection(props.historyKey) : undefined;
+const samePod = saved?.namespace === props.namespace && saved.podName === props.pod.metadata.name
+    && saved.podUid === props.pod.metadata.uid;
+const container = ref(selectTerminalContainer(containers.value, samePod ? saved.containerName : props.requestedContainer));
+const mode = ref((samePod ? saved.mode : props.initialMode) === 'tui' ? 'tui' : 'cli');
 const phase = ref('');
 const error = ref('');
 const connected = ref(false);
@@ -87,12 +94,16 @@ function cancel() {
 
 watch([container, mode], () => {
     cancel();
+    saveConnection(false);
     emit('selection-change', { ...target(), mode: mode.value });
 }, { flush: 'sync' });
 onBeforeUnmount(cancel);
 onMounted(() => {
-    if (props.autoStart && container.value) connect();
-    else if (props.requestedContainer && !container.value) error.value = '未找到指定容器，请重新选择';
+    const statuses = [...(props.pod.status?.containerStatuses || []), ...(props.pod.status?.initContainerStatuses || [])];
+    if (saved?.opened && samePod && props.canResume && !props.pod.metadata.deletionTimestamp
+        && statuses.some(status => status.name === container.value && status.state?.running)) connect(true);
+    else if (!saved && props.autoStart) connect();
+    if ((saved?.containerName || props.requestedContainer) && !container.value) error.value = '未找到指定容器，请重新选择';
 });
 
 function target() {
@@ -103,15 +114,27 @@ function socketName() {
     return tuiSocketName(props.pod.metadata.uid, podContainers.value.indexOf(container.value));
 }
 
+function saveConnection(opened) {
+    if (props.historyKey) {
+        saveTerminalSelection(props.historyKey, { ...target(), podUid: props.pod.metadata.uid, mode: mode.value, opened });
+    }
+}
+
+function markOpened() {
+    if (connected.value) saveConnection(true);
+}
+
 function showSessionEnded() {
     connected.value = false;
     sessionEnded.value = true;
+    saveConnection(false);
 }
 
-async function connect() {
-    if (!container.value || phase.value || connected.value) return;
+async function connect(resume = false) {
+    if (!props.canConnect || !container.value || phase.value || connected.value) return;
     error.value = '';
     sessionEnded.value = false;
+    if (!resume) saveConnection(false);
     if (mode.value === 'cli') {
         connected.value = true;
         return;
@@ -119,8 +142,10 @@ async function connect() {
     const request = pending = new AbortController();
     try {
         const socket = socketName();
-        await prepareTui(target(), socket, props.pod.metadata.annotations?.[TUI_ANNOTATION] || '',
-            request.signal, step => { phase.value = step; });
+        if (!resume) {
+            await prepareTui(target(), socket, props.pod.metadata.annotations?.[TUI_ANNOTATION] || '',
+                request.signal, step => { phase.value = step; });
+        }
         if (pending !== request) return;
         attachCommand.value = tuiAttachCommand(socket);
         connected.value = true;
@@ -140,6 +165,7 @@ async function endSession() {
     phase.value = 'ending';
     error.value = '';
     connected.value = false;
+    saveConnection(false);
     try {
         await endTui(target(), socketName(), request.signal);
         if (pending === request) showSessionEnded();

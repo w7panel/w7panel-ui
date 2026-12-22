@@ -16,7 +16,7 @@ import { appendWujieProxyRequestQuery, getWujieProxyBackendUrl } from '@/utils/w
 import { loadWujieSystemProps, createWujieProps } from '@/utils/wujie-system-props';
 import { createWujieRequirePlugin } from '@/utils/wujie-require-plugin';
 import { createWujieRequestCredentialsPlugin } from '@/utils/wujie-request-credentials-plugin';
-import { joinWujieUrlRoute, getWujieRoutePrefix } from '@/utils/wujie-route';
+import { joinWujieUrlRoute, getWujieRoutePrefix, resolveMicroAppFrontend } from '@/utils/wujie-route';
 import { wujieFetch } from '@/utils/wujie-cors-fetch';
 import { runningFirstPod } from '@/utils/running-first-pod';
 import { podShell } from '@/utils/pod-shell';
@@ -107,13 +107,15 @@ export default {
 
             this.loading = true;
             try{
-                let runtimeBindings = spec?.bindings || [];
+                const runtimeBindings = spec?.bindings || [];
                 if(identifie){
                     const status = await panelApi.get(`/static/${identifie}/status`, {
                         params: { version, releaseName },
                         noAlert: true,
                     });
-                    runtimeBindings = status?.data?.bindings || runtimeBindings;
+                    if(status?.data?.status === 'download_success' || status?.data?.status === 'downloading'){
+                        frontendUrl = resolveMicroAppFrontend(frontendUrl, status.data.proxyUrl);
+                    }
                     if(status?.data?.status === 'no_download'){
                         frontendUrl = status?.data?.proxyUrl || frontendUrl;
                         panelApi.post(`/static/${namespace}/download/${releaseName}`, null, { noAlert: true }).catch(()=>{});

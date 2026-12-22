@@ -87,7 +87,7 @@ function terminalHarness(pod = terminalPod()) {
     const terminalSource = fs.readFileSync(path.resolve(__dirname, '../src/utils/pod-terminal.ts'), 'utf8');
     vm.runInNewContext(ts.transpileModule(terminalSource, {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-    }).outputText, { exports: terminalHelpers, require: () => ({}) });
+    }).outputText, { exports: terminalHelpers, window: { history: {} }, require: () => ({}) });
     vm.runInNewContext(script, { exports: componentExport, require(name) {
         if (name === '@/utils/appgroup') return require('../src/utils/appgroup.ts');
         if (name === '@/utils/api') return { k8sproxy: api };

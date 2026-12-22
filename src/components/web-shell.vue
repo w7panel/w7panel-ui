@@ -27,7 +27,7 @@ import { AdventureTime } from 'xterm-theme';
 
 export default {
     props: ['api_token','type','pod','defaultCommand','namespace','containerName','show','origin','ip','keepAliveOnHide','disconnectOnly'],
-    emits: ['session-ended'],
+    emits: ['opened', 'session-ended'],
     data(){
         return {
             socketUrl: '/panel-api/v1/exec',
@@ -306,7 +306,10 @@ export default {
                     }
                     tail = text.slice(-(marker.length + 1));
                 }
-                this.ready = true;
+                if (!this.ready) {
+                    this.ready = true;
+                    this.$emit('opened');
+                }
                 this.term.write(data);
             };
             socket.onclose = socket.onerror = (event) => {

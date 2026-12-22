@@ -568,24 +568,44 @@ test('only new tasks in the resource group form opt in to same-node placement', 
   }
 });
 
-test('editing a CronJob title preserves concurrency, scheduling and Job settings', () => {
+test('new CronJobs and Jobs get a deadline, but only CronJobs get a concurrency policy', () => {
   const drawer = vueMethods('views/app/cronjob/cronjob-drawer', api);
+  drawer.$refs = {appformcontainer:{formToData:()=>({containers:[]})}};
+  const cron = drawer.formTodata();
+  assert.equal(cron.spec.concurrencyPolicy, 'Forbid');
+  assert.equal(cron.spec.jobTemplate.spec.activeDeadlineSeconds, 300);
+  assert.equal('backoffLimit' in JSON.parse(JSON.stringify(cron)).spec.jobTemplate.spec, false);
+  drawer.form.backoffLimit = 0;
+  assert.equal(drawer.formTodata().spec.jobTemplate.spec.backoffLimit, 0);
+  drawer.form.runtype = '2';
+  const job = drawer.formTodata();
+  assert.equal(job.kind, 'Job');
+  assert.equal(job.spec.activeDeadlineSeconds, 300);
+  assert.equal(job.spec.backoffLimit, 0);
+  assert.equal('concurrencyPolicy' in job.spec, false);
+});
+
+test('editing a CronJob title preserves concurrency, scheduling and Job settings', async () => {
   const spec = {
     containers: [{name:'worker', image:'worker'}], restartPolicy: 'OnFailure', serviceAccountName: 'runner',
     nodeSelector: {pool:'compute'}, tolerations: [{key:'worker', operator:'Exists'}],
     imagePullSecrets: [{name:'private'}], volumes: [{name:'cache', emptyDir:{}}],
   };
-  const original = { parallelism: 4, completions: 8, backoffLimit: 1, template: {spec} };
-  drawer.id = 'nightly';
-  drawer.form.runtype = '1';
-  drawer.form.title = 'updated';
-  drawer.form.schedule = '0 12 * * *';
-  drawer.data = { metadata:{name:drawer.id},spec:{concurrencyPolicy:'Forbid',jobTemplate:{
+  const original = { parallelism: 4, completions: 8, backoffLimit: 1, activeDeadlineSeconds: 900, template: {spec} };
+  const existing = { metadata:{name:'nightly'},spec:{schedule:'0 12 * * *',concurrencyPolicy:'Replace',jobTemplate:{
     metadata:{labels:{searchJob:'search',origin:'test'}, annotations:{custom:'yes'}},spec: original,
   }}};
+  const drawer = vueMethods('views/app/cronjob/cronjob-drawer', {get:async()=>({data:existing})});
+  drawer.id = 'nightly';
+  drawer.type = 'cronjob';
+  drawer.visible = true;
+  drawer.getData();
+  await Promise.resolve();
+  drawer.form.title = 'updated';
   drawer.$refs = {appformcontainer:{formToData:()=>({containers:spec.containers})}};
   const result = drawer.formTodata();
-  assert.equal(result.spec.concurrencyPolicy, 'Forbid');
+  assert.equal(result.spec.concurrencyPolicy, 'Replace');
+  assert.equal(result.spec.schedule, '0 12 * * *');
   const template = result.spec.jobTemplate;
   assert.equal(template.metadata.labels.origin, 'test');
   assert.equal(template.metadata.annotations.custom, 'yes');
@@ -593,7 +613,25 @@ test('editing a CronJob title preserves concurrency, scheduling and Job settings
   assert.equal(template.spec.parallelism, 4);
   assert.equal(template.spec.completions, 8);
   assert.equal(template.spec.backoffLimit, 1);
+  assert.equal(template.spec.activeDeadlineSeconds, 900);
   assert.deepEqual(JSON.parse(JSON.stringify(template.spec.template.spec)), spec);
+  drawer.form.activeDeadlineSeconds = undefined;
+  drawer.form.backoffLimit = undefined;
+  const payload = JSON.parse(JSON.stringify(drawer.formTodata()));
+  assert.equal('activeDeadlineSeconds' in payload.spec.jobTemplate.spec, false);
+  assert.equal('backoffLimit' in payload.spec.jobTemplate.spec, false);
+});
+
+test('ordinary Job form preserves an explicit zero retry limit', async () => {
+  const existing = { metadata: { name: 'manual' }, spec: { backoffLimit: 0 } };
+  const drawer = vueMethods('views/app/cronjob/cronjob-drawer', { get: async () => ({ data: existing }) });
+  drawer.id = 'manual';
+  drawer.type = 'job';
+  drawer.visible = true;
+  drawer.getData();
+  await Promise.resolve();
+  drawer.$refs = { appformcontainer: { formToData: () => ({ containers: [] }) } };
+  assert.equal(drawer.formTodata().spec.backoffLimit, 0);
 });
 
 test('manual CronJob runs use clean identities and retain the Job template', async () => {

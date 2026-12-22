@@ -27,6 +27,18 @@ const session = '=terminal';
 const complete = '__W7PANEL_TUI_OK__';
 
 type Target = { namespace: string; podName: string; containerName: string };
+type TerminalSelection = Target & { podUid: string; mode: string; opened: boolean };
+
+export function terminalSelection(key: string): TerminalSelection | undefined {
+    const saved = window.history?.state?.podTerminalSelection;
+    if (saved && saved.key === key) return saved.selection;
+}
+
+export function saveTerminalSelection(key: string, selection: TerminalSelection) {
+    const state = window.history.state;
+    window.history.replaceState({ ...state, podTerminalSelection: { key, selection } }, '');
+}
+
 type Phase = 'checking' | 'installing' | 'starting';
 const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
 

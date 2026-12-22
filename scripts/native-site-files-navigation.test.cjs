@@ -681,7 +681,7 @@ test('only the current navigation can launch the requested Pod after concurrent 
   const next = [];
   const terminal = component('src/views/app/pages/pod-webshell.vue', {
     '@/utils/auth': { getWebshell: () => 'true' },
-    '@/utils/pod-terminal': { TUI_ANNOTATION: 'app.w7panel.com/tui', hasTuiCommand: value => typeof value === 'string' && !!value.trim() },
+    '@/utils/pod-terminal': { TUI_ANNOTATION: 'app.w7panel.com/tui', hasTuiCommand: value => typeof value === 'string' && !!value.trim(), terminalSelection: () => undefined },
     '@/utils/site-panel': {
       selectTerminalPod: (pods, name) => name === undefined ? pods[0] : pods.find(pod => pod.metadata.name === name),
       sitePodSelector: () => 'app=worker', sitePanelPods: items => items, siteTerminalContainers: () => ['web'],
@@ -698,7 +698,7 @@ test('only the current navigation can launch the requested Pod after concurrent 
     ...terminal.data(), ...terminal.methods, namespace: 'tenant',
     $route: { query: { namespace: 'tenant', pod: 'worker-1', mode: 'cli', autoStart: '1' } },
   };
-  for (const name of ['pod', 'routeTarget', 'containerOptions']) {
+  for (const name of ['pod', 'routeTarget', 'containerOptions', 'historyKey']) {
     Object.defineProperty(context, name, { get: () => terminal.computed[name].call(context) });
   }
   const launches = [];

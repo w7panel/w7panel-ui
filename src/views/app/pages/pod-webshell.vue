@@ -6,6 +6,7 @@
             <a-empty v-if="!pod" description="暂无运行中的应用容器" />
             <pod-terminal v-else :key="pod.metadata.uid" :pod="pod" :namespace="namespace" :container-options="containerOptions"
                 :requested-container="requestedContainer" :initial-mode="initialMode" :auto-start="autoStart"
+                :history-key="historyKey" :can-connect="webshellAllowed"
                 @selection-change="saveSelection" />
         </template>
     </main>
@@ -15,7 +16,7 @@
 import PodTerminal from '@/components/pod-terminal.vue';
 import { k8sproxy } from '@/utils/api';
 import { getWebshell } from '@/utils/auth';
-import { TUI_ANNOTATION, hasTuiCommand } from '@/utils/pod-terminal';
+import { TUI_ANNOTATION, hasTuiCommand, terminalSelection } from '@/utils/pod-terminal';
 import { selectTerminalPod, sitePanelPods, sitePodSelector, siteTerminalContainers } from '@/utils/site-panel';
 
 export default {
@@ -26,6 +27,11 @@ export default {
         namespace() { return this.data?.metadata?.namespace; },
         pod() { return this.pods.find(pod => pod.metadata.name === this.podName); },
         containerOptions() { return siteTerminalContainers(this.data, this.pod); },
+        webshellAllowed() { return getWebshell() === 'true'; },
+        historyKey() {
+            const { namespace, resourceNamespace } = this.$route.query;
+            return JSON.stringify([this.$route.path, namespace, resourceNamespace]);
+        },
         requestedContainer() {
             const { containerName } = this.$route.query;
             return typeof containerName === 'string' ? containerName : undefined;
@@ -67,7 +73,7 @@ export default {
         loadRoute() {
             const state = window.history.state;
             const query = this.$route.query;
-            // Only explicit Pod links opt in to restoration. The detail menu still launches once.
+            // Fresh links launch as before. PodTerminal handles connections saved on this history entry.
             const launch = query.autoStart === '1'
                 ? typeof query.pod === 'string' && !!query.pod && (query.mode === 'cli' || query.mode === 'tui')
                 : state?.podTerminalLaunch === performance.timeOrigin;
@@ -90,7 +96,9 @@ export default {
                 const { data } = await k8sproxy.get(`/api/v1/namespaces/${encodeURIComponent(this.namespace)}/pods`, { params: { labelSelector }, noAlert: true });
                 if (id !== this.requestId || routeTarget !== this.routeTarget) return;
                 this.pods = sitePanelPods(data?.items || [], 'terminal').filter(pod => siteTerminalContainers(this.data, pod).length);
-                const requestedPod = this.$route.query.pod;
+                const saved = terminalSelection(this.historyKey);
+                const routePod = this.$route.query.pod;
+                const requestedPod = routePod === undefined ? saved?.podName : routePod;
                 this.podName = selectTerminalPod(this.pods, requestedPod)?.metadata.name || '';
                 if (requestedPod !== undefined && !this.podName) {
                     this.error = `指定的 Pod「${requestedPod ?? ''}」不可用，请确认它属于当前工作负载且有运行中的应用容器。`;

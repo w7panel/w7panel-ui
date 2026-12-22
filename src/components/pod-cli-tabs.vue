@@ -22,6 +22,7 @@
                 :namespace="namespace"
                 :containerName="containerName"
                 :defaultCommand="defaultCommand"
+                @opened="$emit('opened')"
             ></web-shell>
         </a-tab-pane>
     </a-tabs>
@@ -32,6 +33,7 @@ import webShell from './web-shell.vue';
 
 export default {
     props: ['ip', 'type', 'pod', 'origin', 'namespace', 'containerName', 'defaultCommand'],
+    emits: ['opened'],
     components: { webShell },
     data() {
         return { activeIndex: '1', tabs: [{ key: '1', name: '终端命令 1' }], id: 2, shellRefs: {} };

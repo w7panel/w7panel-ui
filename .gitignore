@@ -57,6 +57,11 @@ scripts/*
 !scripts/site-panel.test.cjs
 !src/views/
 src/views/*
+!src/views/cluster/
+src/views/cluster/*
+!src/views/cluster/nodes/
+src/views/cluster/nodes/*
+!src/views/cluster/nodes/oversold.vue
 !src/views/app/
 src/views/app/*
 !src/views/app/pages/

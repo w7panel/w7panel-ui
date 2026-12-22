@@ -41,47 +41,31 @@
     </a-drawer>
 </template>
 <script>
-import { k8sproxy, panelApi } from '@/utils/api';
+import { panelApi } from '@/utils/api';
 import {useLoadingStore, useNamespaceStore} from "@/store";
 
-let templateData = {
-    metadata: {
-        name: "",
-        namespace: "default",
-        labels: {
-            "w7.cc/node": "",
-            "w7.cc/build-finish": "false",
-            "w7.cc/build-from": "image-manager",
-        },
-        annotations:{
-            "w7.cc/node-ip": ""
-        }
+const defaultBuildRequest = {
+    source: {
+        dockerfilePath: "Dockerfile",
+        downloadUrl: "",
+        dockerContext: "./",
     },
-    spec: {
-        taskId: "",
-        namespace: "default",
-        source: {
-            dockerfilePath: "Dockerfile",
-            downloadUrl: "",
-            dockerContext: "./",
+    targetImage: {
+        address: "",
+        auth: {
+            username: "w7panel",
+            password: "w7panel",
         },
-        targetImage: {
-            address: "",
-            auth: {
-                username: "w7panel",
-                password: "w7panel"
-            }
-        }
-    }
+    },
 }
 
 export default{
-    props: ['show','data','nodeName','nodeIp'],
+    props: ['show'],
     data(){
         return {
             namespaceActive: '',
             visible: false,
-            currentData: {},
+            buildRequest: {},
 
             preAddress: 'registry.local.w7.cc/',
             form: {},
@@ -121,30 +105,21 @@ export default{
                 this.$refs.buildImageFileInput.value = '';
             })
 
-            if(this.data){
-                this.currentData = JSON.parse(JSON.stringify(this.data));
-            }else{
-                this.currentData = JSON.parse(JSON.stringify(templateData));
-                this.currentData.metadata.name = 'buildimage-' + this.createName();
-                this.currentData.metadata.annotations['w7.cc/node-ip'] = this.nodeIp || '';
-                this.currentData.metadata.labels['w7.cc/node'] = this.nodeName || '';
-                this.currentData.spec.taskId = this.currentData.metadata.name;
-                this.currentData.metadata.namespace = this.namespaceActive;
-                this.currentData.spec.namespace = this.namespaceActive;
-            }
-            // console.log(this.currentData)
+            this.buildRequest = JSON.parse(JSON.stringify(defaultBuildRequest));
+            this.buildRequest.taskId = 'buildimage-' + this.createName();
+            this.buildRequest.namespace = this.namespaceActive;
             this.dataToForm();
         },
         dataToForm(){
             this.form = {
                 ...this.form,
-                dockerfilePath: this.currentData?.spec?.source?.dockerfilePath || '',
-                downloadUrl: this.currentData?.spec?.source?.downloadUrl || '',
-                namespace: this.currentData?.spec?.targetImage?.address?.match?.(/^registry\.local\.w7\.cc\/(.*?)\//)?.[1] || this.namespaceActive,
-                address: this.currentData?.spec?.targetImage?.address?.replace?.(/^registry\.local\.w7\.cc\/([^\/]+\/)?/,'') || `build:${this.createName()}`,
-                username: this.currentData?.spec?.targetImage?.auth?.username || '',
-                password: this.currentData?.spec?.targetImage?.auth?.password || '',
-                dockerContext: this.currentData?.spec?.source?.dockerContext || './',
+                dockerfilePath: this.buildRequest?.source?.dockerfilePath || '',
+                downloadUrl: this.buildRequest?.source?.downloadUrl || '',
+                namespace: this.buildRequest?.targetImage?.address?.match?.(/^registry\.local\.w7\.cc\/(.*?)\//)?.[1] || this.namespaceActive,
+                address: this.buildRequest?.targetImage?.address?.replace?.(/^registry\.local\.w7\.cc\/([^\/]+\/)?/,'') || `build:${this.createName()}`,
+                username: this.buildRequest?.targetImage?.auth?.username || '',
+                password: this.buildRequest?.targetImage?.auth?.password || '',
+                dockerContext: this.buildRequest?.source?.dockerContext || './',
             }
         },
         closeDrawer(v){
@@ -177,15 +152,15 @@ export default{
         submit(){
             this.$refs.form.validate((err) => {
                 if (err) {return;}
-                this.currentData.spec.source.dockerfilePath = this.form.dockerfilePath;
-                this.currentData.spec.source.downloadUrl = this.form.downloadUrl;
-                this.currentData.spec.source.dockerContext = this.form.dockerContext;
-                this.currentData.spec.targetImage.address = this.preAddress + this.form.namespace + '/' + this.form.address;
-                this.currentData.spec.targetImage.auth.username = this.form.username;
-                this.currentData.spec.targetImage.auth.password = this.form.password;
-                panelApi.post('/zpk/buildimage/create', this.currentData.spec).then(()=>{
+                this.buildRequest.source.dockerfilePath = this.form.dockerfilePath;
+                this.buildRequest.source.downloadUrl = this.form.downloadUrl;
+                this.buildRequest.source.dockerContext = this.form.dockerContext;
+                this.buildRequest.targetImage.address = this.preAddress + this.form.namespace + '/' + this.form.address;
+                this.buildRequest.targetImage.auth.username = this.form.username;
+                this.buildRequest.targetImage.auth.password = this.form.password;
+                panelApi.post('/zpk/buildimage/create', this.buildRequest).then(()=>{
                     this.$message.success('构建任务已创建');
-                    this.closeDrawer({...this.form, address:this.currentData.spec.targetImage.address});
+                    this.closeDrawer({...this.form, address:this.buildRequest.targetImage.address});
                 });
             });
         },

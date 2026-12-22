@@ -31,7 +31,7 @@ function microApp() {
 }
 
 function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
-  resource = microApp(), targets = {}, role = 'founder', panelGet, k8sGet, reactiveRoute = false, namespace = 'default' } = {}) {
+  resource = microApp(), targets = {}, role = 'founder', panelGet, k8sGet, k8sPost, k8sDelete, reactiveRoute = false, namespace = 'default' } = {}) {
   const requests = [], starts = [], destroys = [], navigations = [], events = [], messages = [], licenseScopes = [];
   const auth = { role, token: 'test-panel-token' };
   const appStore = { topApps: [], hideMenu: false, menu: true, topMenu: false, device: 'desktop' };
@@ -56,6 +56,8 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
     async post(url) { requests.push(url); return { data: {} }; },
   };
   const k8sproxy = {
+    post: k8sPost,
+    delete: k8sDelete,
     async get(url) {
       requests.push(url);
       if (k8sGet) {
@@ -145,7 +147,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
     namespaceActive: namespace, userRole: role,
     $route: route,
     $refs: { microContainer: { querySelector() { return null; } } },
-    $message: { error(message) { messages.push(message); } },
+    $message: { error(message) { messages.push(message); }, success(message) { messages.push(message); } },
     $nextTick: fn => Promise.resolve().then(fn),
     $router: {
       async replace(target) {
@@ -263,6 +265,42 @@ test('a prefixed Helm detail route uses the release name for MicroApp selectors 
   assert.equal(next.params.group, legacyRoute, 'a menu switch must not also trigger the entryGroup watcher');
   assert.equal(next.query.namespace, namespace);
   assert.equal(next.query.microapp, release);
+});
+
+test('only a missing artifact requests a download for the selected version', async () => {
+  for (const [status, version, expectedUrl, downloads] of [
+    ['download_success', '1.0', '/ui/microapp/w7-php/1.0/#/versions', 0],
+    ['downloading', '1.0', '/ui/microapp/w7-php/1.0/#/versions', 0],
+    ['no_download', '2.0', '/ui/microapp/w7-php/2.0/index.html#/versions', 1],
+  ]) {
+    const resource = microApp();
+    resource.metadata.labels['w7panel.com/version'] = version;
+    resource.spec.frontendUrl = '/ui/microapp/w7-php/index.html';
+    const { ctx, requests, starts } = harness({
+      resource,
+      panelGet: (url, options) => {
+        if (url !== '/static/w7-php/status') return;
+        assert.equal(options.params.version, version);
+        return { data: { status, proxyUrl: `/ui/microapp/w7-php/${version}/index.html` } };
+      },
+    });
+    await ctx.getData();
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].url, expectedUrl);
+    assert.equal(requests.filter(url => url === '/static/default/download/w7-php').length, downloads);
+  }
+});
+
+test('a cache hit preserves a custom MicroApp frontend entry', async () => {
+  const resource = microApp();
+  const { ctx, starts } = harness({
+    resource,
+    panelGet: url => url === '/static/w7-php/status'
+      ? { data: { status: 'download_success', proxyUrl: '/ui/microapp/w7-php/1.0/index.html' } }
+      : undefined,
+  });
+  await ctx.getData();
+  assert.equal(starts[0].url, '/assets/php/#/versions');
 });
 
 test('dialog starts an unknown dynamic do route and retains paneltoken', async () => {
@@ -1693,4 +1731,58 @@ test('runtime passes grouped cloud information and keeps legacy fields at both p
     assert.equal(JSON.stringify(level.cloud_userinfo), JSON.stringify({ uid: '12', openid: 'cloud-id', nickname: '用户' }));
     assert.equal(level.oidc_endpoint, 'http://w7panel-offline.default.svc.cluster.local:8000/panel-api/v1/oidc/.well-known/openid-configuration');
   }
+});
+
+test('native app operations reuse workload copying and confirm only eligible deletions', async () => {
+  const creates = [], deletes = [];
+  const { ctx, messages, navigations } = harness({
+    routeName: 'app-detail-detail',
+    k8sGet: async url => ({ data: { metadata: { name: url.split('/').pop(), resourceVersion: '1' } } }),
+    k8sPost: async (url, data) => { creates.push([url, data]); return { data }; },
+    k8sDelete: async (url, options) => { deletes.push([url, options]); return { data: {} }; },
+  });
+  const kind = 'deployments';
+  const apps = ['main', 'child-a', 'child-b'].map((name, index) => ({
+    kind, name, key: name, title: name, namespace: index === 2 ? 'other' : 'default',
+  }));
+  ctx.applist = apps;
+  let refreshes = 0;
+  ctx.getData = async () => { refreshes++; };
+  assert.equal(ctx.operatingApps, false);
+
+  ctx.selectedAppKeys = ['main'];
+  await ctx.toCopy();
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0][0], '/apis/apps/v1/namespaces/default/deployments');
+  assert.match(creates[0][1].metadata.name, /^main-[a-z]{4}$/);
+  assert.equal(creates[0][1].metadata.labels.parent, 'main');
+  assert.equal(creates[0][1].metadata.resourceVersion, undefined);
+  assert.equal(ctx.selectedAppKeys.length, 0);
+
+  ctx.selectedAppKeys = apps.map(item => item.key);
+  ctx.confirmDeleteApps();
+  assert.equal(ctx.checkDelete.show, false);
+  ctx.permission = ['app/apps/delete'];
+  ctx.confirmDeleteApps();
+  assert.equal(ctx.checkDelete.name, 'child-a、child-b');
+  assert.equal(deletes.length, 0);
+  ctx.checkDelete.show = false;
+  await ctx.checkDelete.ok();
+  assert.equal(deletes.length, 0);
+
+  ctx.$route.params = { group: 'w7-php', kind, id: 'child-b' };
+  ctx.$route.query.resourceNamespace = 'other';
+  ctx.confirmDeleteApps();
+  await ctx.checkDelete.ok();
+  assert.deepEqual(deletes.map(([url]) => url).sort(), [
+    '/api/v1/namespaces/default/services/child-a-lb',
+    '/api/v1/namespaces/other/services/child-b-lb',
+    '/apis/apps/v1/namespaces/default/deployments/child-a',
+    '/apis/apps/v1/namespaces/other/deployments/child-b',
+  ]);
+  assert.equal(navigations[0].params.id, '');
+  assert.equal(ctx.operatingApps, false);
+  assert.equal(ctx.selectedAppKeys.length, 0);
+  assert.equal(refreshes, 2);
+  assert.deepEqual(messages, ['复制成功', '操作成功']);
 });
