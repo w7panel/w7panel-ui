@@ -155,14 +155,13 @@
                     :editable="permission.includes('app/apps/delete')"
                     @tab-click="tabClick"
                     @add="createApp"
-                    @delete="delApp"
                     :show-add-button="$route.params.group!=='w7panel'&&permission.includes('app/apps/add')"
                     hide-content
                     class="appdetail-tabs df-s0"
                 >
-                    <a-tab-pane v-for="(item,index) in applist" :key="item.key" :title="item.title" :closable="index!==0&&!copying&&$route.params.group!=='w7panel'">
+                    <a-tab-pane v-for="item in applist" :key="item.key" :title="item.title" :closable="false">
                         <template #title>
-                            <a-checkbox v-if="copying&&!item.isHelm" v-model="copyList" :key="item.key" :value="item.key" @click.stop>{{item.title}}</a-checkbox>
+                            <a-checkbox v-if="operatingApps&&!item.isHelm" v-model="selectedAppKeys" :value="item.key" :disabled="appOperationPending" @click.stop @keydown.stop>{{item.title}}</a-checkbox>
                             <div v-else class="df ai-c" style="height:24px;">
                                 <div v-if="!item.isHelm" class="point" :class="{red:item.status==2, green:item.status==1}"></div>
                                 <div v-else class="point" style="width:0;"></div>
@@ -171,12 +170,20 @@
                         </template>
                     </a-tab-pane>
                     <template #extra>
-                        <a-button @click="toCopy" v-if="$route.params.group!=='w7panel'" :type="copying?'primary':'outline'" :status="copying?'warning':''" size="mini">
-                            <template #icon>
-                                <icon-copy />
+                        <a-space v-if="$route.params.group!=='w7panel'">
+                            <a-button @click="operatingApps = !operatingApps; selectedAppKeys = []" :type="operatingApps?'primary':'outline'" :status="operatingApps?'warning':undefined" :disabled="appOperationPending" size="mini">
+                                {{operatingApps?'取消':'操作'}}
+                            </a-button>
+                            <template v-if="operatingApps">
+                                <a-button @click="toCopy" :disabled="appOperationPending || !selectedApps.length" type="outline" size="mini">
+                                    <template #icon><icon-copy /></template>
+                                    复制
+                                </a-button>
+                                <a-button v-if="canDeleteApps" @click="confirmDeleteApps" :disabled="appOperationPending || !selectedDeletableApps.length" type="outline" status="danger" size="mini">
+                                    删除
+                                </a-button>
                             </template>
-                            <span>{{copying?'执行':'复制'}}</span>
-                        </a-button>
+                        </a-space>
                     </template>
                 </a-tabs>
                 <div ref="nativeContentScroller" class="bg-white routerviewbox fc" >
@@ -233,7 +240,6 @@ import {
     getAppGroupIdentifie,
     getAppGroupListRouteName,
 } from '@/utils/appgroup';
-import { uninstallInstalledApp } from '@/utils/wujie-modal-handles';
 import { splitMicroAppMenuRoles, isAppMenuDo, parseAppMenuDo, getAppMenuMatchScore, resolveAppMenuBinding, getMicroAppRouteFromQuery } from '@/utils/microapp-menu';
 import {
     loadMicroAppReverseDependentApps,
@@ -302,8 +308,9 @@ export default {
             appMenu: [],
             appLocation: '',
 
-            copying: false,
-            copyList: [],
+            operatingApps: false,
+            selectedAppKeys: [],
+            appOperationPending: false,
             checkDelete: {
                 show: false,
                 name: '',
@@ -367,6 +374,7 @@ export default {
     watch: {
         '$route.query.namespace'(value, previous){
             if(value === previous){ return; }
+            this.resetAppOperations();
             this.namespaceActive = useNamespaceStore().namespace;
             this.getData();
         },
@@ -398,6 +406,7 @@ export default {
         },
         entryGroup(v,ov){
             if(v===ov){return;}
+            this.resetAppOperations();
             this.groupTitle = v;
             this.appManifestType = '';
             // When switching groups on the same detail route, Vue reuses this
@@ -457,6 +466,15 @@ export default {
         await this.getData();
     },
     computed:{
+        canDeleteApps(){
+            return this.$route.params.group !== 'w7panel' && this.permission.includes('app/apps/delete');
+        },
+        selectedApps(){
+            return this.applist.filter(item => !item.isHelm && this.selectedAppKeys.includes(item.key));
+        },
+        selectedDeletableApps(){
+            return this.selectedApps.filter(item => item !== this.applist[0]);
+        },
         applicationManager(){
             if(!this.isMicroEntry)return this.groupManager;
             const addonUrl=this.$route.query.managerAddonUrl;
@@ -1874,69 +1892,54 @@ export default {
         //     // console.log(v);
         //     this.$router.push('/app/appgroup/'+this.$route.params.group+'/'+ this.$route.params.kind +'/'+ this.$route.params.id +'/micro/'+ v);
         // },
-        async delApp(key){
-            let item = this.applist.find(i=>i.key==key);
-            if(!item){return}
-            if(item.isHelm){
-                try{
-                    const result = await uninstallInstalledApp({
-                        appIdentify: item.groupName,
-                        namespace: this.namespaceActive,
-                        silentSuccess: true,
-                        silentError: true,
-                        returnResult: true,
-                    });
-                    if(!result){return}
-                    this.$message.success('操作成功');
-                    if(this.appname=='helm-'+item.groupName){
-                        await this.$router.push({
-                            name: 'group-helm',
-                            query: {namespace:this.namespaceActive},
-                            params: {
-                                ...this.$route.params,
-                                group: this.applist[0].groupName,
-                            },
-                        });
-                        this.appname = 'helm-'+this.$route.params.group;
-                        this.getData();
-                    }
-                }catch(error){
-                    this.$message.error(error?.message || '操作失败，请稍后重试');
-                }
-                return;
-            }
+        resetAppOperations(){
+            this.operatingApps = false;
+            this.selectedAppKeys = [];
+            this.checkDelete.show = false;
+        },
+        confirmDeleteApps(){
+            const apps = this.selectedDeletableApps;
+            if(!this.canDeleteApps || this.appOperationPending || !apps.length){return}
             this.checkDelete = {
                 show: true,
-                name: item.title,
-                ok: ()=>{
+                name: apps.map(item => item.title).join('、'),
+                ok: () => {
+                    if(!this.checkDelete.show || !this.canDeleteApps || this.appOperationPending){return}
                     this.checkDelete.show = false;
-                    k8sproxy.delete("/apis/apps/v1/namespaces/"+ (item.namespace || this.namespaceActive) +"/"+ item.kind +"/"+item.name).then(async res=>{
-                        if(!res?.data){return}
-                        // let rls = this.applist.find(i=>i.name==name);
-                        // if(rls?.releaseName){
-                        //     k8sproxy.delete("/api/v1/helm/releases/" + rls.releaseName, {params:{
-                        //         namespace: rls.namespace,
-                        //     },noAlert:true});
-                        // }
-                        k8sproxy.delete("/api/v1/namespaces/"+ (item.namespace || this.namespaceActive) +"/services/"+ item.name+'-lb',{noAlert:true}).finally(()=>{
-                            this.$message.success('操作成功');
-                            if(this.$route.params.id==item.name && this.$route.params.kind==item.kind){
-                                this.appname = '';
-                                this.$router.push({
-                                    query: {namespace:this.namespaceActive},
-                                    params:{
-                                        kind: '',
-                                        id: '',
-                                    }
-                                }).then(()=>{
-                                    this.getData();
-                                });
-                            }else{
-                                this.getData();
-                            }
-                        })
-                    })
+                    return this.deleteApps(apps);
+                },
+            };
+        },
+        async deleteApps(apps){
+            const group = this.entryGroup;
+            const namespace = this.namespaceActive;
+            this.appOperationPending = true;
+            try{
+                const results = await Promise.allSettled(apps.map(async item => {
+                    const resourceNamespace = item.namespace || namespace;
+                    const res = await k8sproxy.delete("/apis/apps/v1/namespaces/"+ resourceNamespace +"/"+ item.kind +"/"+ item.name);
+                    if(!res?.data){return false}
+                    await k8sproxy.delete("/api/v1/namespaces/"+ resourceNamespace +"/services/"+ item.name+'-lb', {noAlert:true}).catch(()=>{});
+                    return true;
+                }));
+                const deletedApps = apps.filter((_item, index) => results[index].value === true);
+                if(deletedApps.length === apps.length){
+                    this.$message.success('操作成功');
+                }else{
+                    this.$message.error('部分或全部应用删除失败');
                 }
+                if(this.entryGroup !== group || this.namespaceActive !== namespace){return}
+                const {id, kind} = this.$route.params;
+                const resourceNamespace = this.$route.query.resourceNamespace || namespace;
+                const activeAppDeleted = deletedApps.some(item => item.name === id && item.kind === kind && (item.namespace || namespace) === resourceNamespace);
+                this.resetAppOperations();
+                if(activeAppDeleted){
+                    this.appname = '';
+                    await this.$router.push({query: {namespace}, params: {kind: '', id: ''}});
+                }
+                await this.getData();
+            }finally{
+                this.appOperationPending = false;
             }
         },
         createApp(){
@@ -2277,35 +2280,36 @@ export default {
                 state: val === 'app-detail-pod-webshell' && this.webshell ? {podTerminalLaunch: performance.timeOrigin} : undefined,
             });
         },
-        toCopy(){
-            if(!this.copying){
-                this.copying = true;
-                this.copyList = [];
-                this.$message.info('请选择要复制应用的标签');
-                return;
+        async toCopy(){
+            const apps = this.selectedApps;
+            if(this.appOperationPending || !apps.length || this.$route.params.group === 'w7panel'){return}
+            const group = this.entryGroup;
+            const namespace = this.namespaceActive;
+            this.appOperationPending = true;
+            try{
+                const results = await Promise.allSettled(apps.map(item => this.copyApp(item)));
+                if(results.every(result => result.value?.data)){
+                    this.$message.success('复制成功');
+                }else{
+                    this.$message.error('部分或全部应用复制失败');
+                }
+                if(this.entryGroup === group && this.namespaceActive === namespace){
+                    this.resetAppOperations();
+                    await this.getData();
+                }
+            }finally{
+                this.appOperationPending = false;
             }
-            if(this.copyList.length==0){
-                this.copying = false;
-                return;
-            }
-            Promise.all(this.copyList.map(i=>{
-                return this.copyApp(i);
-            })).then(()=>{
-                this.$message.success('复制成功');
-                this.copying = false;
-                this.copyList = [];
-                this.getData();
-            });
         },
-        copyApp(key){
-            let app = this.applist.find(i=>i.key==key);
-            return k8sproxy.get("/apis/apps/v1/namespaces/"+ (app.namespace || this.namespaceActive) +"/"+ app.kind +"/"+ app.name ).then(res=>{
+        copyApp(app){
+            const namespace = this.namespaceActive;
+            const parent = this.applist.find(item => !item.isHelm && item.name);
+            return k8sproxy.get("/apis/apps/v1/namespaces/"+ (app.namespace || namespace) +"/"+ app.kind +"/"+ app.name ).then(res=>{
                 if(!res?.data){return}
                 let data = res?.data;
-                let pn = this.applist.find(i=>!i.isHelm && i.name);
                 data.metadata.labels = data.metadata.labels || {};
                 data.metadata.annotations = data.metadata.annotations || {};
-                data.metadata.labels.parent = pn?.name;
+                data.metadata.labels.parent = parent?.name;
 
                 let baseName = data.metadata?.labels?.['w7panel.com/identifie'] || data.metadata?.annotations?.['w7panel.com/identifie'] || data.metadata.name;
                 let name = baseName + '-' + this.createName(4);
@@ -2324,7 +2328,7 @@ export default {
 
             }).then(data=>{
                 if(!data){return}
-                return k8sproxy.post("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ app.kind, data);
+                return k8sproxy.post("/apis/apps/v1/namespaces/"+ namespace +"/"+ app.kind, data);
             });
         },
         createName(length){
