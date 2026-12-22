@@ -1132,7 +1132,7 @@ test('both task types require only covered bandwidth and write the Pod template 
   }
 });
 
-test('old task bandwidth is preserved precisely, single edits create a new Job, periodic edits update in place', async () => {
+test('periodic edits preserve hidden bandwidth, single edits can change bandwidth on the new Job', async () => {
   for (const type of ['job','cronjob']) {
     const annotations={'kubernetes.io/egress-bandwidth':'2G','kubernetes.io/ingress-bandwidth':'1234567',custom:'old'};
     const jobSpec={template:{metadata:{annotations},spec:{containers:[{image:'worker'}]}}};
@@ -1145,16 +1145,36 @@ test('old task bandwidth is preserved precisely, single edits create a new Job, 
       $message:{error:assert.fail,success(){}},$emit(){}});
     view.getData();
     await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(view.bandwidth.map(row=>row.value),['2000','1.234567']);
+    assert.deepEqual(view.bandwidth.map(row=>row.value),type==='job'?['2000','1.234567']:[]);
     const pod = task=>(task.spec.jobTemplate?.spec || task.spec).template;
     assert.deepEqual(pod(view.formTodata()).metadata.annotations,annotations);
-    view.bandwidth[1].value='';
+    if (type==='job') view.bandwidth[1].value='';
     await view.submit();
     assert.equal(requests.length,1);
     const {method,path,data}=requests[0];
     assert.equal(method,type==='job'?'POST':'PUT');
     assert.equal(data.metadata.name,type==='job'?'new':'old');
     assert.ok(path.endsWith(type==='job'?'/jobs':'/cronjobs/old'));
-    assert.deepEqual(pod(data).metadata.annotations,{'kubernetes.io/egress-bandwidth':'2G',custom:'old'});
+    assert.deepEqual(pod(data).metadata.annotations,type==='job'?{'kubernetes.io/egress-bandwidth':'2G',custom:'old'}:annotations);
   }
+});
+
+test('editing a CronJob without bandwidth skips hidden requirements and resets the drawer for creation', async () => {
+  const original={metadata:{name:'old'},spec:{jobTemplate:{spec:{template:{spec:{containers:[{image:'worker'}]}}}}}};
+  const view=vueMethods('views/app/cronjob/cronjob-drawer',{get:async()=>({data:original})});
+  Object.assign(view,{id:'old',type:'cronjob',visible:true,
+    scheduling:{resourceLimits:{coveredResources:['egress-bandwidth','ingress-bandwidth']}},
+    $refs:{appformcontainer:{formToData:()=>original.spec.jobTemplate.spec.template.spec}},
+    $message:{error:assert.fail}});
+  view.bandwidth[0].value='4';
+  view.getData();
+  assert.deepEqual(view.bandwidth,[]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(view.bandwidth,[]);
+  assert.equal(view.validateBandwidth(),true);
+  assert.deepEqual(view.formTodata().spec.jobTemplate.spec.template.metadata.annotations,{});
+
+  view.id='';
+  view.getData();
+  assert.deepEqual(view.bandwidth.map(row=>row.value),['','']);
 });

@@ -166,7 +166,6 @@ export default {
             this.visible = v;
             if (!v) return;
             this.data = null;
-            this.bandwidth = taskBandwidth(this.defaultData);
             this.containerEditor.data = null;
             this.getApps();
             this.getMirror();
@@ -341,6 +340,8 @@ export default {
 
         getData(){
             this.form.runtype = this.type=='job'?'2':'1';
+            // 修改周期任务时沿用 Pod 模板中的带宽，不生成需要校验或回写的表单项。
+            this.bandwidth = this.id && this.type === 'cronjob' ? [] : taskBandwidth(this.defaultData);
             if(!this.id){
                 if(!this.defaultData){
                     this.containerEditor.data = JSON.parse(JSON.stringify(containerTemplate));
@@ -369,7 +370,6 @@ export default {
                     let data = res?.data || {};
                     
                     if (!canEdit(data)) return;
-                    this.bandwidth = taskBandwidth(data);
                     this.data = JSON.parse(JSON.stringify(data));
                     this.defaultSchedule = data?.spec?.schedule;
                     this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
