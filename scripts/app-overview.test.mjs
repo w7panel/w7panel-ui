@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, loadInstallConfig, loadLifecycle, formatResource, perPod, previewResource,
     quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
+    groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit,
 } from '../src/utils/app-overview.mjs';
 
 function fixture(kind = 'Deployment', replicas = 2) {
@@ -240,14 +241,40 @@ test('different live bandwidth directions are accounted for independently', asyn
     assert.equal(previewResource(up,row).error,'');
 });
 
+test('runtime status matches the detail tab by namespace, kind and name regardless of replica progress', () => {
+    const {row, app, group} = fixture('Deployment', 1);
+    group.metadata = {labels:{'w7panel.com/namespace':'team'}};
+    const item = {kind:'deployment',name:'api',ready:true,isZeroReplicas:false};
+    group.status = {runtime:{items:[
+        {...item,namespace:'other',ready:false}, {...item,kind:'StatefulSet',ready:false},
+        {...item,name:'another',ready:false}, item,
+    ]}};
+    app.status.readyReplicas = 0;
+    app.status.updatedReplicas = 1;
+    const running = workloadRow(row,app,group);
+    assert.equal(running.status,'运行中');
+    assert.equal(running.ready,0);
+    assert.equal(running.targetReplicas,1);
+    item.ready = false;
+    app.status.readyReplicas = 1;
+    assert.equal(workloadRow(row,app,group).status,'未就绪');
+    item.ready = item.isZeroReplicas = true;
+    assert.equal(workloadRow(row,app,group).status,'已停用');
+    group.status.runtime.items.pop();
+    assert.equal(workloadRow(row,app,group).status,'未知');
+    assert.equal(workloadRow(row,app,null).status,'未知');
+});
+
 test('queued replicas with zero admission cannot reclaim another workload’s allocation', async () => {
     const { row, app, group } = fixture('Deployment', 0);
     group.status = { scheduling: {
         items: [{ name: 'api', uid: 'id', phase: 'Queued', desiredReplicas: 2 }],
         resources: { allocated: { memory: '5Gi' } },
     } };
+    group.status.runtime = {items:[{kind:'Deployment',name:'api',namespace:'team',ready:false}]};
     const queued = workloadRow(row, app, group);
-    assert.equal(queued.status, '排队中');
+    assert.equal(queued.status, '未就绪');
+    assert.equal(queued.targetReplicas, 2);
     const {config,client} = await resourceEditor(queued, group);
     const fields = config.fields;
     const memory = fields.find(f => f.key === 'memory');
@@ -491,9 +518,47 @@ test('runtime namespaces disambiguate same-name workloads without creating a loc
     assert.notEqual(rows[0].id, rows[1].id);
 });
 
+test('Helm child without panel labels edits its own Install option in both dialogs', async () => {
+    const {row, group, record, client, calls} = installFixture();
+    group.spec.identifie = record.spec.releaseName = 'w7-zpkv2';
+    group.metadata.name = 'team.w7-zpkv2';
+    record.spec.installOptions[0].identifie = 'w7-zpkv2';
+    record.spec.installOptions[1].identifie = 'w7-zpkdocument';
+    row.name = row.app.metadata.name = 'w7-zpkdocument';
+    row.app.metadata.labels = {'app.kubernetes.io/name':'w7-zpkdocument'};
+    row.app.spec.template.metadata.labels = {...row.app.metadata.labels};
+    const config = await loadInstallConfig(client, group, row);
+    assert.equal(config.module, 'w7-zpkdocument');
+    assert.equal(config.fields[0].value, '8081');
+    config.fields[0].value = '8181';
+    await saveInstallConfig(client, config);
+    assert.equal(calls.at(-1).body.at(-1).path, '/spec/installOptions/1/envkv/1/value');
+    const resources = await loadInstallConfig(client, group, row, null, [row]);
+    assert.equal(resources.optionPath, '/spec/installOptions/1');
+
+    row.name = row.app.metadata.name = 'w7-zpkv2';
+    row.app.metadata.labels['app.kubernetes.io/name'] = 'zpk';
+    row.app.spec.template.metadata.labels = {...row.app.metadata.labels};
+    assert.equal((await loadInstallConfig(client, group, row)).module, 'w7-zpkv2');
+});
+
+test('a bundled Helm dependency without its own Install option cannot edit the parent', async () => {
+    const {row, group, record, client, calls} = installFixture();
+    group.spec.identifie = 'seller';
+    row.name = row.app.metadata.name = 'store-registry';
+    row.app.spec.template.metadata.labels = {'app.kubernetes.io/name':'registry'};
+    for (const [count, label] of [[2,'registry'], [1,'registry'], [1,'seller']]) {
+        record.spec.installOptions.length = count;
+        row.app.spec.template.metadata.labels['app.kubernetes.io/name'] = label;
+        await assert.rejects(loadInstallConfig(client, group, row), /没有对应的 Install 模块/);
+    }
+    assert.ok(calls.every(c => c.method === 'get'));
+});
+
 test('Install is edited in the AppGroup namespace and selected by status.install.items resources', async () => {
     const { row, group, client, calls } = installFixture();
     delete row.app.spec.template.metadata.labels;
+    row.app.metadata.labels = {'app.kubernetes.io/name':'seller'};
     row.namespace = row.app.metadata.namespace = 'worker-space';
     group.status = {install:{items:[
         {identifie:'seller', resources:[{kind:'Deployment',name:'api',namespace:'team'}]},
@@ -511,6 +576,7 @@ test('Install is edited in the AppGroup namespace and selected by status.install
 test('Install-suspended workloads cannot be resumed via a replica patch', () => {
     const { row, app, group } = fixture('Deployment', 0);
     group.status = {scheduling:{items:[{name:'api',uid:'id',phase:'Suspended',desiredReplicas:3}]}};
+    group.status.runtime = {items:[{kind:'Deployment',name:'api',namespace:'team',isZeroReplicas:true}]};
     const suspended = workloadRow(row, app, group);
     assert.equal(suspended.status, '已停用');
     assert.equal(suspended.targetReplicas, 3);
@@ -518,7 +584,7 @@ test('Install-suspended workloads cannot be resumed via a replica patch', () => 
     for (const action of ['start','stop','restart']) assert.equal(batchPatch(suspended, action), null);
 });
 
-async function overviewFixture() {
+async function overviewFixture(auth = {}) {
     const { readFileSync } = await import('node:fs');
     const { parse } = await import('vue/compiler-sfc');
     const { default: ts } = await import('typescript');
@@ -549,7 +615,7 @@ async function overviewFixture() {
     };
     const panelApi = {async get(path, opts) { requests.push([path,opts.params.namespace]); return {data:{manifest:''}}; }};
     const deps = {
-        vue:{defineAsyncComponent:()=>({})}, '@/utils/appgroup':groupApi,
+        vue:{defineAsyncComponent:()=>({})}, '@/utils/appgroup':groupApi, '@/utils/auth':{getK8sinfo:()=>auth},
         '@/utils/app-overview.mjs':overview, '@/utils/api':{k8sproxy,panelApi},
         '@/utils/w7panel-resource':{RESOURCE_GROUP_LABEL:'w7panel.com/group-name'},
         'js-yaml':{default:await import('js-yaml')},
@@ -569,6 +635,129 @@ async function overviewFixture() {
     for (const [name,get] of Object.entries(component.computed)) Object.defineProperty(ctx,name,{get});
     return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy};
 }
+
+test('group quota editor converts units and merges only edited Install limits, including explicit clears', async () => {
+    const {group, client, record, calls} = installFixture();
+    record.spec.scheduling = {resourceLimits:{resources:{
+        memory:'1024Mi', cpu:'1500m', 'egress-bandwidth':'50M', 'vendor.io/device':'2', pods:'3',
+    }}};
+    const lifecycle = await loadLifecycle(client,group);
+    const fields = groupQuotaFields(group,lifecycle.quotaResources);
+    const byKey = Object.fromEntries(fields.map(f=>[f.key,f]));
+    assert.equal(byKey.memory.unit,'GB');
+    assert.equal(byKey.memory.value,'1');
+    assert.equal(byKey.cpu.value,'1.5');
+    assert.equal(byKey['ingress-bandwidth'].value,'100');
+    assert.equal(byKey['egress-bandwidth'].value,'50');
+    changeMemoryUnit(byKey.memory, 'MB');
+    assert.equal(byKey.memory.value,'1024');
+    await saveGroupQuotas(client,lifecycle,fields);
+    assert.equal(calls.length,1);
+    byKey.memory.value='512';
+    byKey.cpu.value='0.75';
+    byKey['ingress-bandwidth'].value='';
+    byKey['egress-bandwidth'].value='12.5';
+    byKey.pods.value='0';
+    byKey['nvidia.com/gpu'].value='2';
+    await saveGroupQuotas(client,lifecycle,fields);
+    assert.equal(calls[1].path,'/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config');
+    assert.equal(calls[1].options.headers['Content-Type'],'application/merge-patch+json');
+    assert.deepEqual(calls[1].body,{
+        metadata:{uid:'install-id',resourceVersion:'98'},
+        spec:{scheduling:{resourceLimits:{resources:{
+            cpu:'750m', memory:'512Mi', 'nvidia.com/gpu':'2', pods:'0', 'ingress-bandwidth':'0', 'egress-bandwidth':'12500000',
+        }}}},
+    });
+});
+
+test('invalid quota fields cannot issue a partial patch', async () => {
+    const {group, client, calls} = installFixture();
+    const lifecycle = await loadLifecycle(client,group);
+    const fields = groupQuotaFields(group, lifecycle.quotaResources);
+    const values = {cpu:'0.0001',memory:'-1','nvidia.com/gpu':'1.2','egress-bandwidth':'0.0000001','ingress-bandwidth':'10'};
+    for (const field of fields) field.value=values[field.key];
+    assert.equal(Object.keys(groupQuotaChanges(fields).errors).length,4);
+    await assert.rejects(saveGroupQuotas(client,lifecycle,fields),/配额输入/);
+    await assert.rejects(saveGroupQuotas(client,{kind:'workload'},fields),/Install/);
+    assert.equal(calls.length,1);
+});
+
+test('quota editing requires founder, edit permission and verified Install, including at submit', async () => {
+    const auth = {'w7.cc/role':'founder'};
+    const {ctx, group, k8sproxy, patches} = await overviewFixture(auth);
+    const source = installFixture();
+    group.metadata.annotations = source.group.metadata.annotations;
+    ctx.editable = true;
+    await ctx.load();
+    ctx.openQuota();
+    assert.equal(ctx.canEditQuota,false);
+    const get = k8sproxy.get;
+    k8sproxy.get = async path => path.endsWith('/installs/store-config') ? {data:source.record} : get(path);
+    await ctx.load();
+    ctx.editable = false;
+    ctx.openQuota();
+    assert.equal(ctx.canEditQuota,false);
+    ctx.editable = true;
+    auth['w7.cc/role']='normal';
+    ctx.openQuota();
+    assert.equal(ctx.canConfigure,true);
+    assert.equal(ctx.canEditQuota,false);
+    assert.equal(ctx.editQuota,null);
+    auth['w7.cc/role']='founder';
+    ctx.openQuota();
+    assert.equal(ctx.canEditQuota,true);
+    assert.equal(ctx.quotaChanged,false);
+    ctx.editQuota.fields[0].value='5';
+    auth['w7.cc/role']='normal';
+    assert.equal(await ctx.saveQuota(),false);
+    assert.equal(patches.length,0);
+    auth['w7.cc/role']='founder';
+    ctx.openQuota();
+    ctx.editQuota.fields[0].value='5';
+    await ctx.saveQuota();
+    assert.deepEqual(patches[0].body.spec,{scheduling:{resourceLimits:{resources:{cpu:'5'}}}});
+    assert.equal(ctx.editQuota,null);
+});
+
+test('quota version conflict keeps changes visible and never retries against AppGroup', async () => {
+    const {ctx, group, k8sproxy} = await overviewFixture({'w7.cc/role':'founder'});
+    const source = installFixture();
+    group.metadata.annotations = source.group.metadata.annotations;
+    const get = k8sproxy.get;
+    k8sproxy.get = async path => path.endsWith('/installs/store-config') ? {data:source.record} : get(path);
+    const writes = [];
+    k8sproxy.patch = async path => {writes.push(path); throw {response:{status:409}};};
+    ctx.editable=true;
+    await ctx.load();
+    ctx.openQuota();
+    ctx.editQuota.fields[0].value='5';
+    assert.equal(await ctx.saveQuota(),false);
+    assert.equal(ctx.editQuota.stale,true);
+    assert.equal(ctx.editQuota.fields[0].value,'5');
+    assert.equal(await ctx.saveQuota(),false);
+    assert.deepEqual(writes,['/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config']);
+});
+
+test('overview shows AppGroup runtime status even if workload details are unavailable', async () => {
+    const {ctx, group, k8sproxy, workloadPath} = await overviewFixture();
+    const runtime = group.status.runtime;
+    runtime.ready = true;
+    runtime.items[0].ready = true;
+    const get = k8sproxy.get;
+    k8sproxy.get = async path => {
+        if (path === workloadPath) throw {response:{status:403}};
+        return get(path);
+    };
+    await ctx.load();
+    assert.equal(ctx.apps[0].status,'运行中');
+    assert.equal(ctx.apps[0].app,null);
+    assert.equal(ctx.readyText,'—');
+    assert.equal(ctx.groupStatus,'运行中');
+    runtime.isZeroReplicas = runtime.items[0].isZeroReplicas = true;
+    await ctx.load();
+    assert.equal(ctx.apps[0].status,'已停用');
+    assert.equal(ctx.groupStatus,'已停用');
+});
 
 test('per-replica limits collapse only the two unrestricted values', async () => {
     const {ctx, app} = await overviewFixture();

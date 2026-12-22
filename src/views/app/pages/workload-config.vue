@@ -56,7 +56,7 @@
 </template>
 
 <script>
-import { formatResource, loadInstallConfig, saveInstallConfig, previewResource } from '@/utils/app-overview.mjs';
+import { changeMemoryUnit, formatResource, loadInstallConfig, saveInstallConfig, previewResource } from '@/utils/app-overview.mjs';
 import { k8sproxy, panelApi } from '@/utils/api';
 
 export default {
@@ -93,15 +93,7 @@ export default {
     },
     methods: {
         quotaText(field) { return field.total == null ? '未配置' : formatResource(field.key, field.total); },
-        changeUnit(field, unit) {
-            const factor = unit === 'GB' ? 1024 ** 3 : 1024 ** 2;
-            if (field.value && Number.isFinite(Number(field.value))) {
-                field.value = String(Number(field.value) * field.factor / factor);
-            }
-            field.factor = factor;
-            field.unit = unit;
-            field.initial = field.original ? String(field.original / factor) : '';
-        },
+        changeUnit: changeMemoryUnit,
         async save() {
             if (this.saving || this.stale || !this.changed || this.invalid) return false;
             this.saving = true;
