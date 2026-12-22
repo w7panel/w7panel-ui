@@ -40,7 +40,7 @@ function group(spec) {
 }
 
 test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit', async () => {
-  const existing = group({ queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: [], resources: {} } });
+  const existing = group({ queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: ['pods','ephemeral-storage'], resources: {pods:'2','ephemeral-storage':'5Gi'} } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   await model.saveGroup();
@@ -49,6 +49,7 @@ test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit
   model.form.queueing = false;
   await model.saveGroup();
   assert.equal(saved.spec.scheduling.queueingStrategy, 'Disabled');
+  assert.deepEqual(saved.spec.scheduling.resourceLimits, existing.spec.scheduling.resourceLimits);
   assert.equal('queueingEnabled' in saved.spec, false);
 
   const disabled = group({ queueingStrategy: 'Disabled', resourceLimits: { coveredResources: [], resources: {} } });
@@ -1123,7 +1124,8 @@ test('both task types require only covered bandwidth and write the Pod template 
     assert.deepEqual(pod(requests[1]).metadata.annotations,{'kubernetes.io/ingress-bandwidth':'2.5M','kubernetes.io/egress-bandwidth':'4M'});
     view.bandwidth.forEach(row=>row.value='');
     view.scheduling.queueingStrategy='Disabled';
-    assert.equal(view.validateBandwidth(),true);
+    assert.equal(view.validateBandwidth(),false);
+    assert.match(errors.pop(),/上行带宽/);
     view.scheduling.queueingStrategy='BestEffortFIFO';
     view.data={spec:{suspend:true}};
     assert.equal(view.validateBandwidth(),runtype==='1');

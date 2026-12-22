@@ -188,8 +188,7 @@ export default {
     },
     methods: {
         bandwidthRequired(key) {
-            if (this.scheduling?.queueingStrategy === 'Disabled' ||
-                !this.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
+            if (!this.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
             // 暂停的周期计划允许先保存。单次任务另建 Job 时会取消原有的挂起。
             const spec = this.data?.spec;
             if (this.form.runtype === '2') return spec?.parallelism !== 0;

@@ -119,7 +119,7 @@
         <a-form-item label="是否排队"
           ><div
             ><a-switch v-model="form.queueing" /><div class="hint"
-              >开启后根据配额限制放行；不限配额时排队不生效。</div
+              >配额不足时，开启后新任务排队等待，关闭后拒绝本次执行。已排队的任务继续等待。未设置配额时无需排队。</div
             ></div
           ></a-form-item
         >
