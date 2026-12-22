@@ -85,6 +85,13 @@ export function normalizeWujieNavigationRoute(value: unknown, frontendUrl: unkno
   }
 }
 
+export function resolveMicroAppFrontend(frontendUrl: string, proxyUrl?: string) {
+  if (proxyUrl && /^\/ui\/microapp\/[^/?#]+\/(?:index\.html)?$/.test(frontendUrl)) {
+    return proxyUrl.replace(/\/index\.html$/, '/');
+  }
+  return frontendUrl;
+}
+
 export function joinWujieUrlRoute(base: unknown, route: unknown) {
   const baseUrl = String(base || '');
   const routePath = String(route || '');

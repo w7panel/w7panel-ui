@@ -70,7 +70,7 @@
                 <span>并发数量</span><a-input-number v-model="buildGroup.concurrency" :precision="0" :min="1" :max="100" :disabled="!buildGroup.enabled" style="width:120px" />
                 <a-button type="primary" :loading="savingBuildGroup" @click="saveBuildGroup">保存系统配置</a-button>
             </div>
-            <build-image v-if="buildImageTasks.show && buildGroup.data" :hideList="false" :showCreateBtn="true" :nodeName="node" :nodeIp="nodeIp" />
+            <build-image v-if="buildImageTasks.show && buildGroup.data" :hideList="false" :showCreateBtn="true" />
             <a-empty v-else description="开启构建任务后可创建镜像构建任务" />
         </a-drawer>
 
