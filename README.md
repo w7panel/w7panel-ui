@@ -156,6 +156,8 @@ bash compress-ui-test.sh all
 
 安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
+应用详情的资源概览统一显示一个带宽值，单位为 Mbps。修改组配额时同步更新 Install 的 `spec.scheduling.resourceLimits.resources` 中的 `egress-bandwidth` 和 `ingress-bandwidth`，清空时两项均写入 `"0"`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
+
 ## 应用安装脚本命名
 
 安装专用工具和回归脚本统一使用 `app-install-` 前缀，保留原有 JS / TS 类型与导出方法：

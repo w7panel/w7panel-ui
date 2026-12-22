@@ -6,8 +6,8 @@ export const workloadKinds = {
 const gpu = 'nvidia.com/gpu';
 const ingress = 'ingress-bandwidth';
 const egress = 'egress-bandwidth';
-const names = { cpu: 'CPU', memory: '内存', [gpu]: 'GPU', [ingress]: '下行带宽',
-    [egress]: '上行带宽', pods: '副本', 'ephemeral-storage': '系统盘' };
+const names = { cpu: 'CPU', memory: '内存', [gpu]: 'GPU', [ingress]: '带宽',
+    [egress]: '带宽', pods: '副本', 'ephemeral-storage': '系统盘' };
 const desiredKey = 'w7panel.com/desired-replicas';
 const pausedKey = 'w7panel.com/replicas-before-stop';
 const MB = 1024 ** 2;
@@ -127,14 +127,13 @@ function configuredLimits(group, installResources = {}) {
     });
 }
 
-// Overview values come exclusively from declared quotas, even when no pods are running.
+// 带宽启动参数同时设置两个方向，概览和配额表单共用一项。
 export function quotaSummary(group, installResources) {
-    return combineBandwidth(configuredLimits(group, installResources));
+    return configuredLimits(group, installResources).filter(row => row.key !== ingress);
 }
 
 export function groupQuotaFields(group, installResources) {
-    // Keep both directions independent even when the overview combines them.
-    return configuredLimits(group, installResources).filter(({ key }) => Object.hasOwn(names, key)).map(({ key, name, total }) => {
+    return quotaSummary(group, installResources).filter(({ key }) => Object.hasOwn(names, key)).map(({ key, name, total }) => {
         const [unit, factor] = displayUnit(key, total);
         const value = total > 0 ? String(total / factor) : '';
         return { key, name, unit, factor, original: total, value, initial: value };
@@ -172,6 +171,7 @@ export function groupQuotaChanges(fields) {
             resources[key] = integer % factor ? String(integer) : amount + (unit === 'GB' ? 'Gi' : 'Mi');
         } else resources[key] = String(integer);
     }
+    if (Object.hasOwn(resources, egress)) resources[ingress] = resources[egress];
     return { resources, errors };
 }
 
@@ -190,26 +190,14 @@ export async function saveGroupQuotas(client, record, fields) {
 // Keep workload and scheduling calculations separate for validation on edit and start.
 export function quotaRows(group, apps, installResources) {
     const allocated = group?.status?.scheduling?.resources?.allocated;
-    const rows = configuredLimits(group, installResources).map(limit => {
+    // 界面合并显示，准入仍要分别核对两个方向的实际占用和配额。
+    return configuredLimits(group, installResources).map(limit => {
         const { key } = limit;
         const sum = replicas => apps.reduce((n, row) => n + (row.app ? perPod(row.app, key) * replicas(row) : NaN), 0);
         const computed = sum(row => row.replicas);
         const used = allocated?.[key] != null ? quantity(allocated[key]) : sum(admittedReplicas);
         return { ...limit, used, computed };
     });
-    const symmetric = apps.every(row => row.app && perPod(row.app, ingress) === perPod(row.app, egress));
-    return symmetric ? combineBandwidth(rows) : rows;
-}
-
-function combineBandwidth(rows) {
-    const up = rows.find(row => row.key === egress);
-    const down = rows.find(row => row.key === ingress);
-    if (up.total === down.total && up.used === down.used && up.computed === down.computed) {
-        up.name = '带宽';
-        up.paired = true;
-        rows.splice(rows.indexOf(down), 1);
-    }
-    return rows;
 }
 
 // ZPK divides the module's CPU, memory and bandwidth by the installation replica
@@ -251,7 +239,7 @@ function resourceFields(row, quotas, option, parameters, entries, indices) {
         const [unit, factor] = displayUnit(key, original);
         const value = original ? String(original / factor) : '';
         const down = key === egress && quotas.find(q => q.key === ingress);
-        fields.push({ ...quota, name: key === egress ? '带宽' : quota.name, down,
+        fields.push({ ...quota, down,
             param, index, override, base, divisor, replicas, unit, factor, original, value, initial: value });
     }
     return fields;

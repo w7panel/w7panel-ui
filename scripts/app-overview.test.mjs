@@ -67,8 +67,7 @@ test('quota summary only shows configured limits and ignores allocation and usag
     } } };
     assert.deepEqual(quotaSummary(group), summary);
     assert.ok(summary.every(item => !('used' in item) && !('computed' in item)));
-    group.spec.scheduling.resourceLimits.resources['ingress-bandwidth'] = '60M';
-    assert.deepEqual(quotaSummary(group).slice(-2).map(r => r.total), [100e6, 60e6]);
+    assert.equal(quotaSummary(group).filter(r => r.key.includes('bandwidth')).length, 1);
 });
 
 test('missing and disabled limits are not displayed as zero or inferred from replicas', () => {
@@ -217,6 +216,8 @@ test('a single bandwidth parameter enforces both ingress and egress quotas', asy
     group.spec.scheduling.resourceLimits.resources['ingress-bandwidth']='60M';
     const {config,client,calls} = await resourceEditor(row, group);
     const up=config.fields.find(f=>f.key==='egress-bandwidth');
+    assert.deepEqual(config.fields.filter(f=>f.key.includes('bandwidth')).map(f=>[f.name,f.param,f.unit]),
+        [['带宽','W7_RESOURCE_BANDWIDTH','Mbps']]);
     assert.equal(up.down.total,60e6);
     assert.equal(config.fields.length,4);
     up.value='31';
@@ -639,7 +640,7 @@ async function overviewFixture(auth = {}) {
 test('group quota editor converts units and merges only edited Install limits, including explicit clears', async () => {
     const {group, client, record, calls} = installFixture();
     record.spec.scheduling = {resourceLimits:{resources:{
-        memory:'1024Mi', cpu:'1500m', 'egress-bandwidth':'50M', 'vendor.io/device':'2', pods:'3',
+        memory:'1024Mi', cpu:'1500m', 'egress-bandwidth':'50M', 'ingress-bandwidth':'50M', 'vendor.io/device':'2', pods:'3',
     }}};
     const lifecycle = await loadLifecycle(client,group);
     const fields = groupQuotaFields(group,lifecycle.quotaResources);
@@ -647,15 +648,13 @@ test('group quota editor converts units and merges only edited Install limits, i
     assert.equal(byKey.memory.unit,'GB');
     assert.equal(byKey.memory.value,'1');
     assert.equal(byKey.cpu.value,'1.5');
-    assert.equal(byKey['ingress-bandwidth'].value,'100');
-    assert.equal(byKey['egress-bandwidth'].value,'50');
+    assert.deepEqual(fields.filter(f=>f.key.includes('bandwidth')).map(f=>[f.name,f.value,f.unit]), [['带宽','50','Mbps']]);
     changeMemoryUnit(byKey.memory, 'MB');
     assert.equal(byKey.memory.value,'1024');
     await saveGroupQuotas(client,lifecycle,fields);
     assert.equal(calls.length,1);
     byKey.memory.value='512';
     byKey.cpu.value='0.75';
-    byKey['ingress-bandwidth'].value='';
     byKey['egress-bandwidth'].value='12.5';
     byKey.pods.value='0';
     byKey['nvidia.com/gpu'].value='2';
@@ -665,16 +664,30 @@ test('group quota editor converts units and merges only edited Install limits, i
     assert.deepEqual(calls[1].body,{
         metadata:{uid:'install-id',resourceVersion:'98'},
         spec:{scheduling:{resourceLimits:{resources:{
-            cpu:'750m', memory:'512Mi', 'nvidia.com/gpu':'2', pods:'0', 'ingress-bandwidth':'0', 'egress-bandwidth':'12500000',
+            cpu:'750m', memory:'512Mi', 'nvidia.com/gpu':'2', pods:'0', 'ingress-bandwidth':'12500000', 'egress-bandwidth':'12500000',
         }}}},
     });
+});
+
+test('one bandwidth input sets and clears both group quotas without changing other resources', async () => {
+    const {group, client, calls} = installFixture();
+    const lifecycle = await loadLifecycle(client,group);
+    for (const [value, expected] of [['25','25M'],['','0'],['0','0']]) {
+        const fields = groupQuotaFields(group,lifecycle.quotaResources);
+        fields.find(f=>f.name==='带宽').value=value;
+        await saveGroupQuotas(client,lifecycle,fields);
+        const resources = calls.at(-1).body.spec.scheduling.resourceLimits.resources;
+        assert.deepEqual(resources,{'egress-bandwidth':expected,'ingress-bandwidth':expected});
+        const bandwidth = quotaSummary(group,resources).filter(q=>q.name==='带宽');
+        assert.deepEqual(bandwidth.map(q=>q.total), [expected==='0' ? null : 25e6]);
+    }
 });
 
 test('invalid quota fields cannot issue a partial patch', async () => {
     const {group, client, calls} = installFixture();
     const lifecycle = await loadLifecycle(client,group);
     const fields = groupQuotaFields(group, lifecycle.quotaResources);
-    const values = {cpu:'0.0001',memory:'-1','nvidia.com/gpu':'1.2','egress-bandwidth':'0.0000001','ingress-bandwidth':'10'};
+    const values = {cpu:'0.0001',memory:'-1','nvidia.com/gpu':'1.2','egress-bandwidth':'0.0000001'};
     for (const field of fields) field.value=values[field.key];
     assert.equal(Object.keys(groupQuotaChanges(fields).errors).length,4);
     await assert.rejects(saveGroupQuotas(client,lifecycle,fields),/配额输入/);
@@ -836,7 +849,7 @@ test('read-only overview reads Install resources without coveredResources and ke
     group.metadata.annotations = source.group.metadata.annotations;
     group.status.scheduling = {resources:{allocated:{cpu:'800m'}}};
     source.record.spec.scheduling = {resourceLimits:{resources:{
-        cpu:'2500m', memory:'1024Mi', 'nvidia.com/gpu':'2', 'ingress-bandwidth':'40M', pods:5,
+        cpu:'2500m', memory:'1024Mi', 'nvidia.com/gpu':'2', 'egress-bandwidth':'40M', 'ingress-bandwidth':'40M', pods:5,
     }}};
     let reads = 0;
     const get = k8sproxy.get;
@@ -848,7 +861,7 @@ test('read-only overview reads Install resources without coveredResources and ke
     await ctx.load();
     assert.equal(ctx.canConfigure, false);
     assert.deepEqual(ctx.quotaSummary.map(q => [q.name, formatResource(q.key, q.total)]), [
-        ['CPU','2.5 核'], ['内存','1 GB'], ['GPU','2 个'], ['上行带宽','100 Mbps'], ['下行带宽','40 Mbps'], ['副本','5 个'],
+        ['CPU','2.5 核'], ['内存','1 GB'], ['GPU','2 个'], ['带宽','40 Mbps'], ['副本','5 个'],
     ]);
     assert.equal(ctx.quotas[0].total, 2.5);
     assert.equal(ctx.quotas[0].used, 0.8);

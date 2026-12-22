@@ -23,10 +23,7 @@
                         </template>
                     </a-input>
                 </div>
-                <span v-if="field.down && field.down.total !== field.total">
-                    上行 {{ quotaText(field) }}<br />下行 {{ quotaText(field.down) }}
-                </span>
-                <span v-else>{{ quotaText(field) }}</span>
+                <span>{{ quotaText(field) }}</span>
                 <small class="error" aria-live="polite">{{ errors[field.key] }}</small>
             </div>
         </template>
