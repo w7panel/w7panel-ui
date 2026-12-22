@@ -5,6 +5,10 @@
                 <header>
                     <h3>资源配额</h3>
                     <a-badge :status="statusColor(groupStatus)" :text="groupStatus" />
+                    <a-button v-if="canEditQuota" class="hint" type="text" size="small" aria-label="编辑资源配额"
+                        :disabled="loading || batching" @click="openQuota">
+                        <template #icon><icon-edit /></template>编辑
+                    </a-button>
                 </header>
                 <dl class="quota-grid">
                     <div v-for="item in quotaSummary" :key="item.key">
@@ -101,6 +105,29 @@
                 <pre class="helm-notes">{{ release.info?.notes || '暂无说明' }}</pre>
             </a-tab-pane>
         </a-tabs>
+        <a-modal v-if="editQuota && canEditQuota" visible title="编辑资源配额" width="min(460px, 96vw)"
+            :mask-closable="false" :closable="!editQuota.saving" :esc-to-close="!editQuota.saving"
+            :cancel-button-props="{disabled: editQuota.saving}" :ok-loading="editQuota.saving"
+            :ok-button-props="{disabled: !quotaChanged || editQuota.stale}" :on-before-ok="saveQuota" @cancel="editQuota=null">
+            <div class="quota-form">
+                <div v-for="field in editQuota.fields" :key="field.key" class="quota-field">
+                    <span>{{ field.name }}</span>
+                    <a-input v-model="field.value" :input-attrs="{'aria-label': field.name, inputmode: 'decimal'}" placeholder="不限制" allow-clear
+                        :disabled="editQuota.saving || editQuota.stale" :error="!!quotaChanges.errors[field.key]">
+                        <template #append>
+                            <a-select v-if="field.unit === 'GB' || field.unit === 'MB'" :model-value="field.unit"
+                                @change="changeMemoryUnit(field, $event)"
+                                :aria-label="field.name + '单位'" class="quota-unit" :bordered="false"
+                                :disabled="editQuota.saving || editQuota.stale" :options="['MB','GB']" />
+                            <template v-else>{{ field.unit }}</template>
+                        </template>
+                    </a-input>
+                    <small aria-live="polite">{{ quotaChanges.errors[field.key] }}</small>
+                </div>
+                <span class="quota-help">配额由整个应用组共享，留空或填 0 取消限制。</span>
+                <a-alert v-if="editQuota.error" type="error" class="mt-10">{{ editQuota.error }}</a-alert>
+            </div>
+        </a-modal>
         <a-modal v-if="editInfo" visible title="编辑应用信息" :on-before-ok="saveInfo" @cancel="editInfo=null">
             <a-form :model="editInfo">
                 <a-form-item label="名称"><a-input v-model="editInfo.name" /></a-form-item>
@@ -129,10 +156,11 @@ import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import WorkloadConfig from './workload-config.vue';
 import { useNamespaceStore } from '@/store';
-import { getUserInfo, getPermission, getWebshell, getFileEditor } from '@/utils/auth';
+import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
-import { getAppGroupTitle, groupPath, groupReleaseName, logicalGroupName, getSchedulingGroup } from '@/utils/appgroup';
-import { collectResources, workloadRow, workloadKinds, quotaSummary, quotaRows, formatResource, perPod,
+import { appGroupRuntimeStatus, getAppGroupTitle, groupPath, groupReleaseName, logicalGroupName, getSchedulingGroup } from '@/utils/appgroup';
+import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, formatResource, perPod,
+    groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
@@ -143,6 +171,7 @@ export default {
             tab: 'resources', resources: [], keyword: '', filter: 'apps', workloadKinds,
             loading: false, batching: false, warning: '', request: 0, apis: {}, editor: null,
             release: {}, appGroup: null, lifecycle: null, editInfo: null, config: null, tool: null, yamlData: null,
+            editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
             debug: getUserInfo()?.['w7.cc/debug'] === 'true',
             editable: !!getPermission()?.includes('app/apps/edit'),
             fileEditor: getFileEditor() === 'true', webshell: getWebshell() === 'true',
@@ -169,16 +198,25 @@ export default {
         },
         apps() { return this.resources.filter(r => r.isApp); },
         canConfigure() { return !!this.editable && !!this.appGroup && this.lifecycle?.kind === 'install'; },
+        canEditQuota() { return this.isFounder && this.canConfigure; },
+        quotaChanges() { return groupQuotaChanges(this.editQuota?.fields || []); },
+        quotaChanged() {
+            return Object.keys(this.quotaChanges.resources).length > 0 && !Object.keys(this.quotaChanges.errors).length;
+        },
         quotaSummary() { return quotaSummary(this.appGroup, this.lifecycle?.quotaResources); },
         quotas() { return quotaRows(this.appGroup, this.apps, this.lifecycle?.quotaResources); },
         groupStatus() {
             if (this.lifecycle?.enabled === false) return this.apps.some(a => a.app && !a.stopped) ? '停用中' : '已停用';
             if (this.lifecycle?.enabled && this.apps.some(a => a.suspended)) return '启动中';
             if (!this.apps.length) return this.loading ? '加载中' : '暂无应用';
-            if (this.apps.some(a => !a.app)) return '未知';
-            if (this.apps.every(a => a.stopped)) return '已停用';
+            const runtime = this.appGroup?.status?.runtime;
+            if (runtime?.isZeroReplicas || runtime?.ready != null) {
+                return ['已停用', '运行中', '未全部就绪'][appGroupRuntimeStatus(runtime)];
+            }
+            if (this.apps.some(a => a.status === '未知')) return '未知';
+            if (this.apps.every(a => a.status === '已停用')) return '已停用';
             if (this.apps.every(a => a.status === '运行中')) return '运行中';
-            return this.apps.some(a => a.status === '排队中') ? '排队中' : '未全部就绪';
+            return '未全部就绪';
         },
         readyText() {
             if (!this.apps.length || this.apps.some(a => !a.app)) return '—';
@@ -193,6 +231,7 @@ export default {
     },
     watch: {
         groupPath: { immediate: true, handler() {
+            this.editQuota = null;
             this.appGroup = this.lifecycle = this.editInfo = this.config = this.tool = this.yamlData = null;
             this.resources = [];
             this.release = {};
@@ -203,16 +242,21 @@ export default {
         } },
         tab() { this.$nextTick(this.updateEditor); },
     },
+    mounted() {
+        window.addEventListener('w7panel-k8sinfo-change', this.refreshQuotaRole);
+    },
     beforeUnmount() {
+        window.removeEventListener('w7panel-k8sinfo-change', this.refreshQuotaRole);
         this.request++;
         clearTimeout(this.lifecycleTimer);
         this.editor?.destroy();
     },
     methods: {
         formatResource,
+        changeMemoryUnit,
         statusColor(status) {
             if (status === '运行中') return 'success';
-            if (['未就绪','未全部就绪','排队中','启动中','停用中'].includes(status)) return 'warning';
+            if (['未就绪','未全部就绪','启动中','停用中'].includes(status)) return 'warning';
             return 'normal';
         },
         limitsText({ app }) {
@@ -225,6 +269,41 @@ export default {
         navigate(row, target) {
             this.$router.push({ name: 'app-detail-' + target, query: { namespace: this.namespace, resourceNamespace: row.namespace },
                 params: { group: this.group, id: row.name, kind: row.kind.toLowerCase() + 's' } });
+        },
+        refreshQuotaRole() {
+            this.isFounder = getK8sinfo()?.['w7.cc/role'] === 'founder';
+            if (!this.isFounder) this.editQuota = null;
+        },
+        openQuota() {
+            this.refreshQuotaRole();
+            if (!this.canEditQuota || this.loading || this.batching) return;
+            this.editQuota = {
+                record: this.lifecycle, fields: groupQuotaFields(this.appGroup, this.lifecycle.quotaResources),
+                saving: false, stale: false, error: '',
+            };
+        },
+        async saveQuota() {
+            this.refreshQuotaRole();
+            const edit = this.editQuota;
+            if (!this.canEditQuota || !edit || edit.saving || edit.stale || !this.quotaChanged) return false;
+            edit.saving = true;
+            edit.error = '';
+            try {
+                await saveGroupQuotas(k8sproxy, edit.record, edit.fields);
+                if (this.editQuota === edit) {
+                    this.editQuota = null;
+                    this.$message.success('资源配额已保存到 Install');
+                    this.load();
+                }
+                return true;
+            } catch (err) {
+                edit.stale = [404, 409, 422].includes(err.response?.status);
+                edit.error = edit.stale ? 'Install 已变化，请刷新后重试'
+                    : err.response?.status === 403 ? '没有修改 Install 的权限' : err.response?.data?.message || err.message || '配额保存失败';
+                return false;
+            } finally {
+                edit.saving = false;
+            }
         },
         openInfo() {
             this.editInfo = { ...this.appGroup.spec.info };
@@ -299,7 +378,7 @@ export default {
                     : ['启动中', '停用中'].includes(this.groupStatus);
                 if (rechecks > 0 && waiting) {
                     this.lifecycleTimer = setTimeout(() => {
-                        if (this.request === id && !this.batching && !this.editInfo && !this.config && !this.yamlData) {
+                        if (this.request === id && !this.batching && !this.editInfo && !this.editQuota && !this.config && !this.yamlData) {
                             this.load(rechecks - 1, pending);
                         }
                     }, 2500);
@@ -322,10 +401,10 @@ export default {
                         || data.metadata.labels?.[RESOURCE_GROUP_LABEL] || release;
                     const sameRelease = !release || (release === group && (!ownerNamespace || ownerNamespace === namespace));
                     if (sameRelease && (!owner || owner === group || owner === appGroup?.metadata?.name)) {
-                        return workloadRow(row, data, appGroup);
+                        return workloadRow(row, data, appGroup, namespace);
                     }
                 } catch { /* Keep the resource visible even if its current status is unavailable. */ }
-                return { ...row, app: null, status: '未知' };
+                return { ...row, app: null, status: workloadStatus(row, appGroup, namespace) };
             }));
         },
         async checkQuotas(config) {
@@ -537,6 +616,10 @@ h3 { margin: 0; font-size: 16px; font-weight: 600; }
 .hint { margin-left: auto; font-size: 13px; }
 dt,small { color: var(--color-text-3); }
 .quota-card { display: flex; flex-direction: column; padding-bottom: 0; }
+.quota-field { display: grid; grid-template-columns: 84px minmax(0,1fr); align-items: center; }
+.quota-field small { grid-column: 2; margin: 0; min-height: 20px; line-height: 20px; color: rgb(var(--danger-6)); }
+.quota-unit { width: 72px; margin: 0 -12px; }
+.quota-help { color: var(--color-text-3); font-size: 13px; }
 .quota-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px 24px; margin: 20px 0; overflow-wrap: anywhere; }
 .quota-grid dt { font-size: 13px; }
 .quota-grid dd { font-size: 18px; font-weight: 600; margin-top: 6px; line-height: 24px; }
