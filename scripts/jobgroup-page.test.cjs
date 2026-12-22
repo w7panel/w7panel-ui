@@ -709,6 +709,9 @@ test('task home lists live batch groups including empty ones and only creates gr
   const home = source.slice(0,source.indexOf('<div v-else-if="currentGroup"'));
   assert.match(home,/新增分组/);
   assert.doesNotMatch(home,/新增任务|openCronjobDrawer/);
+  assert.doesNotMatch(home, /@(?:row|cell)-click/);
+  const links = [...home.matchAll(/<a-link\b[^>]*@click="openGroup\(record\.name\)"[^>]*>(.*?)<\/a-link>/g)];
+  assert.deepEqual(links.map(match => match[1].trim()), ['{{ record.title }}', '查看任务']);
   view.permission=['app/cronjob/add','app/jobgroups/add'];
   view.openCronjobDrawer();
   assert.equal(view.form.show,false);

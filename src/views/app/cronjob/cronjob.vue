@@ -17,11 +17,11 @@
             @saved="onGroupSaved" @deleted="openGroup('')" @refresh="getData" @log="showHis" />
 
         <div v-if="!selectedName" class="bg-white padding-20">
-            <a-table :data="visibleGroups" :loading="loading" row-key="name" :pagination="false" :bordered="false" @row-click="row=>openGroup(row.name)">
+            <a-table :data="visibleGroups" :loading="loading" row-key="name" :pagination="false" :bordered="false">
                 <template #columns>
                     <a-table-column title="分组名称">
                         <template #cell="{record}">
-                            <a-link @click.stop="openGroup(record.name)">{{ record.title }}</a-link>
+                            <a-link @click="openGroup(record.name)">{{ record.title }}</a-link>
                             <div v-if="record.title !== record.name" class="subtext">{{ record.name }}</div>
                         </template>
                     </a-table-column>
@@ -29,7 +29,7 @@
                     <a-table-column title="单次执行" data-index="jobCount" />
                     <a-table-column title="资源配额" data-index="quota" />
                     <a-table-column title="排队" data-index="queueing" />
-                    <a-table-column title="操作"><template #cell="{record}"><a-link @click.stop="openGroup(record.name)">查看任务</a-link></template></a-table-column>
+                    <a-table-column title="操作"><template #cell="{record}"><a-link @click="openGroup(record.name)">查看任务</a-link></template></a-table-column>
                 </template>
                 <template #empty><a-empty description="暂无任务分组" /></template>
             </a-table>
