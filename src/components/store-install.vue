@@ -276,22 +276,35 @@
                         </div>
                     </div>
                     <div class="task mt-20">
-                        <div v-if="complete.job" class="item df ai-c">
-                            <div class="fc df ai-c" style="overflow:hidden;">
-                                <span class="txt-overhidden c-blue cursor" :title="complete.job.name" @click="openLog(complete.job)">Helm 安装 · {{ complete.job.name }}</span>
-                                <span class="fc ml-20 c-99 txt-overhidden cursor" :title="[complete.job.jobState?.text, complete.job.jobState?.reason, complete.job.log].filter(Boolean).join(' · ')" @click="openLog(complete.job)">
-                                    <span :class="{'c-red':complete.job.jobState?.error}">{{ complete.job.jobState?.text || (complete.job.phase === 'deployed' ? '已完成' : complete.job.phase === 'failed' ? '任务失败' : '等待任务启动') }}</span>
-                                    <span v-if="complete.job.jobState?.reason && (complete.job.jobState.error || !complete.job.log)"> · {{ complete.job.jobState.reason }}</span>
-                                    <span v-if="complete.job.log"> · {{ complete.job.log }}</span>
-                                </span>
-                            </div>
-                            <div class="df-s0 ml-20">
-                                <icon-check-circle-fill v-if="complete.job.phase === 'deployed'" class="c-green" />
-                                <icon-close-circle-fill v-else-if="complete.job.phase === 'failed'" class="c-red" />
-                                <span v-else-if="complete.job.phase === 'unknown'">结果未知</span>
-                                <icon-loading v-else />
-                            </div>
-                        </div>
+                        <a-tabs v-if="complete.job" type="card-gutter" class="zpkinstalltabs" style="padding-top:20px;">
+                            <a-tab-pane key="install" :title="info.title || identifie || releaseName">
+                                <div class="item df ai-c">
+                                    <div class="fc df ai-c" style="overflow:hidden;">
+                                        <span class="df-s0 c-blue cursor" :title="complete.job.name" @click="openLog(complete.job)">helm安装</span>
+                                        <span class="fc ml-20 c-99 txt-overhidden cursor" :title="[complete.job.jobState?.text, complete.job.jobState?.reason, complete.job.log].filter(Boolean).join(' · ')" @click="openLog(complete.job)">
+                                            <span :class="{'c-red':complete.job.jobState?.error}">{{ complete.job.jobState?.text || (complete.job.phase === 'deployed' ? '已完成' : complete.job.phase === 'failed' ? '任务失败' : '等待任务启动') }}</span>
+                                            <span v-if="complete.job.jobState?.reason && (complete.job.jobState.error || !complete.job.log)"> · {{ complete.job.jobState.reason }}</span>
+                                            <span v-if="complete.job.log"> · {{ complete.job.log }}</span>
+                                        </span>
+                                    </div>
+                                    <div class="df-s0 ml-20">
+                                        <template v-if="complete.job.phase === 'deployed'">
+                                            <icon-check-circle-fill class="c-green" />
+                                            <span class="ml-6">正常</span>
+                                        </template>
+                                        <template v-else-if="complete.job.phase === 'failed'">
+                                            <icon-close-circle-fill class="c-red" />
+                                            <span class="ml-6">失败</span>
+                                        </template>
+                                        <span v-else-if="complete.job.phase === 'unknown'">结果未知</span>
+                                        <template v-else>
+                                            <icon-loading />
+                                            <span class="ml-6">执行中...</span>
+                                        </template>
+                                    </div>
+                                </div>
+                            </a-tab-pane>
+                        </a-tabs>
                     </div>
                     <div class="mt-20 df ai-c jc-c">
                         <a-button type="outline" @click="$router.push('/app/appgroup/'+appGroup+(isHelm?'/helm/detail':''))">管理应用</a-button>
