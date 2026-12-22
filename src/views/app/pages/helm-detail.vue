@@ -14,7 +14,7 @@
                     <div v-for="item in quotaSummary" :key="item.key">
                         <dt>{{ item.name }}</dt>
                         <dd v-if="!appGroup" class="quota-empty">—</dd>
-                        <dd v-else-if="item.total == null" class="quota-empty">未配置</dd>
+                        <dd v-else-if="item.total == null" class="quota-empty">不限制</dd>
                         <dd v-else>{{ formatResource(item.key, item.total) }}</dd>
                     </div>
                 </dl>
@@ -42,6 +42,9 @@
             <a-button :type="groupStatus === '已停用' ? 'secondary' : 'primary'" :disabled="!canBatch('restart')" @click="confirmBatch('restart')"><template #icon><icon-refresh /></template>全部重启</a-button>
             <a-button v-if="canBatch('start')" :type="groupStatus === '已停用' ? 'primary' : 'secondary'" @click="confirmBatch('start')"><template #icon><icon-play-arrow /></template>全部启动</a-button>
             <a-button v-if="canBatch('stop')" @click="confirmBatch('stop')"><template #icon><icon-poweroff /></template>全部停用</a-button>
+            <a-button v-if="canConfigure" :disabled="loading || batching || !apps.some(row => row.app)" @click="configure">
+                <template #icon><icon-settings /></template>应用配置
+            </a-button>
         </div>
         <a-tabs v-model:active-key="tab" class="helm-detail-tabs">
             <a-tab-pane key="resources" title="Resources">
@@ -78,14 +81,10 @@
                         <a-table-column title="单副本限制">
                             <template #cell="{record}">{{ limitsText(record) }}</template>
                         </a-table-column>
-                        <a-table-column title="操作" :width="224" fixed="right">
+                        <a-table-column title="操作" :width="176" fixed="right">
                             <template #cell="{record}">
                                 <div class="actions">
                                     <template v-if="record.app">
-                                        <template v-if="canConfigure">
-                                            <a-tooltip content="应用配置"><button class="opt-icon" aria-label="应用配置" @click="configure(record)"><icon-settings /></button></a-tooltip>
-                                            <a-tooltip content="资源配置"><button class="opt-icon" aria-label="资源配置" @click="configure(record, true)"><icon-dashboard /></button></a-tooltip>
-                                        </template>
                                         <a-tooltip v-if="webshell" content="命令行"><button class="opt-icon" aria-label="命令行" :disabled="record.stopped" @click="tool={record,view:'terminal'}"><icon-code-square /></button></a-tooltip>
                                         <a-tooltip v-if="fileEditor" content="文件管理"><button class="opt-icon" aria-label="文件管理" :disabled="record.stopped" @click="navigate(record,'files')"><icon-folder /></button></a-tooltip>
                                         <a-tooltip content="查看日志"><button class="opt-icon" aria-label="查看日志" @click="tool={record,view:'logs'}"><icon-file /></button></a-tooltip>
@@ -136,8 +135,8 @@
                 <a-form-item label="图标"><a-input v-model="editInfo.icon" /></a-form-item>
             </a-form>
         </a-modal>
-        <workload-config v-if="config" :row="config.record" :group="appGroup" :chart="release.chart?.values"
-            :resources="config.resources" :apps="apps" :check-quotas="checkQuotas"
+        <workload-config v-if="config && canConfigure" :group="appGroup" :chart="release.chart?.values"
+            :apps="apps" :check-quotas="checkQuotas"
             @close="config=null" @saved="onConfigSaved" />
         <a-modal v-if="tool" visible :title="tool.record.name + (tool.view==='terminal' ? ' · 命令行' : ' · 日志')"
             :footer="false" width="min(1080px,96vw)" :mask-closable="false" @cancel="tool=null">
@@ -154,18 +153,21 @@ import { basicSetup, EditorView } from 'codemirror';
 import { yaml } from '@codemirror/lang-yaml';
 import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
-import WorkloadConfig from './workload-config.vue';
 import { useNamespaceStore } from '@/store';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { appGroupRuntimeStatus, getAppGroupTitle, groupPath, groupReleaseName, logicalGroupName, getSchedulingGroup } from '@/utils/appgroup';
-import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, formatResource, perPod,
+import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatResource, perPod,
     groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
     emits: ['group-info-saved'],
-    components: { yamlDrawer, WorkloadConfig, SitePanel: defineAsyncComponent(() => import('./site-panel.vue')) },
+    components: {
+        yamlDrawer,
+        WorkloadConfig: defineAsyncComponent(() => import('./workload-config.vue')),
+        SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
+    },
     data() {
         return {
             tab: 'resources', resources: [], keyword: '', filter: 'apps', workloadKinds,
@@ -203,8 +205,8 @@ export default {
         quotaChanged() {
             return Object.keys(this.quotaChanges.resources).length > 0 && !Object.keys(this.quotaChanges.errors).length;
         },
-        quotaSummary() { return quotaSummary(this.appGroup, this.lifecycle?.quotaResources); },
-        quotas() { return quotaRows(this.appGroup, this.apps, this.lifecycle?.quotaResources); },
+        quotaSummary() { return quotaSummary(this.appGroup); },
+        quotas() { return quotaRows(this.appGroup, this.apps); },
         groupStatus() {
             if (this.lifecycle?.enabled === false) return this.apps.some(a => a.app && !a.stopped) ? '停用中' : '已停用';
             if (this.lifecycle?.enabled && this.apps.some(a => a.suspended)) return '启动中';
@@ -278,7 +280,7 @@ export default {
             this.refreshQuotaRole();
             if (!this.canEditQuota || this.loading || this.batching) return;
             this.editQuota = {
-                record: this.lifecycle, fields: groupQuotaFields(this.appGroup, this.lifecycle.quotaResources),
+                record: this.lifecycle, fields: groupQuotaFields(this.appGroup),
                 saving: false, stale: false, error: '',
             };
         },
@@ -286,6 +288,7 @@ export default {
             this.refreshQuotaRole();
             const edit = this.editQuota;
             if (!this.canEditQuota || !edit || edit.saving || edit.stale || !this.quotaChanged) return false;
+            const expected = Object.entries(this.quotaChanges.resources);
             edit.saving = true;
             edit.error = '';
             try {
@@ -293,7 +296,10 @@ export default {
                 if (this.editQuota === edit) {
                     this.editQuota = null;
                     this.$message.success('资源配额已保存到 ' + edit.record.kind);
-                    this.load();
+                    // The controller may not have applied the new declaration to AppGroup yet.
+                    const pending = () => expected.some(([key, value]) =>
+                        (this.quotas.find(q => q.key === key)?.total ?? 0) !== quantity(value));
+                    this.load(edit.record.kind === 'AppGroup' ? 0 : 4, pending);
                 }
                 return true;
             } catch (err) {
@@ -335,10 +341,11 @@ export default {
                 this.editor.dispatch({ changes: { from: 0, to: this.editor.state.doc.length, insert: doc } });
             }
         },
-        onConfigSaved() {
-            const pending = this.config.resources && this.lifecycle?.enabled ? this.config.record : null;
+        onConfigSaved(rows) {
+            const pending = () => rows.some(row => this.resources.some(r => r.id === row.id && r.app &&
+                r.app.metadata.generation === row.app.metadata.generation));
             this.config = null;
-            return this.load(pending ? 4 : 0, pending);
+            return this.load(this.lifecycle?.enabled && rows.length ? 4 : 0, pending);
         },
         async load(rechecks = 0, pending = null) {
             clearTimeout(this.lifecycleTimer);
@@ -377,10 +384,7 @@ export default {
                 this.warning = warnings.join('，');
                 this.updateEditor();
                 // The installation controller applies switches and resource changes asynchronously.
-                const waiting = pending
-                    ? resources.some(r => r.id === pending.id && r.app && r.app.metadata.generation === pending.app.metadata.generation)
-                    : ['启动中', '停用中'].includes(this.groupStatus);
-                if (rechecks > 0 && waiting) {
+                if (rechecks > 0 && (pending ? pending() : ['启动中', '停用中'].includes(this.groupStatus))) {
                     this.lifecycleTimer = setTimeout(() => {
                         if (this.request === id && !this.batching && !this.editInfo && !this.editQuota && !this.config && !this.yamlData) {
                             this.load(rechecks - 1, pending);
@@ -411,7 +415,8 @@ export default {
                 return { ...row, app: null, status: workloadStatus(row, appGroup, namespace) };
             }));
         },
-        async checkQuotas(config) {
+        async checkQuotas(configs = []) {
+            const [config] = configs;
             // Other workloads may have consumed quota while the dialog was open.
             const id = this.request;
             const { data } = await k8sproxy.get(this.groupPath, { noAlert: true });
@@ -421,27 +426,24 @@ export default {
             if (fresh.some(r => !this.apps.some(app => app.id === r.id))) throw stale;
             const [latest, install] = await Promise.all([
                 this.readWorkloads(this.apps, data),
-                config || this.lifecycle?.quotaResources ? loadLifecycle(k8sproxy, data, this.editable) : null,
+                config ? loadLifecycle(k8sproxy, data, this.editable) : null,
             ]);
             if (id !== this.request || (config && (!install?.configurable || install.uid !== config.uid))) throw stale;
-            if (!config && this.lifecycle?.quotaResources && install?.uid !== this.lifecycle.uid) throw stale;
-            const quotas = quotaRows(data, latest, install?.quotaResources);
-            if (JSON.stringify(quotas) !== JSON.stringify(config?.quotas ?? this.quotas)) throw stale;
-            if (config) {
-                const record = config.resourceRow;
+            const quotas = quotaRows(data, latest);
+            // Usage changes only affect validation for resources with a group limit.
+            const limited = rows => JSON.stringify(rows.filter(row => row.total != null));
+            if (limited(quotas) !== limited(config?.quotas ?? this.quotas)) throw stale;
+            const binding = 'w7panel.com/addon-record';
+            if (config && data.metadata.annotations?.[binding] !== this.appGroup.metadata.annotations?.[binding]) throw stale;
+            for (const { resourceRow: record } of configs) {
                 const current = latest.find(row => row.id === record.id)?.app;
                 if (!current || current.metadata.uid !== record.app.metadata.uid ||
-                    current.metadata.generation !== record.app.metadata.generation ||
-                    data.metadata.annotations?.['w7panel.com/addon-record'] !== this.appGroup.metadata.annotations?.['w7panel.com/addon-record']) throw stale;
+                    current.metadata.generation !== record.app.metadata.generation) throw stale;
             }
         },
-        configure(record, resources = false) {
-            if (!this.canConfigure || !record.app) return;
-            if (this.loading || this.batching) {
-                this.$message.warning('请先刷新应用组数据');
-                return;
-            }
-            this.config = { record, resources };
+        configure() {
+            if (!this.canConfigure || this.loading || this.batching || !this.apps.some(row => row.app)) return;
+            this.config = true;
         },
         canBatch(action) {
             if (!this.editable || this.loading || this.batching || !this.appGroup) return false;

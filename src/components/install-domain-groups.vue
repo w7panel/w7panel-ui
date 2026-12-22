@@ -31,14 +31,14 @@ import { computed, ref, watch } from 'vue';
 import WildcardAutoSsl from './wildcard-auto-ssl.vue';
 import { domainGroupError } from '@/utils/app-install-domain-group-values';
 
-const props = defineProps({ modelValue: { type: Array, required: true }, namespace: { type: String, required: true }, whiteList: { type: Array, default: () => [] }, primaryLocked: Boolean });
+const props = defineProps({ modelValue: { type: Array, required: true }, namespace: { type: String, required: true }, whiteList: { type: Array, default: () => [] }, primaryLocked: Boolean, disabled: Boolean });
 const emit = defineEmits(['update:modelValue']);
 const error = ref('');
 const groups = computed(() => props.modelValue ?? []);
 const activeGroup = ref('');
 const selectedGroup = computed(() => groups.value.find(group => group.param === activeGroup.value) || groups.value[0]);
 const domainScheme = computed(() => selectedGroup.value?.sslPassthrough || selectedGroup.value?.autoSSL || selectedGroup.value?.forceSSL ? 'https://' : 'http://');
-const domainLocked = computed(() => !!selectedGroup.value && (selectedGroup.value.hostLocked || (props.primaryLocked && selectedGroup.value.param === 'default') || selectedGroup.value.inheritDefault));
+const domainLocked = computed(() => props.disabled || !!selectedGroup.value && (selectedGroup.value.hostLocked || (props.primaryLocked && selectedGroup.value.param === 'default') || selectedGroup.value.inheritDefault));
 watch(() => groups.value.map(group => group.param), params => {
     if (!params.includes(activeGroup.value)) activeGroup.value = params[0] || '';
 }, { immediate: true });
