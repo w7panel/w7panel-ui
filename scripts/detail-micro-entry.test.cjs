@@ -1786,3 +1786,29 @@ test('native app operations reuse workload copying and confirm only eligible del
   assert.equal(refreshes, 2);
   assert.deepEqual(messages, ['复制成功', '操作成功']);
 });
+
+test('deleting the current cross-namespace workload leaves its detail route without a namespace query', async () => {
+  const deleted = [];
+  const { ctx, requests, navigations } = harness({
+    routeName: 'app-detail-detail',
+    k8sGet: async () => ({ data: {} }),
+    k8sDelete: async url => { deleted.push(url); return { data: {} }; },
+  });
+  ctx.$route.params = { group: 'w7-php', kind: 'deployments', id: 'child' };
+  ctx.applist = [
+    { key: 'deploymentsmain', kind: 'deployments', name: 'main', namespace: 'default' },
+    { key: 'other/deploymentschild', kind: 'deployments', name: 'child', namespace: 'other', title: 'child (other)' },
+  ];
+  ctx.permission = ['app/apps/delete'];
+  ctx.getData = async () => {};
+  await ctx.dataDetail();
+  assert.equal(requests[0], '/apis/apps/v1/namespaces/other/deployments/child');
+  ctx.selectedAppKeys = [ctx.appname];
+
+  ctx.confirmDeleteApps();
+  await ctx.checkDelete.ok();
+
+  assert.equal(deleted[0], requests[0]);
+  assert.equal(navigations.length, 1, 'deleting the open workload should leave its detail route');
+  assert.equal(navigations[0].params.id, '');
+});
