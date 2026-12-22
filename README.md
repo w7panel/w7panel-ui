@@ -211,6 +211,8 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 ### 计划任务的分组配置
 
+分组的配额勾选控制覆盖范围，未勾选时保留最新有效值。上行和下行可分别设置或共用上行配置。并发数按 Pod 正整数填写。分组复用节点标签表格的精确匹配模式，未匹配标签仍可取消。自定义容忍项通过“编辑调度 YAML”修改，保存范围为 `spec.scheduling`。任务表单按每个 Pod 填写 Mbps，启用配额排队时校验受限方向。单次任务状态栏显示 `-`，编辑时提示会保留原记录并创建新 Job。
+
 计划任务页面新增 Job、CronJob 时根据放置策略生成 Pod 模板。集中放置写入组标签和同节点亲和性，打散分布不添加条件。编辑和立即执行保留原模板的并行数、完成次数、服务账号、节点条件、挂载和资源配置。新 Job 清理旧控制器标识和暂停快照。没有配置上限时显示“未设置配额”。`image-build` 从镜像管理发起构建，分组页隐藏普通任务新增入口。
 
 任务表单、CronJob 的任务模板、分组列表和镜像构建统一使用 `metadata.annotations["w7panel.com/group-name"]`。关联资源的 `getSchedulingGroup` 优先使用显式组名，未显式归组的业务任务和工作负载按同空间 Helm 发布名匹配。资源顶层未声明归属或跳过标记时，继续检查 Job 和 Pod 模板。标有 `w7panel.com/skip-appgroup-scheduling: "true"` 的安装任务跳过发布名匹配。应用列表新建默认只写同名标签。计划任务和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表排除 batch 组，计划任务只展示 batch 组。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。

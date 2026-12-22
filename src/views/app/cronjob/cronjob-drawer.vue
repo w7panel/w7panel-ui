@@ -1,6 +1,7 @@
 <template>
-    <a-drawer :width="1000" :visible="visible" :ok-loading="saving" @ok="submit" @cancel="closeDrawer()" unmountOnClose :popup-container="$popupContainer">
-        <template #title>{{id?'修改定时任务':'添加任务'}}</template>
+    <a-drawer :width="1000" :visible="visible" :ok-loading="saving" :ok-text="id && type === 'job' ? '创建并执行' : '确定'" @ok="submit" @cancel="closeDrawer()" unmountOnClose :popup-container="$popupContainer">
+        <template #title>{{id ? (type === 'job' ? '编辑并重新执行' : '修改周期任务') : '添加任务'}}</template>
+        <a-alert v-if="id && type === 'job'" type="warning">提交后会创建新的单次任务，可能立即执行或进入排队。原任务和日志会保留。</a-alert>
         <div class="bg-white bg-padding df jc-b">
             <a-form ref="form" :model="form" label-suffix="" label-width="130px" class="form-33-label mt-20 fc" auto-label-width>
                 <a-form-item label="任务名称" field="title" :rules="[{required:true, message:'请输入名称'}]">
@@ -21,6 +22,13 @@
                         <a-radio :value="1">并发执行</a-radio>
                         <a-radio :value="2">顺序执行</a-radio>
                     </a-radio-group>
+                </a-form-item>
+
+                <a-form-item v-for="row in bandwidth" :key="row.key" :label="row.label" :required="bandwidthRequired(row.key)">
+                    <a-input v-model="row.value" size="large" style="width: 240px" :placeholder="bandwidthRequired(row.key) ? '请填写每个 Pod 的带宽' : '选填'">
+                        <template #append>Mbps</template>
+                    </a-input>
+                    <span v-if="bandwidthRequired(row.key)" class="ml-10 c-99">分组上限 {{ bandwidthLimit(row.key) }} Mbps，按每个 Pod 计入配额</span>
                 </a-form-item>
 
                 <app-form-volumes
@@ -48,6 +56,7 @@
 <script>
 import { k8sproxy } from '@/utils/api';
 import { jobMetadataForCreate, isInstallationJob } from '@/utils/appgroup';
+import { quantity } from '@/utils/app-overview.mjs';
 
 import cronJob from "@/components/cron-job.vue"
 import {useNamespaceStore} from "@/store";
@@ -99,12 +108,23 @@ const containerTemplate = {
     }
 }
 
+function taskBandwidth(task) {
+    const job = task?.spec?.jobTemplate || task;
+    const annotations = job?.spec?.template?.metadata?.annotations || {};
+    return ['egress-bandwidth', 'ingress-bandwidth'].map(key => {
+        const raw = annotations['kubernetes.io/' + key];
+        const value = raw == null ? '' : String(quantity(raw) / 1e6);
+        return { key, label: key === 'egress-bandwidth' ? '上行带宽' : '下行带宽', value, original: value };
+    });
+}
+
 export default {
-    props: ['id','show','defaultData','type','group','placementStrategy','uid'],
+    props: ['id','show','defaultData','type','group','placementStrategy','scheduling','uid'],
     data(){
         return {
             visible: false,
             saving: false,
+            bandwidth: taskBandwidth(),
             namespaceActive: '',
             data: {},
             defaultSchedule: '0 0 1 * ?',
@@ -146,6 +166,7 @@ export default {
             this.visible = v;
             if (!v) return;
             this.data = null;
+            this.bandwidth = taskBandwidth(this.defaultData);
             this.containerEditor.data = null;
             this.getApps();
             this.getMirror();
@@ -166,6 +187,30 @@ export default {
         this.namespaceActive = useNamespaceStore().namespace;
     },
     methods: {
+        bandwidthRequired(key) {
+            if (this.scheduling?.queueingStrategy === 'Disabled' ||
+                !this.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
+            // 暂停的周期计划允许先保存。单次任务另建 Job 时会取消原有的挂起。
+            const spec = this.data?.spec;
+            if (this.form.runtype === '2') return spec?.parallelism !== 0;
+            const job = spec?.jobTemplate?.spec;
+            return !spec?.suspend && !job?.suspend && job?.parallelism !== 0;
+        },
+        bandwidthLimit(key) {
+            return quantity(this.scheduling.resourceLimits.resources[key]) / 1e6;
+        },
+        validateBandwidth() {
+            for (const row of this.bandwidth) {
+                const required = this.bandwidthRequired(row.key);
+                if (!required && (row.value === '' || row.value === row.original)) continue;
+                if ((!/^\d+(\.\d+)?$/.test(row.value) && row.value !== row.original) ||
+                    !Number.isFinite(Number(row.value)) || Number(row.value) <= 0) {
+                    this.$message.error('请填写大于 0 的' + row.label + '（Mbps）');
+                    return false;
+                }
+            }
+            return true;
+        },
         addVolumes(val){
             this.$nextTick(()=>{
                 this.$refs.appformvolumes.addItemFromOut(val);
@@ -325,6 +370,7 @@ export default {
                     let data = res?.data || {};
                     
                     if (!canEdit(data)) return;
+                    this.bandwidth = taskBandwidth(data);
                     this.data = JSON.parse(JSON.stringify(data));
                     this.defaultSchedule = data?.spec?.schedule;
                     this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
@@ -338,6 +384,7 @@ export default {
                 k8sproxy.get('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs/'+this.id).then(res=>{
                     let data = res?.data || {};
                     if (!canEdit(data)) return;
+                    this.bandwidth = taskBandwidth(data);
                     this.data = JSON.parse(JSON.stringify(data));
                     this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
@@ -417,6 +464,13 @@ export default {
             const previousJob = data.spec?.jobTemplate?.spec || data.spec || {};
             const previousTemplate = previousJob.template;
             const metadata = jobMetadataForCreate(previousTemplate?.metadata);
+            for (const row of this.bandwidth) {
+                // 仅改动用户编辑过的方向，原始单位和精度不经过显示值回写。
+                if (row.value === row.original) continue;
+                const key = 'kubernetes.io/' + row.key;
+                if (row.value === '') delete metadata.annotations[key];
+                else metadata.annotations[key] = row.value + 'M';
+            }
             const affinity = previousTemplate?.spec?.affinity || {};
             const selected = saveSelectContainerLabels?.[0];
             const selectors = [];
@@ -506,7 +560,7 @@ export default {
                     this.$message.error('请从可用的任务分组详情进入');
                     return;
                 }
-                if (this.saving || (this.id && !this.data)) return;
+                if (this.saving || (this.id && !this.data) || !this.validateBandwidth()) return;
                 const data = this.formTodata();
                 const form = this.form;
                 this.saving = true;
