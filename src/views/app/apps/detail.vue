@@ -219,7 +219,7 @@ import { bus, startApp, destroyApp } from "wujie";
 import { getPermission,getFileEditor,getWebshell,getToken,getK8sinfo} from '@/utils/auth';
 import wujieModals from '@/components/wujie-modals.vue';
 import MicroCookieGuide from '@/components/micro-cookie-guide.vue';
-import { getWujieRoutePrefix, normalizeWujieSyncRoute, normalizeWujieNavigationRoute, joinWujieUrlRoute } from '@/utils/wujie-route';
+import { getWujieRoutePrefix, normalizeWujieSyncRoute, normalizeWujieNavigationRoute, joinWujieUrlRoute, resolveMicroAppFrontend } from '@/utils/wujie-route';
 import { appendWujieModalHandles } from '@/utils/wujie-modal-handles';
 import { appendWujieProxyRequestQuery, getWujieProxyBackendUrl } from '@/utils/wujie-proxy-request';
 import { loadWujieSystemProps, createWujieProps } from '@/utils/wujie-system-props';
@@ -1331,6 +1331,9 @@ export default {
 
             let is_register = false;
             let thirdparty_cd_token = '';
+            if(data?.status === 'download_success' || data?.status === 'downloading'){
+                this.info.frontendUrl = resolveMicroAppFrontend(this.info.frontendUrl, data.proxyUrl);
+            }
             if(!this.downOk){
                 this.info.frontendUrl = data.proxyUrl;
                 this.downOk = true;

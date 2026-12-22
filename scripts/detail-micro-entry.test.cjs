@@ -265,6 +265,42 @@ test('a prefixed Helm detail route uses the release name for MicroApp selectors 
   assert.equal(next.query.microapp, release);
 });
 
+test('only a missing artifact requests a download for the selected version', async () => {
+  for (const [status, version, expectedUrl, downloads] of [
+    ['download_success', '1.0', '/ui/microapp/w7-php/1.0/#/versions', 0],
+    ['downloading', '1.0', '/ui/microapp/w7-php/1.0/#/versions', 0],
+    ['no_download', '2.0', '/ui/microapp/w7-php/2.0/index.html#/versions', 1],
+  ]) {
+    const resource = microApp();
+    resource.metadata.labels['w7panel.com/version'] = version;
+    resource.spec.frontendUrl = '/ui/microapp/w7-php/index.html';
+    const { ctx, requests, starts } = harness({
+      resource,
+      panelGet: (url, options) => {
+        if (url !== '/static/w7-php/status') return;
+        assert.equal(options.params.version, version);
+        return { data: { status, proxyUrl: `/ui/microapp/w7-php/${version}/index.html` } };
+      },
+    });
+    await ctx.getData();
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].url, expectedUrl);
+    assert.equal(requests.filter(url => url === '/static/default/download/w7-php').length, downloads);
+  }
+});
+
+test('a cache hit preserves a custom MicroApp frontend entry', async () => {
+  const resource = microApp();
+  const { ctx, starts } = harness({
+    resource,
+    panelGet: url => url === '/static/w7-php/status'
+      ? { data: { status: 'download_success', proxyUrl: '/ui/microapp/w7-php/1.0/index.html' } }
+      : undefined,
+  });
+  await ctx.getData();
+  assert.equal(starts[0].url, '/assets/php/#/versions');
+});
+
 test('dialog starts an unknown dynamic do route and retains paneltoken', async () => {
   const { ctx, starts } = harness({ query: { do: dynamicRoute, paneltoken: 'test-panel-token' } });
   await ctx.getData();

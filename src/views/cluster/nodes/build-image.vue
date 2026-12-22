@@ -40,9 +40,6 @@
 
         <build-image-drawer
             :show="biModal.show"
-            :data="biModal.data"
-            :nodeName="nodeName"
-            :nodeIp="nodeIp"
             @close="v=>{biModal.show=false;v&&getList();}"
         ></build-image-drawer>
 
@@ -80,13 +77,12 @@ import { k8sproxy } from '@/utils/api'
 import { getPermission, getUserInfo } from '@/utils/auth'
 
 export default{
-    props: ['hideList','showCreateBtn','nodeName','nodeIp'],
+    props: ['hideList','showCreateBtn'],
     data(){
         return {
             namespaceActive: '',
             biModal: {
                 show: false,
-                data: null,
             },
             yamlData: {
                 show: false,
@@ -164,7 +160,6 @@ export default{
         },
         openForm(){
             this.biModal.show = true;
-            this.biModal.data = null;
         },
         delItem(record){
             return k8sproxy.delete(`/apis/batch/v1/namespaces/${this.namespaceActive}/jobs/${record.name}`, {
