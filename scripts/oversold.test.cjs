@@ -19,22 +19,28 @@ test('CPU uses cores on both sides and preserves missing values', () => {
   assert.equal(displayPair('cpu', undefined, '0'), '— → 0 核')
 })
 
-test('byte resources use a shared binary unit across Kubernetes quantity formats', () => {
-  assert.equal(displayPair('memory', '8388608Ki', '12Gi'), '8 GiB → 12 GiB')
-  assert.equal(displayPair('ephemeral-storage', '1.5Gi', '1536Mi'), '1.5 GiB → 1.5 GiB')
-  assert.equal(displayPair('memory', '5e2', '0.5k'), '500 B → 500 B')
-  assert.equal(displayPair('hugepages-2Mi', '2048Ki', '4Mi'), '2 MiB → 4 MiB')
+test('memory and ephemeral storage always use Gi across Kubernetes quantity formats', () => {
+  assert.equal(displayPair('memory', '8388608Ki', '12Gi'), '8 Gi → 12 Gi')
+  assert.equal(displayPair('ephemeral-storage', '1.5Gi', '1536Mi'), '1.5 Gi → 1.5 Gi')
+  assert.equal(displayPair('ephemeral-storage', '512Mi', '536870912'), '0.5 Gi → 0.5 Gi')
+  assert.equal(displayPair('memory', '1024Gi', '1Ti'), '1024 Gi → 1024 Gi')
+  assert.equal(displayPair('memory', '536870912e0', '0.5Gi'), '0.5 Gi → 0.5 Gi')
 })
 
-test('capacity rows keep close values distinct and handle small, zero and missing values', () => {
-  assert.equal(displayPair('memory', '9223372036854775806', '9223372036854775807'),
-    '9223372036854775806 B → 9223372036854775807 B')
-  assert.equal(displayPair('memory', '1Gi', '1073741825'), '1073741824 B → 1073741825 B')
-  assert.equal(displayPair('memory', '1Ki', '1.5Ki'), '1 KiB → 1.5 KiB')
-  assert.equal(displayPair('memory', '999m', '1'), '0.999 B → 1 B')
-  assert.equal(displayPair('memory', '0E', '0Ki'), '0 B → 0 B')
-  assert.equal(displayPair('memory', null, '2Gi'), '— → 2 GiB')
+test('fixed Gi keeps close values distinct and handles small, zero and missing values', () => {
+  assert.equal(displayPair('memory', '1Gi', '1073741825'), '1 Gi → 1.000000000931322574615478515625 Gi')
+  assert.equal(displayPair('ephemeral-storage', '1Ki', '1.5Ki'), '0.00000095367431640625 Gi → 0.000001430511474609375 Gi')
+  assert.equal(displayPair('memory', '0E', '0Ki'), '0 Gi → 0 Gi')
+  assert.equal(displayPair('memory', null, '2Gi'), '— → 2 Gi')
   assert.equal(displayPair('memory', '', undefined), '— → —')
+})
+
+test('hugepages continue to choose a shared binary unit without rounding', () => {
+  assert.equal(displayPair('hugepages-2Mi', '2048Ki', '4Mi'), '2 MiB → 4 MiB')
+  assert.equal(displayPair('hugepages-2Mi', '5e2', '0.5k'), '500 B → 500 B')
+  assert.equal(displayPair('hugepages-2Mi', '999m', '1'), '0.999 B → 1 B')
+  assert.equal(displayPair('hugepages-2Mi', '9223372036854775806', '9223372036854775807'),
+    '9223372036854775806 B → 9223372036854775807 B')
 })
 
 test('pod, GPU and custom counters retain their quantities', () => {

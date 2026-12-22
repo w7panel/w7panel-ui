@@ -33,6 +33,7 @@ function newDraft(node) {
 }
 
 const capacityUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
+const giUnit = capacityUnits.indexOf('GiB')
 const decimalPowers = { '': 0, n: -9, u: -6, m: -3, k: 3, K: 3, M: 6, G: 9, T: 12, P: 15, E: 18 }
 
 function cpuMilli(value) {
@@ -76,7 +77,13 @@ function displayPair(key, raw, current) {
       return Number.isFinite(milli) ? `${milli / 1000} 核` : fallback[index]
     }).join(' → ')
   }
-  if (key === 'memory' || key === 'ephemeral-storage' || key.startsWith('hugepages-')) {
+  if (key === 'memory' || key === 'ephemeral-storage') {
+    return values.map((value, index) => {
+      const bytes = capacityBytes(value)
+      return bytes ? `${capacityAmount(bytes, giUnit)} Gi` : fallback[index]
+    }).join(' → ')
+  }
+  if (key.startsWith('hugepages-')) {
     const bytes = values.map(capacityBytes)
     const largestUnit = bytes.some(value => value && value.digits !== 0n) ? capacityUnits.length - 1 : 0
     for (let unit = largestUnit; unit >= 0; unit--) {
@@ -228,7 +235,6 @@ onUnmounted(() => clearInterval(timer))
   --fill: var(--color-fill-1, #f7f8fa);
   --border: var(--color-border-2, #e5e6eb);
   --muted: var(--color-text-2, #4e5969);
-  padding: 10px;
   font-size: 14px;
   line-height: 1.5;
   color: var(--color-text-1, #1d2129);
