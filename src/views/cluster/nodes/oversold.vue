@@ -33,7 +33,6 @@ function newDraft(node) {
 }
 
 const capacityUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
-const giUnit = capacityUnits.indexOf('GiB')
 const decimalPowers = { '': 0, n: -9, u: -6, m: -3, k: 3, K: 3, M: 6, G: 9, T: 12, P: 15, E: 18 }
 
 function cpuMilli(value) {
@@ -68,6 +67,16 @@ function capacityAmount({ digits, scale }, unit) {
   return (digits < 0n ? '-' : '') + whole + (fraction ? '.' + fraction : '')
 }
 
+function displayGi({ digits, scale }) {
+  const magnitude = digits < 0n ? -digits : digits
+  const numerator = magnitude * 100n * 10n ** BigInt(Math.max(0, -scale))
+  const denominator = 1024n ** 3n * 10n ** BigInt(Math.max(0, scale))
+  const hundredths = (numerator + denominator / 2n) / denominator
+  const sign = digits < 0n && hundredths !== 0n ? '-' : ''
+  const fraction = String(hundredths % 100n).padStart(2, '0')
+  return `${sign}${hundredths / 100n}.${fraction} Gi`
+}
+
 function displayPair(key, raw, current) {
   const values = [raw, current]
   const fallback = values.map(value => value === '' ? '—' : value ?? '—')
@@ -80,7 +89,7 @@ function displayPair(key, raw, current) {
   if (key === 'memory' || key === 'ephemeral-storage') {
     return values.map((value, index) => {
       const bytes = capacityBytes(value)
-      return bytes ? `${capacityAmount(bytes, giUnit)} Gi` : fallback[index]
+      return bytes ? displayGi(bytes) : fallback[index]
     }).join(' → ')
   }
   if (key.startsWith('hugepages-')) {

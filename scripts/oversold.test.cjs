@@ -20,18 +20,21 @@ test('CPU uses cores on both sides and preserves missing values', () => {
 })
 
 test('memory and ephemeral storage always use Gi across Kubernetes quantity formats', () => {
-  assert.equal(displayPair('memory', '8388608Ki', '12Gi'), '8 Gi → 12 Gi')
-  assert.equal(displayPair('ephemeral-storage', '1.5Gi', '1536Mi'), '1.5 Gi → 1.5 Gi')
-  assert.equal(displayPair('ephemeral-storage', '512Mi', '536870912'), '0.5 Gi → 0.5 Gi')
-  assert.equal(displayPair('memory', '1024Gi', '1Ti'), '1024 Gi → 1024 Gi')
-  assert.equal(displayPair('memory', '536870912e0', '0.5Gi'), '0.5 Gi → 0.5 Gi')
+  assert.equal(displayPair('memory', '8388608Ki', '12Gi'), '8.00 Gi → 12.00 Gi')
+  assert.equal(displayPair('ephemeral-storage', '1.5Gi', '1536Mi'), '1.50 Gi → 1.50 Gi')
+  assert.equal(displayPair('ephemeral-storage', '512Mi', '536870912'), '0.50 Gi → 0.50 Gi')
+  assert.equal(displayPair('memory', '1024Gi', '1Ti'), '1024.00 Gi → 1024.00 Gi')
+  assert.equal(displayPair('memory', '536870912e0', '0.5Gi'), '0.50 Gi → 0.50 Gi')
 })
 
-test('fixed Gi keeps close values distinct and handles small, zero and missing values', () => {
-  assert.equal(displayPair('memory', '1Gi', '1073741825'), '1 Gi → 1.000000000931322574615478515625 Gi')
-  assert.equal(displayPair('ephemeral-storage', '1Ki', '1.5Ki'), '0.00000095367431640625 Gi → 0.000001430511474609375 Gi')
-  assert.equal(displayPair('memory', '0E', '0Ki'), '0 Gi → 0 Gi')
-  assert.equal(displayPair('memory', null, '2Gi'), '— → 2 Gi')
+test('Gi values round to two places and preserve missing values', () => {
+  assert.equal(displayPair('memory', '64980594688', '97470892032'), '60.52 Gi → 90.78 Gi')
+  assert.equal(displayPair('ephemeral-storage', '894759185526', '894759185526'), '833.31 Gi → 833.31 Gi')
+  assert.equal(displayPair('memory', '1.004Gi', '1.005Gi'), '1.00 Gi → 1.01 Gi')
+  assert.equal(displayPair('memory', '1.995Gi', '2Gi'), '2.00 Gi → 2.00 Gi')
+  assert.equal(displayPair('ephemeral-storage', '1Ki', '1.5Ki'), '0.00 Gi → 0.00 Gi')
+  assert.equal(displayPair('memory', '0E', '0Ki'), '0.00 Gi → 0.00 Gi')
+  assert.equal(displayPair('memory', null, '2Gi'), '— → 2.00 Gi')
   assert.equal(displayPair('memory', '', undefined), '— → —')
 })
 
@@ -66,6 +69,7 @@ test('applied status compares CPU in millicores and other resources as stored', 
   assert.equal(status(nodeWithState('cpu', '12', undefined)), '待生效')
   assert.equal(status(nodeWithState('memory', '2Gi', '2Gi')), '已生效')
   assert.equal(status(nodeWithState('memory', '2Gi', '2048Mi')), '待生效')
+  assert.equal(status(nodeWithState('memory', '1Gi', '1073741825')), '待生效')
   assert.equal(status(nodeWithState('pods', '30', '30')), '已生效')
 
   const missing = nodeWithState('cpu', '12', '12000m')
