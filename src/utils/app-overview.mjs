@@ -1,4 +1,4 @@
-import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, logicalGroupName } from './appgroup.ts';
+import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, logicalGroupName } from './appgroup.ts';
 
 export const workloadKinds = {
     Deployment: '无状态应用', StatefulSet: '有状态应用', DaemonSet: '守护进程应用',
@@ -115,7 +115,7 @@ function configuredLimits(group, installResources = {}) {
         const raw = limits.resources?.[key];
         active.set(key, raw == null || raw === '' ? null : quantity(raw));
     }
-    // Match applyGroupResources: Install owns only explicit keys, and zero removes a limit.
+    // Match applyGroupResources: declarations override explicit keys, and zero removes a limit.
     for (const [key, raw] of Object.entries(installResources)) {
         const total = quantity(raw);
         if (total === 0) active.delete(key);
@@ -176,15 +176,39 @@ export function groupQuotaChanges(fields) {
 }
 
 export async function saveGroupQuotas(client, record, fields) {
-    if (record?.kind !== 'install' || !record.uid || !record.resourceVersion) throw new Error('请刷新后确认 Install 记录');
+    if (!['Install', 'BootstrapInstall', 'AppGroup'].includes(record?.kind) ||
+        !record.path || !record.uid || !record.resourceVersion) throw new Error('请刷新后确认配额来源');
     const { resources, errors } = groupQuotaChanges(fields);
     if (Object.keys(errors).length) throw new Error('请检查配额输入');
     if (!Object.keys(resources).length) return;
-    // Merge only changed keys, including when scheduling does not exist yet.
-    return client.patch(record.path, {
+    const scheduling = { resourceLimits: { resources } };
+    if (record.kind === 'AppGroup') {
+        // Direct edits must also activate the keys normally managed by ZPK.
+        const covered = new Set(record.scheduling?.resourceLimits?.coveredResources);
+        for (const [key, value] of Object.entries(resources)) {
+            if (value === '0') {
+                covered.delete(key);
+                resources[key] = null;
+            } else covered.add(key);
+        }
+        scheduling.resourceLimits.coveredResources = [...covered];
+        if (!record.scheduling) {
+            scheduling.placementStrategy = 'spread';
+            scheduling.queueingStrategy = 'BestEffortFIFO';
+        }
+    }
+    const response = await client.patch(record.path, {
         metadata: { uid: record.uid, resourceVersion: record.resourceVersion },
-        spec: { scheduling: { resourceLimits: { resources } } },
-    }, { headers: { 'Content-Type': 'application/merge-patch+json' }, noAlert: true });
+        spec: { scheduling },
+    }, { headers: { 'Content-Type': 'application/merge-patch+json' }, params: { fieldValidation: 'Strict' }, noAlert: true });
+    if (!response?.data) throw new Error('未收到配额保存结果，请刷新后核对');
+    if (record.kind !== 'AppGroup') {
+        const saved = response.data.spec?.scheduling?.resourceLimits?.resources;
+        if (Object.keys(resources).some(key => saved?.[key] == null || quantity(saved[key]) !== quantity(resources[key]))) {
+            throw new Error('配额未保存，请检查 ' + record.kind + ' CRD 是否已更新');
+        }
+    }
+    return response;
 }
 
 // Keep workload and scheduling calculations separate for validation on edit and start.
@@ -313,10 +337,10 @@ function installReference(group) {
     const raw = annotations?.['w7panel.com/addon-record'];
     if (!name || !namespace) throw new Error('应用组信息不完整，请刷新后重试');
     // Older applications use the normalized release name as their Install name.
-    if (!raw) return { name, namespace };
+    if (raw == null) return { resource: 'installs', name, namespace };
     let ref;
     try { ref = JSON.parse(raw); } catch { throw new Error('应用组的安装记录引用无效'); }
-    if (ref?.resource === 'bootstrapinstalls' && !ref.namespace && ref.name && ref.uid) return null;
+    if (ref?.resource === 'bootstrapinstalls' && !ref.namespace && ref.name && ref.uid) return ref;
     if (ref?.resource !== 'installs' || ref.namespace !== namespace || !ref.name || !ref.uid) {
         throw new Error('此应用不由当前命名空间的 Install 管理，请通过原安装声明修改');
     }
@@ -423,38 +447,94 @@ function startupFields(app, chart, params, option, entries, indices, storeParams
     return fields;
 }
 
-async function readInstall(client, group, ref) {
-    const path = '/apis/addon.w7panel.com/v1alpha1/namespaces/' + encodeURIComponent(ref.namespace)
-        + '/installs/' + encodeURIComponent(ref.name);
-    const { data } = await client.get(path, { noAlert: true });
-    const { metadata, spec } = data;
-    if (!metadata?.uid || !metadata.resourceVersion || metadata.deletionTimestamp ||
-        metadata.name !== ref.name || metadata.namespace !== ref.namespace || (ref.uid && metadata.uid !== ref.uid)
-        || (spec?.namespace && spec.namespace !== ref.namespace) || spec?.releaseName !== logicalGroupName(group)) {
-        throw new Error('Install 与当前应用组不匹配或已变化，请刷新后重试');
-    }
-    return { path, metadata, spec, quotaResources: spec.scheduling?.resourceLimits?.resources ?? {} };
+const addonApi = '/apis/addon.w7panel.com/v1alpha1';
+const installListPath = namespace => addonApi + '/namespaces/' + encodeURIComponent(namespace) + '/installs';
+const bootstrapListPath = addonApi + '/bootstrapinstalls';
+const declarationPath = ref => (ref.resource === 'bootstrapinstalls' ? bootstrapListPath : installListPath(ref.namespace))
+    + '/' + encodeURIComponent(ref.name);
+
+function matchesGroup(group, record, bootstrap) {
+    const { metadata, spec, status } = record;
+    const namespace = groupNamespace(group);
+    const target = bootstrap ? spec?.target : spec;
+    if (!target || (bootstrap ? (target.namespace || 'default') : metadata?.namespace) !== namespace) return false;
+    const actual = status?.appGroup;
+    if (actual?.namespace && actual.namespace !== namespace) return false;
+    // The installer may resolve a singleton to a different release than the requested one.
+    if (actual?.name) return actual.name === group.metadata.name;
+    return (actual?.releaseName || target.releaseName) === logicalGroupName(group);
 }
 
-export async function loadLifecycle(client, group) {
+function declarationRecord(group, data, ref) {
+    const bootstrap = ref.resource === 'bootstrapinstalls';
+    const { metadata, spec } = data;
+    if (!metadata?.name || !metadata.uid || !metadata.resourceVersion || metadata.deletionTimestamp ||
+        metadata.name !== ref.name || (metadata.namespace || '') !== (ref.namespace || '') ||
+        (ref.uid && metadata.uid !== ref.uid) || (!bootstrap && spec?.namespace && spec.namespace !== ref.namespace) ||
+        !matchesGroup(group, data, bootstrap)) {
+        throw new Error('安装声明与当前应用组不匹配或已变化，请刷新后重试');
+    }
+    return {
+        kind: bootstrap ? 'BootstrapInstall' : 'Install', path: declarationPath(ref),
+        enabled: spec.enabled !== false,
+        name: metadata.name, namespace: metadata.namespace, uid: metadata.uid, resourceVersion: metadata.resourceVersion,
+        quotaResources: spec.scheduling?.resourceLimits?.resources ?? {},
+    };
+}
+
+// Migrated declarations can lack an addon-record and have a different object name.
+// A unique match can own the switch and quotas without granting module configuration.
+async function unlinkedRecord(client, group) {
+    const { name, uid, resourceVersion } = group.metadata;
+    if (!name || !uid || !resourceVersion) throw new Error('应用组信息不完整');
+    const namespace = groupNamespace(group);
+    const lists = await Promise.all([installListPath(namespace), bootstrapListPath].map(async path => {
+        const { data } = await client.get(path, { noAlert: true });
+        if (!Array.isArray(data?.items) || data.metadata?.continue) throw new Error('安装声明列表不完整');
+        const bootstrap = path === bootstrapListPath;
+        return data.items.filter(item => matchesGroup(group, item, bootstrap)).map(item =>
+            declarationRecord(group, item, {
+                resource: bootstrap ? 'bootstrapinstalls' : 'installs', namespace: bootstrap ? '' : namespace, name: item.metadata.name,
+            }));
+    }));
+    const records = lists.flat();
+    if (records.length > 1) throw new Error('多个安装声明关联此应用组，无法确认来源');
+    return records[0] || {
+        kind: 'AppGroup', path: getAppGroupApi() + '/' + encodeURIComponent(name),
+        uid, resourceVersion, scheduling: group.spec?.scheduling,
+    };
+}
+
+export async function loadLifecycle(client, group, discoverUnlinked = false) {
+    if (group.metadata.deletionTimestamp) return null;
     try {
         const ref = installReference(group);
-        if (!ref) return { kind: 'workload' };
-        const { path, metadata, spec, quotaResources } = await readInstall(client, group, ref);
-        return {
-            kind: 'install', path, name: metadata.name, namespace: metadata.namespace,
-            uid: metadata.uid, resourceVersion: metadata.resourceVersion, enabled: spec.enabled !== false, quotaResources,
-        };
+        const unlinked = !ref.uid && discoverUnlinked;
+        const response = await client.get(declarationPath(ref), { noAlert: true }).catch(err => {
+            if (unlinked && err.response?.status === 404) return null;
+            throw err;
+        });
+        if (unlinked && (response === null || !matchesGroup(group, response.data, false))) {
+            return await unlinkedRecord(client, group);
+        }
+        const { data } = response;
+        const record = declarationRecord(group, data, ref);
+        record.configurable = record.kind === 'Install' && data.spec.releaseName === logicalGroupName(group);
+        return record;
     } catch {
-        // Only a verified Install owns the switch. Never retry a failed write against workloads.
-        return { kind: 'workload' };
+        // A failed lookup cannot establish that the group is unmanaged.
+        return null;
     }
 }
 
 export async function loadInstallConfig(client, group, row, chart, apps, panelApi) {
     const ref = installReference(group);
-    if (!ref) throw new Error('此应用不由 Install 管理，请通过原安装声明修改');
-    const { path, metadata, spec, quotaResources } = await readInstall(client, group, ref);
+    if (ref.resource !== 'installs') throw new Error('此应用不由 Install 管理，请通过原安装声明修改');
+    const { data } = await client.get(declarationPath(ref), { noAlert: true });
+    const { spec } = data;
+    const record = declarationRecord(group, data, ref);
+    if (spec.releaseName !== logicalGroupName(group)) throw new Error('Install 与当前应用组不匹配，请刷新后重试');
+    const { path, uid, resourceVersion, quotaResources } = record;
     const quotas = apps ? quotaRows(group, apps, quotaResources) : null;
     const index = installOptionIndex(spec.installOptions, row, group);
     const option = spec.installOptions[index];
@@ -481,7 +561,7 @@ export async function loadInstallConfig(client, group, row, chart, apps, panelAp
     const repoUrl = group.spec?.install?.zpkUrl || spec.repoUrl || group.spec?.addon?.repoUrl;
     const storeParams = quotas ? [] : await storeStartParams(panelApi, repoUrl, ref.namespace, module || root);
     return {
-        path, name: ref.name, namespace: ref.namespace, uid: metadata.uid, resourceVersion: metadata.resourceVersion,
+        path, name: ref.name, namespace: ref.namespace, uid, resourceVersion,
         module: option.identifie, optionPath, envPath: optionPath + '/' + key,
         hasEntries: option[key] != null, resourceRow: quotas ? row : null, quotas,
         fields: quotas ? resourceFields(row, quotas, option, parameters, entries, indices)
@@ -497,9 +577,12 @@ function patchInstall(client, record, changes) {
     ], { headers: { 'Content-Type': 'application/json-patch+json' }, noAlert: true });
 }
 
-export function setInstallEnabled(client, record, enabled) {
-    if (record.kind !== 'install' || typeof enabled !== 'boolean') throw new Error('Install 启停参数无效');
-    return patchInstall(client, record, [{ op: 'add', path: '/spec/enabled', value: enabled }]);
+export async function setInstallEnabled(client, record, enabled) {
+    if (!['Install', 'BootstrapInstall'].includes(record?.kind) || !record.uid || !record.resourceVersion ||
+        !record.path || typeof enabled !== 'boolean') throw new Error('安装声明启停参数无效');
+    const response = await patchInstall(client, record, [{ op: 'add', path: '/spec/enabled', value: enabled }]);
+    if (response?.data?.spec?.enabled !== enabled) throw new Error('未确认 ' + record.kind + ' 启停结果，请刷新后核对');
+    return response;
 }
 
 export async function saveInstallConfig(client, config) {

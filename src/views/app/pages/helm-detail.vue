@@ -30,7 +30,7 @@
                         <template #icon><icon-edit /></template>编辑
                     </a-button>
                 </header>
-                <dl>
+                <dl class="info-grid">
                     <template v-for="(value, label) in info" :key="label">
                         <dt>{{ label }}</dt><dd><a-typography-text :ellipsis="{ rows: 1, showTooltip: true }">{{ value || '—' }}</a-typography-text></dd>
                     </template>
@@ -197,8 +197,8 @@ export default {
             };
         },
         apps() { return this.resources.filter(r => r.isApp); },
-        canConfigure() { return !!this.editable && !!this.appGroup && this.lifecycle?.kind === 'install'; },
-        canEditQuota() { return this.isFounder && this.canConfigure; },
+        canConfigure() { return !!this.editable && !!this.appGroup && !!this.lifecycle?.configurable; },
+        canEditQuota() { return this.isFounder && !!this.editable && !!this.appGroup && !!this.lifecycle; },
         quotaChanges() { return groupQuotaChanges(this.editQuota?.fields || []); },
         quotaChanged() {
             return Object.keys(this.quotaChanges.resources).length > 0 && !Object.keys(this.quotaChanges.errors).length;
@@ -292,14 +292,15 @@ export default {
                 await saveGroupQuotas(k8sproxy, edit.record, edit.fields);
                 if (this.editQuota === edit) {
                     this.editQuota = null;
-                    this.$message.success('资源配额已保存到 Install');
+                    this.$message.success('资源配额已保存到 ' + edit.record.kind);
                     this.load();
                 }
                 return true;
             } catch (err) {
                 edit.stale = [404, 409, 422].includes(err.response?.status);
-                edit.error = edit.stale ? 'Install 已变化，请刷新后重试'
-                    : err.response?.status === 403 ? '没有修改 Install 的权限' : err.response?.data?.message || err.message || '配额保存失败';
+                const target = edit.record.kind;
+                edit.error = edit.stale ? target + ' 已变化，请刷新后重试'
+                    : err.response?.status === 403 ? '没有修改 ' + target + ' 的权限' : err.response?.data?.message || err.message || '配额保存失败';
                 return false;
             } finally {
                 edit.saving = false;
@@ -362,17 +363,20 @@ export default {
                 const records = collectResources(manifest, appGroup, services?.items || [], namespace);
                 const [resources, lifecycle] = await Promise.all([
                     this.readWorkloads(records, appGroup),
-                    appGroup ? loadLifecycle(k8sproxy, appGroup) : null,
+                    appGroup ? loadLifecycle(k8sproxy, appGroup, this.editable) : null,
                 ]);
                 if (id !== this.request) return;
                 if (resources.some(r => r.isApp && !r.app)) warnings.push('部分应用状态不可用，请检查权限或刷新');
+                if (appGroup && this.editable && !lifecycle) {
+                    warnings.push('无法确认应用来源，请检查安装声明和读取权限');
+                }
                 this.release = release || {};
                 this.appGroup = appGroup;
                 this.lifecycle = lifecycle;
                 this.resources = resources;
                 this.warning = warnings.join('，');
                 this.updateEditor();
-                // The Install controller applies both switches and resource changes asynchronously.
+                // The installation controller applies switches and resource changes asynchronously.
                 const waiting = pending
                     ? resources.some(r => r.id === pending.id && r.app && r.app.metadata.generation === pending.app.metadata.generation)
                     : ['启动中', '停用中'].includes(this.groupStatus);
@@ -417,9 +421,10 @@ export default {
             if (fresh.some(r => !this.apps.some(app => app.id === r.id))) throw stale;
             const [latest, install] = await Promise.all([
                 this.readWorkloads(this.apps, data),
-                config ? loadLifecycle(k8sproxy, data) : null,
+                config || this.lifecycle?.quotaResources ? loadLifecycle(k8sproxy, data, this.editable) : null,
             ]);
-            if (id !== this.request || (config && (install.kind !== 'install' || install.uid !== config.uid))) throw stale;
+            if (id !== this.request || (config && (!install?.configurable || install.uid !== config.uid))) throw stale;
+            if (!config && this.lifecycle?.quotaResources && install?.uid !== this.lifecycle.uid) throw stale;
             const quotas = quotaRows(data, latest, install?.quotaResources);
             if (JSON.stringify(quotas) !== JSON.stringify(config?.quotas ?? this.quotas)) throw stale;
             if (config) {
@@ -442,21 +447,22 @@ export default {
             if (!this.editable || this.loading || this.batching || !this.appGroup) return false;
             if (action === 'restart') return this.lifecycle?.enabled !== false && this.apps.some(row => supportsBatch(row, action));
             if (!this.lifecycle) return false;
-            if (this.lifecycle.kind === 'install') return action === (this.lifecycle.enabled ? 'stop' : 'start');
+            if (this.lifecycle.kind !== 'AppGroup') return action === (this.lifecycle.enabled ? 'stop' : 'start');
             return this.apps.some(row => supportsBatch(row, action));
         },
         confirmBatch(action) {
             if (!this.canBatch(action)) return;
             clearTimeout(this.lifecycleTimer);
             const id = this.request;
-            const install = action !== 'restart' && this.lifecycle.kind === 'install' ? this.lifecycle : null;
+            const install = action !== 'restart' && this.lifecycle.kind !== 'AppGroup' ? this.lifecycle : null;
+            const name = install?.namespace ? install.namespace + '/' + install.name : install?.name;
             const targets = install ? [] : this.apps.filter(row => supportsBatch(row, action));
             const label = { start: '启动', stop: '停用', restart: '重启' }[action];
             const skipped = this.apps.length - targets.length;
             this.$modal.confirm({
                 title: '全部' + label,
                 okText: '确认' + label,
-                content: install ? '确定' + label + '应用组 ' + this.group + ' 吗？将由 Install「' + install.namespace + '/' + install.name + '」'
+                content: install ? '确定' + label + '应用组 ' + this.group + ' 吗？将由 ' + install.kind + '「' + name + '」'
                     + (action === 'stop' ? '停用所属资源，期间服务将不可访问。' : '恢复停用前的运行配置。')
                     : '确定' + label + '应用组 ' + this.group + ' 下的 ' + targets.length + ' 个应用吗？'
                     + (skipped ? '将跳过 ' + skipped + ' 个状态不符、不可读取或不支持此操作的应用。' : '')
@@ -493,8 +499,12 @@ export default {
                     } catch (error) {
                         if (id !== this.request) return;
                         if (install && [404,409,422].includes(error.response?.status)) {
-                            this.$message.error('Install 已变化，请核对刷新后的状态再操作');
+                            this.$message.error(install.kind + ' 已变化，请核对刷新后的状态再操作');
                             await this.load();
+                            return;
+                        }
+                        if (install && error.response?.status === 403) {
+                            this.$message.error('没有修改 ' + install.kind + ' 的权限');
                             return;
                         }
                         this.$message.error(error.response?.data?.message || error.message || '操作失败');
@@ -627,6 +637,7 @@ dt,small { color: var(--color-text-3); }
 .ready { margin-top: auto; flex: 0 0 48px; box-sizing: border-box; border-top: 1px solid var(--color-border-2); font-size: 13px; line-height: 18px; gap: 20px; }
 .ready b { white-space: nowrap; }
 dl { display: grid; grid-template-columns: 72px minmax(0,1fr); gap: 10px 12px; margin: 16px 0 0; }
+.info-grid { align-items: baseline; }
 dd { min-width: 0; margin: 0; }
 dd :deep(.arco-typography) { margin: 0; }
 .batch { flex-wrap: wrap; margin: 16px 0; }

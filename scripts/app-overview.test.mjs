@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, loadInstallConfig, loadLifecycle, formatResource, perPod, previewResource,
     quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
-    groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit,
+    groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
 
 function fixture(kind = 'Deployment', replicas = 2) {
@@ -341,7 +341,7 @@ function installFixture() {
     const calls = [];
     const client = {
         async get(path) { calls.push({method:'get', path}); return {data:record}; },
-        async patch(path, body, options) { calls.push({method:'patch', path, body, options}); },
+        async patch(path, body, options) { calls.push({method:'patch', path, body, options}); return {data:body}; },
     };
     return { row, group, client, calls, record };
 }
@@ -691,11 +691,11 @@ test('invalid quota fields cannot issue a partial patch', async () => {
     for (const field of fields) field.value=values[field.key];
     assert.equal(Object.keys(groupQuotaChanges(fields).errors).length,4);
     await assert.rejects(saveGroupQuotas(client,lifecycle,fields),/配额输入/);
-    await assert.rejects(saveGroupQuotas(client,{kind:'workload'},fields),/Install/);
+    await assert.rejects(saveGroupQuotas(client,{kind:'workload'},fields),/配额来源/);
     assert.equal(calls.length,1);
 });
 
-test('quota editing requires founder, edit permission and verified Install, including at submit', async () => {
+test('quota editing requires founder, edit permission and a verified target, including at submit', async () => {
     const auth = {'w7.cc/role':'founder'};
     const {ctx, group, k8sproxy, patches} = await overviewFixture(auth);
     const source = installFixture();
@@ -730,6 +730,163 @@ test('quota editing requires founder, edit permission and verified Install, incl
     await ctx.saveQuota();
     assert.deepEqual(patches[0].body.spec,{scheduling:{resourceLimits:{resources:{cpu:'5'}}}});
     assert.equal(ctx.editQuota,null);
+});
+
+function bootstrapFixture(group) {
+    const ref = {resource:'bootstrapinstalls',name:'platform-store',uid:'boot-id'};
+    group.metadata.annotations = {'w7panel.com/addon-record':JSON.stringify(ref)};
+    return {
+        metadata:{name:ref.name,uid:ref.uid,resourceVersion:'33'},
+        spec:{enabled:false,target:{namespace:'team',releaseName:'store'},scheduling:{resourceLimits:{resources:{cpu:'2'}}}},
+    };
+}
+
+test('BootstrapInstall controls total quotas and the switch without exposing module configuration', async () => {
+    const {ctx, group, k8sproxy, patches} = await overviewFixture({'w7.cc/role':'founder'});
+    const record = bootstrapFixture(group);
+    const path = '/apis/addon.w7panel.com/v1alpha1/bootstrapinstalls/platform-store';
+    const get = k8sproxy.get;
+    k8sproxy.get = async url => url === path ? {data:record} : get(url);
+    ctx.editable = true;
+    await ctx.load();
+    ctx.openQuota();
+    assert.equal(ctx.canConfigure,false);
+    assert.equal(ctx.canBatch('start'),true);
+    assert.equal(ctx.canBatch('stop'),false);
+    assert.equal(ctx.canEditQuota,true);
+    assert.equal(ctx.quotaSummary[0].total,2);
+    assert.equal(ctx.editQuota.fields[0].value,'2');
+    await ctx.checkQuotas();
+    ctx.editQuota.fields[0].value='';
+    ctx.editQuota.fields.find(f=>f.name==='带宽').value='15';
+    assert.equal(await ctx.saveQuota(),true);
+    assert.deepEqual(patches,[{path,body:{
+        metadata:{uid:'boot-id',resourceVersion:'33'},
+        spec:{scheduling:{resourceLimits:{resources:{cpu:'0','egress-bandwidth':'15M','ingress-bandwidth':'15M'}}}},
+    }}]);
+});
+
+test('bootstrap default namespace, resolved release and CRD pruning are checked', async () => {
+    const {group,client,calls} = installFixture();
+    const record = bootstrapFixture(group);
+    group.metadata.name='store';
+    group.metadata.labels['w7panel.com/namespace']='default';
+    delete record.spec.target.namespace;
+    record.spec.target.releaseName='requested';
+    record.status={appGroup:{name:'store',namespace:'default',releaseName:'store'}};
+    client.get = async () => ({data:record});
+    const target = await loadLifecycle(client,group,true);
+    assert.equal(target.kind,'BootstrapInstall');
+    assert.equal(target.enabled,false);
+    client.patch = async () => undefined;
+    await assert.rejects(setInstallEnabled(client,target,true),/未确认 BootstrapInstall 启停结果/);
+    const fields=groupQuotaFields(group,target.quotaResources);
+    fields[0].value='3';
+    client.patch = async (path,body,options) => {
+        calls.push({path,options});
+        return {data:{spec:{target:record.spec.target}}};
+    };
+    await assert.rejects(saveGroupQuotas(client,target,fields),/BootstrapInstall CRD/);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].options.params.fieldValidation,'Strict');
+});
+
+test('a stale or unreadable declaration cannot redirect a quota write to AppGroup', async () => {
+    for (const change of [
+        r=>r.metadata.uid='replacement', r=>r.metadata.deletionTimestamp='now', r=>r.metadata.resourceVersion='',
+        r=>r.spec.target.namespace='other', r=>r.spec.target.releaseName='other', r=>r.status={appGroup:{name:'team.other'}},
+        r=>r.metadata.namespace='team',
+        ()=>{throw {response:{status:404}};}, ()=>{throw {response:{status:403}};}, ()=>{throw new Error('offline');},
+    ]) {
+        const {group,client,calls} = installFixture();
+        const record=bootstrapFixture(group);
+        const get=async path=>{
+            assert.ok(path.endsWith('/bootstrapinstalls/platform-store'));
+            change(record);
+            return {data:record};
+        };
+        const target=await loadLifecycle({...client,get},group,true);
+        assert.equal(target,null);
+        await assert.rejects(saveGroupQuotas(client,target,[]),/配额来源/);
+        assert.equal(calls.length,0);
+    }
+});
+
+function legacyQuotaClient(proxy, installs=[], bootstrap=[]) {
+    const get=proxy.get;
+    proxy.get=async path=>{
+        if (path.endsWith('/installs/store')) throw {response:{status:404}};
+        if (path.endsWith('/namespaces/team/installs')) return {data:{items:installs}};
+        if (path.endsWith('/bootstrapinstalls')) return {data:{items:bootstrap}};
+        return get(path);
+    };
+}
+
+test('unmanaged groups edit only the changed limits and covered keys on the existing AppGroup', async () => {
+    const {ctx,group,k8sproxy,patches,groupPath}=await overviewFixture({'w7.cc/role':'founder'});
+    const policy=group.spec.scheduling;
+    policy.queueingStrategy='Disabled';
+    policy.nodeLabels={pool:'reserved'};
+    policy.resourceLimits.coveredResources.push('vendor.io/device');
+    Object.assign(policy.resourceLimits.resources,{'vendor.io/device':'2',pods:'5'});
+    const before=structuredClone(policy);
+    legacyQuotaClient(k8sproxy);
+    ctx.editable=true;
+    ctx.refreshQuotaRole();
+    await ctx.load();
+    ctx.openQuota();
+    assert.equal(ctx.canConfigure,false);
+    assert.equal(ctx.editQuota.record.kind,'AppGroup');
+    const fields=Object.fromEntries(ctx.editQuota.fields.map(f=>[f.key,f]));
+    fields.cpu.value='1.5';
+    fields.memory.value='';
+    fields['egress-bandwidth'].value='0';
+    fields['nvidia.com/gpu'].value='1';
+    assert.equal(await ctx.saveQuota(),true);
+    assert.deepEqual(patches,[{path:groupPath,body:{
+        metadata:{uid:'g-id',resourceVersion:'11'},
+        spec:{scheduling:{resourceLimits:{
+            coveredResources:['cpu','vendor.io/device','nvidia.com/gpu'],
+            resources:{cpu:'1500m',memory:null,'nvidia.com/gpu':'1','egress-bandwidth':null,'ingress-bandwidth':null},
+        }}},
+    }}]);
+    assert.deepEqual(policy,before);
+});
+
+test('an AppGroup without scheduling activates the two bandwidth keys on first edit', async () => {
+    const {group,k8sproxy,patches}=await overviewFixture();
+    delete group.spec.scheduling;
+    legacyQuotaClient(k8sproxy);
+    const target=await loadLifecycle(k8sproxy,group,true);
+    await assert.rejects(setInstallEnabled(k8sproxy,target,false),/安装声明启停参数无效/);
+    assert.equal(patches.length,0);
+    const fields=groupQuotaFields(group);
+    fields.find(f=>f.name==='带宽').value='50';
+    await saveGroupQuotas(k8sproxy,target,fields);
+    assert.deepEqual(patches[0].body.spec.scheduling,{
+        queueingStrategy:'BestEffortFIFO',placementStrategy:'spread',
+        resourceLimits:{coveredResources:['egress-bandwidth','ingress-bandwidth'],
+            resources:{'egress-bandwidth':'50M','ingress-bandwidth':'50M'}},
+    });
+});
+
+test('without a source annotation only a unique migrated declaration can receive the quota', async () => {
+    const {group,k8sproxy}=await overviewFixture();
+    const boot=bootstrapFixture(group);
+    delete group.metadata.annotations;
+    const {record}=installFixture();
+    const installs=[],bootstrap=[boot];
+    legacyQuotaClient(k8sproxy,installs,bootstrap);
+    assert.equal((await loadLifecycle(k8sproxy,group,true)).kind,'BootstrapInstall');
+    installs.push(record);
+    assert.equal(await loadLifecycle(k8sproxy,group,true),null);
+    boot.spec.target.namespace='elsewhere';
+    const target=await loadLifecycle(k8sproxy,group,true);
+    assert.equal(target.configurable,undefined);
+    assert.equal(target.kind,'Install');
+    assert.equal(target.path,'/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config');
+    k8sproxy.get=async()=>{throw {response:{status:403}};};
+    assert.equal(await loadLifecycle(k8sproxy,group,true),null);
 });
 
 test('quota version conflict keeps changes visible and never retries against AppGroup', async () => {
@@ -930,54 +1087,63 @@ test('both configuration dialogs require edit access and a verified Install rega
     assert.equal(ctx.config, null);
 });
 
-test('Install lifecycle follows enabled and changes only that field, even with suspended or missing workloads', async () => {
-    const {ctx, group, app, k8sproxy, patches} = await overviewFixture();
-    const source = installFixture();
-    group.metadata.annotations = source.group.metadata.annotations;
-    const path = '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config';
-    const get = k8sproxy.get;
-    k8sproxy.get = async url => url === path ? {data:source.record} : get(url);
-    k8sproxy.patch = async (url, body, options) => {
-        patches.push({url, body, options});
-        source.record.spec.enabled = body.at(-1).value;
-        source.record.metadata.resourceVersion = '99';
-    };
-    ctx.editable = true;
-    await ctx.load();
-    assert.equal(ctx.canBatch('start'), false);
-    assert.equal(ctx.canBatch('stop'), true);
-    assert.equal(ctx.canBatch('restart'), true);
-    ctx.confirmBatch('stop');
-    assert.match(ctx.dialog.content, /team\/store-config/);
-    await ctx.dialog.onOk();
-    assert.equal(ctx.error, undefined);
-    assert.equal(ctx.groupStatus, '停用中');
-    assert.ok(ctx.lifecycleTimer);
-    assert.equal(ctx.canBatch('restart'), false);
-    assert.equal(ctx.canBatch('stop'), false);
-    assert.equal(ctx.canBatch('start'), true);
-    app.metadata.annotations['addon.w7panel.com/resume'] = '{"0":2}';
-    await ctx.load();
-    assert.equal(ctx.groupStatus, '已停用');
-    assert.equal(ctx.apps[0].suspended, true);
-    assert.equal(ctx.canBatch('start'), true);
-    group.status.runtime.items = [];
-    await ctx.load();
-    assert.equal(ctx.apps.length, 0);
-    ctx.confirmBatch('start');
-    await ctx.dialog.onOk();
-    assert.equal(ctx.canBatch('stop'), true);
-    assert.equal(patches.length, 2);
-    for (const [i, patch] of patches.entries()) {
-        assert.equal(patch.url, path);
-        assert.equal(patch.options.headers['Content-Type'], 'application/json-patch+json');
-        assert.deepEqual(patch.body, [
-            {op:'test',path:'/metadata/uid',value:'install-id'},
-            {op:'test',path:'/metadata/resourceVersion',value:String(98+i)},
-            {op:'add',path:'/spec/enabled',value:i === 1},
-        ]);
-    }
-});
+for (const kind of ['Install','BootstrapInstall']) {
+    test(kind + ' lifecycle follows enabled and changes only that field, even with suspended or missing workloads', async () => {
+        const {ctx, group, app, k8sproxy, patches} = await overviewFixture();
+        const bootstrap = kind === 'BootstrapInstall';
+        const source = installFixture();
+        group.metadata.annotations = source.group.metadata.annotations;
+        const record = bootstrap ? bootstrapFixture(group) : source.record;
+        delete record.spec.enabled;
+        const path = '/apis/addon.w7panel.com/v1alpha1/' + (bootstrap ? 'bootstrapinstalls/platform-store' : 'namespaces/team/installs/store-config');
+        const get = k8sproxy.get;
+        k8sproxy.get = async url => url === path ? {data:record} : get(url);
+        k8sproxy.patch = async (url, body, options) => {
+            patches.push({url, body, options});
+            record.spec.enabled = body.at(-1).value;
+            record.metadata.resourceVersion = '99';
+            return {data:record};
+        };
+        await ctx.load();
+        assert.equal(ctx.canBatch('stop'),false);
+        ctx.editable = true;
+        await ctx.load();
+        assert.equal(ctx.canBatch('start'), false);
+        assert.equal(ctx.canBatch('stop'), true);
+        assert.equal(ctx.canBatch('restart'), true);
+        ctx.confirmBatch('stop');
+        assert.ok(ctx.dialog.content.includes(bootstrap ? 'BootstrapInstall「platform-store」' : 'Install「team/store-config」'));
+        await ctx.dialog.onOk();
+        assert.equal(ctx.error, undefined);
+        assert.equal(ctx.groupStatus, '停用中');
+        assert.ok(ctx.lifecycleTimer);
+        assert.equal(ctx.canBatch('restart'), false);
+        assert.equal(ctx.canBatch('stop'), false);
+        assert.equal(ctx.canBatch('start'), true);
+        app.metadata.annotations['addon.w7panel.com/resume'] = '{"0":2}';
+        await ctx.load();
+        assert.equal(ctx.groupStatus, '已停用');
+        assert.equal(ctx.apps[0].suspended, true);
+        assert.equal(ctx.canBatch('start'), true);
+        group.status.runtime.items = [];
+        await ctx.load();
+        assert.equal(ctx.apps.length, 0);
+        ctx.confirmBatch('start');
+        await ctx.dialog.onOk();
+        assert.equal(ctx.canBatch('stop'), true);
+        assert.equal(ctx.canConfigure,!bootstrap);
+        assert.equal(patches.length, 2);
+        for (const [i, patch] of patches.entries()) {
+            assert.equal(patch.url, path);
+            assert.equal(patch.options.headers['Content-Type'], 'application/json-patch+json');
+            assert.deepEqual(patch.body, [
+                {op:'test',path:'/metadata/uid',value:bootstrap ? 'boot-id' : 'install-id'},
+                {op:'test',path:'/metadata/resourceVersion',value:i ? '99' : bootstrap ? '33' : '98'},
+                {op:'add',path:'/spec/enabled',value:i === 1},
+            ]);
+        }
+    });
+}
 
 test('legacy Install is matched by release, while BootstrapInstall never targets a namespaced Install', async () => {
     const {group, client, record, calls} = installFixture();
@@ -985,12 +1151,12 @@ test('legacy Install is matched by release, while BootstrapInstall never targets
     record.metadata.name = 'store';
     record.spec.enabled = false;
     const state = await loadLifecycle(client, group);
-    assert.equal(state.kind, 'install');
+    assert.equal(state.kind, 'Install');
     assert.equal(state.enabled, false);
     assert.equal(state.path, '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store');
     group.metadata.annotations['w7panel.com/addon-record'] = JSON.stringify({resource:'bootstrapinstalls',name:'store',uid:'bootstrap'});
-    assert.equal((await loadLifecycle(client,group)).kind, 'workload');
-    assert.equal(calls.length, 1);
+    assert.equal(await loadLifecycle(client,group),null);
+    assert.equal(calls[1].path, '/apis/addon.w7panel.com/v1alpha1/bootstrapinstalls/store');
 });
 
 test('an Install conflict refreshes the switch without retrying, and restart still uses the workload', async () => {
@@ -1025,45 +1191,120 @@ test('an Install conflict refreshes the switch without retrying, and restart sti
     assert.equal(writes.length, 2);
 });
 
-for (const scenario of ['no Install', 'forbidden', 'missing reference', 'UID mismatch', 'invalid annotation', 'network failure']) {
-    test(scenario + ' uses replica start and stop in the workload namespace', async () => {
-        const {ctx, group, k8sproxy, patches, workloadPath, app} = await overviewFixture();
-        const source = installFixture();
-        if (scenario !== 'no Install') group.metadata.annotations = source.group.metadata.annotations;
-        if (scenario === 'invalid annotation') group.metadata.annotations['w7panel.com/addon-record'] = '{';
+test('unmanaged groups use replica start and stop in the workload namespace', async () => {
+    const {ctx, k8sproxy, patches, workloadPath, app} = await overviewFixture();
+    legacyQuotaClient(k8sproxy);
+    ctx.editable = true;
+    await ctx.load();
+    assert.equal(ctx.warning, '');
+    assert.equal(ctx.canConfigure, false);
+    assert.equal(ctx.canBatch('stop'), true);
+    ctx.confirmBatch('stop');
+    await ctx.dialog.onOk();
+    assert.equal(patches[0].path, workloadPath);
+    assert.equal(patches[0].body.spec.replicas, 0);
+    app.spec.replicas = 0;
+    Object.assign(app.metadata.annotations, patches[0].body.metadata.annotations);
+    await ctx.load();
+    assert.equal(ctx.canBatch('start'), true);
+    ctx.confirmBatch('start');
+    await ctx.dialog.onOk();
+    assert.equal(ctx.error, undefined);
+    assert.equal(patches.length, 2);
+    assert.equal(patches[1].path, workloadPath);
+    assert.equal(patches[1].body.spec.replicas, 2);
+});
+
+test('a migrated BootstrapInstall can start without founder quota access and without a source annotation', async () => {
+    const {ctx,group,app,k8sproxy,patches} = await overviewFixture({'w7.cc/role':'normal'});
+    const record = bootstrapFixture(group);
+    delete group.metadata.annotations;
+    legacyQuotaClient(k8sproxy,[],[record]);
+    app.metadata.annotations['addon.w7panel.com/resume']='{"0":2}';
+    ctx.editable = true;
+    ctx.refreshQuotaRole();
+    k8sproxy.patch = async (path,body) => {
+        patches.push({path,body});
+        record.spec.enabled = body.at(-1).value;
+        return {data:record};
+    };
+    await ctx.load();
+    assert.equal(ctx.canEditQuota,false);
+    assert.equal(ctx.canConfigure,false);
+    assert.equal(ctx.groupStatus,'已停用');
+    ctx.confirmBatch('start');
+    await ctx.dialog.onOk();
+    assert.equal(patches.length,1);
+    assert.equal(patches[0].path,'/apis/addon.w7panel.com/v1alpha1/bootstrapinstalls/platform-store');
+    assert.deepEqual(patches[0].body.at(-1),{op:'add',path:'/spec/enabled',value:true});
+    assert.equal(ctx.groupStatus,'启动中');
+    delete app.metadata.annotations['addon.w7panel.com/resume'];
+    await ctx.load();
+});
+
+test('BootstrapInstall conflicts refresh the switch and permission failures never retry on a workload', async () => {
+    const {ctx,group,k8sproxy,patches,workloadPath} = await overviewFixture();
+    const record = bootstrapFixture(group);
+    record.spec.enabled = true;
+    const path = '/apis/addon.w7panel.com/v1alpha1/bootstrapinstalls/platform-store';
+    const get = k8sproxy.get;
+    k8sproxy.get = async url => url === path ? {data:record} : get(url);
+    let status = 403;
+    k8sproxy.patch = async url => {
+        patches.push(url);
+        if (url === workloadPath) return;
+        if (status === 409) record.spec.enabled = false;
+        throw {response:{status}};
+    };
+    ctx.editable = true;
+    await ctx.load();
+    ctx.confirmBatch('restart');
+    await ctx.dialog.onOk();
+    ctx.confirmBatch('stop');
+    await ctx.dialog.onOk();
+    assert.match(ctx.error,/没有修改 BootstrapInstall 的权限/);
+    status = 409;
+    ctx.confirmBatch('stop');
+    await ctx.dialog.onOk();
+    assert.match(ctx.error,/BootstrapInstall 已变化/);
+    assert.equal(ctx.canBatch('start'),true);
+    assert.equal(ctx.canBatch('restart'),false);
+    assert.deepEqual(patches,[workloadPath,path,path]);
+});
+
+for (const scenario of ['forbidden', 'missing reference', 'UID mismatch', 'invalid annotation', 'network failure']) {
+    test(scenario + ' never redirects a declared switch to replica patches', async () => {
+        const {ctx, group, k8sproxy, patches} = await overviewFixture();
         const get = k8sproxy.get;
-        k8sproxy.get = async path => {
-            if (!path.includes('/installs/')) return get(path);
-            if (scenario === 'network failure') throw new Error('Network Error');
-            if (scenario === 'UID mismatch') {
-                source.record.metadata.uid = 'other';
-                return {data:source.record};
-            }
-            throw {response:{status:scenario === 'forbidden' ? 403 : 404}};
-        };
         ctx.editable = true;
-        await ctx.load();
-        assert.equal(ctx.warning, '');
-        assert.equal(ctx.canConfigure, false);
-        assert.deepEqual(ctx.quotaSummary, quotaSummary(group));
-        ctx.config = null;
-        ctx.configure(ctx.apps[0]);
-        ctx.configure(ctx.apps[0], true);
-        assert.equal(ctx.config, null);
-        assert.equal(ctx.canBatch('stop'), true);
-        ctx.confirmBatch('stop');
-        await ctx.dialog.onOk();
-        assert.equal(patches[0].path, workloadPath);
-        assert.equal(patches[0].body.spec.replicas, 0);
-        app.spec.replicas = 0;
-        Object.assign(app.metadata.annotations, patches[0].body.metadata.annotations);
-        await ctx.load();
-        assert.equal(ctx.canBatch('start'), true);
-        ctx.confirmBatch('start');
-        await ctx.dialog.onOk();
-        assert.equal(ctx.error, undefined);
-        assert.equal(patches.length, 2);
-        assert.equal(patches[1].path, workloadPath);
-        assert.equal(patches[1].body.spec.replicas, 2);
+        for (const bootstrap of [false,true]) {
+            const source = installFixture();
+            group.metadata.annotations = source.group.metadata.annotations;
+            const record = bootstrap ? bootstrapFixture(group) : source.record;
+            if (scenario === 'invalid annotation') group.metadata.annotations['w7panel.com/addon-record'] = '{';
+            k8sproxy.get = async path => {
+                if (!path.includes('/addon.w7panel.com/')) return get(path);
+                if (scenario === 'network failure') throw new Error('Network Error');
+                if (scenario === 'UID mismatch') {
+                    record.metadata.uid = 'other';
+                    return {data:record};
+                }
+                throw {response:{status:scenario === 'forbidden' ? 403 : 404}};
+            };
+            await ctx.load();
+            assert.match(ctx.warning,/无法确认应用来源/);
+            assert.equal(ctx.canConfigure,false);
+            assert.deepEqual(ctx.quotaSummary,quotaSummary(group));
+            ctx.config = null;
+            ctx.configure(ctx.apps[0]);
+            ctx.configure(ctx.apps[0],true);
+            assert.equal(ctx.config,null);
+            for (const action of ['start','stop']) {
+                assert.equal(ctx.canBatch(action),false);
+                ctx.confirmBatch(action);
+                assert.equal(ctx.dialog,undefined);
+            }
+            assert.equal(patches.length,0);
+        }
     });
 }
