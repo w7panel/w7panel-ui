@@ -2,6 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const groupsApi = require('../src/utils/appgroup.ts');
+const { quantity } = require('../src/utils/app-overview.mjs');
+const jsyaml = require('js-yaml');
 
 const page = fs.readFileSync('src/views/app/cronjob/jobgroup.vue', 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -16,7 +18,7 @@ const api = {
   get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/group-name': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'jsyaml', 'quantity', 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, jsyaml, quantity, () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];
@@ -264,7 +266,7 @@ function vueMethods(path, client, route) {
   const body = fs.readFileSync('src/' + path + '.vue', 'utf8').match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
     .replace(/^\s*import .*$/gm, '').replace(/components:\s*\{[^}]*\}/, 'components:{}')
     .replace('export default', 'return ');
-  const view = new Function('k8sproxy', ...Object.keys(groupsApi), body)(client, ...Object.values(groupsApi));
+  const view = new Function('k8sproxy', 'quantity', ...Object.keys(groupsApi), body)(client, quantity, ...Object.values(groupsApi));
   const model = { ...view.data(), ...view.methods, namespaceActive: 'team' };
   if (route) {
     model.$route = route;
@@ -986,5 +988,171 @@ test('neither ordinary, legacy nor admin permissions can open an application by 
     assert.match(view.error,/不存在/);
     assert.equal(calls.length,4);
     assert.ok(!calls.some(url=>url.endsWith('/default/jobs')));
+  }
+});
+
+test('unchecked edits retain the latest quantity and unit without enabling coverage', async () => {
+  const existing = group({resourceLimits:{coveredResources:['pods','cpu'],resources:{pods:'2',cpu:'1'}}});
+  const {model,errors} = pageModel(existing);
+  model.editGroup(existing);
+  const q = model.form.quotas;
+  Object.assign(q.pods, {value:'5',checked:false});
+  Object.assign(q.cpu, {value:'500',unit:'m',checked:false});
+  Object.assign(q.memory, {value:'10',unit:'Mi',checked:false});
+  Object.assign(q['egress-bandwidth'], {value:'10',checked:false});
+  await model.saveGroup();
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(saved.spec.scheduling.resourceLimits, {coveredResources:[], resources:{
+    pods:'5',cpu:'500m',memory:'10Mi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
+  }});
+  model.editGroup(saved);
+  assert.equal(model.form.quotas.pods.checked,false);
+  assert.equal(model.form.quotas.pods.value,'5');
+  assert.equal(model.form.splitBandwidth,false);
+});
+
+test('fractional or zero concurrency is rejected and canonical quantities display counts', async () => {
+  const existing = group({resourceLimits:{coveredResources:['pods'],resources:{pods:'1k'}}});
+  const {model,errors} = pageModel(existing);
+  model.editGroup(existing);
+  assert.equal(model.form.quotas.pods.value,'1000');
+  for (const value of ['1.5','0','-2','1m','']) {
+    model.form.quotas.pods.value=value;
+    requestPath='';
+    await model.saveGroup();
+    assert.equal(requestPath,'');
+    assert.match(errors.pop(),/正整数/);
+  }
+  model.form.quotas.pods.value='3';
+  await model.saveGroup();
+  assert.equal(saved.spec.scheduling.resourceLimits.resources.pods,'3');
+});
+
+test('group scheduling YAML edits preserve identity and reject invalid, stale and system updates', async () => {
+  const existing=group({nodeLabels:{zone:'a'},queueingStrategy:'Disabled'});
+  Object.assign(existing.metadata,{uid:'uid1',resourceVersion:'4'});
+  const {model,errors}=pageModel(existing);
+  model.openSchedulingYaml();
+  assert.equal(model.yamlData.editable,true);
+  const text=jsyaml.dump({...model.yamlData.data,tolerations:[{key:'extra',operator:'Exists',effect:'NoSchedule'}]});
+  for (const invalid of ['invalid: [', 'spec: {}','metadata: {}','null','- bad']) {
+    requestPath='';
+    await model.saveSchedulingYaml(invalid);
+    assert.equal(requestPath,'');
+    assert.ok(errors.pop());
+  }
+  await model.saveSchedulingYaml(text);
+  assert.equal(requestPath,groupsApi.groupPath('default','batch'));
+  assert.equal(saved.spec.scheduling.tolerations[0].key,'extra');
+  assert.equal(saved.spec.scheduling.queueingStrategy,'Disabled');
+  assert.deepEqual(saved.metadata,existing.metadata);
+  assert.equal(saved.spec.identifie,'batch');
+  assert.equal(existing.spec.scheduling.tolerations.length,0);
+  model.openSchedulingYaml();
+  model.currentGroup=structuredClone(existing);
+  model.currentGroup.metadata.uid='uid2';
+  requestPath='';
+  await model.saveSchedulingYaml(text);
+  assert.equal(requestPath,'');
+  assert.match(errors.pop(),/分组已变化/);
+  model.currentGroup=groupsApi.newBatchGroup('default','image-build');
+  assert.equal(model.canEditScheduling(),false);
+  model.currentGroup=existing;
+  model.permission=[];
+  assert.equal(model.canEditScheduling(),false);
+});
+
+test('node label picker keeps missing labels, supports switching values and leaves affinity mode intact', async () => {
+  const selector=vueMethods('components/node/node-select',{get:async path=>{
+    assert.equal(path,'/api/v1/nodes');
+    return {data:{items:['a','b','a'].map((pool,index)=>({
+      metadata:{labels:{pool}},status:{addresses:[{type:'InternalIP',address:'10.0.0.'+index}]},
+    }))}};
+  }});
+  selector.labels={pool:'b',zone:'absent'};
+  selector.$emit=(event,labels)=>{assert.equal(event,'select');selector.labels=labels;selector.selectLabels();};
+  await selector.getNodes();
+  assert.deepEqual(selector.nodes[0].ips,['10.0.0.0','10.0.0.2']);
+  assert.deepEqual(selector.nodes[2].ips,[]);
+  selector.selectRows([...selector.node_selector,selector.nodes[0].id]);
+  assert.deepEqual(selector.labels,{pool:'a',zone:'absent'});
+  selector.selectRows([selector.nodes[0].id]);
+  assert.deepEqual(selector.labels,{pool:'a'});
+  const existing=group({nodeLabels:{zone:'old'}});
+  const {model}=pageModel(existing);
+  model.editGroup(existing);
+  model.form.nodeLabels=selector.labels;
+  await model.saveGroup();
+  assert.deepEqual(saved.spec.scheduling.nodeLabels,{pool:'a'});
+  selector.labels=undefined;
+  selector.ns={podAffinity:{custom:'keep'}};
+  selector.$emit=(_,v)=>{selector.ns=v};
+  selector.selectRows([0,1]);
+  assert.deepEqual(selector.ns.podAffinity,{custom:'keep'});
+  assert.deepEqual(selector.ns.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    [{key:'pool',operator:'In',values:['a','b']}]);
+});
+
+test('both task types require only covered bandwidth and write the Pod template in Mbps', async () => {
+  for (const runtype of ['1','2']) {
+    const requests=[],errors=[];
+    const view=vueMethods('views/app/cronjob/cronjob-drawer',{post:async (path,data)=>{requests.push(data); return {data}}});
+    view.$refs={form:{validate:fn=>fn()},appformcontainer:{formToData:()=>({containers:[{image:'worker'}]})}};
+    view.$message={error:msg=>errors.push(msg),success(){}};
+    view.$emit=()=>{};
+    view.group='batch';
+    view.form.runtype=runtype;
+    view.scheduling={resourceLimits:{coveredResources:['ingress-bandwidth'],resources:{'ingress-bandwidth':'1G'}}};
+    assert.equal(view.bandwidthLimit('ingress-bandwidth'),1000);
+    for (const input of ['', '0','-1','oops']) {
+      view.bandwidth[1].value=input;
+      await view.submit();
+      assert.match(errors.pop(),/下行带宽/);
+    }
+    assert.equal(requests.length,0);
+    view.bandwidth[1].value='2.5';
+    await view.submit();
+    const pod = task=>(task.spec.jobTemplate?.spec || task.spec).template;
+    assert.deepEqual(pod(requests[0]).metadata.annotations,{'kubernetes.io/ingress-bandwidth':'2.5M'});
+    view.scheduling.resourceLimits.coveredResources.push('egress-bandwidth');
+    await view.submit();
+    assert.equal(requests.length,1);
+    assert.match(errors.pop(),/上行带宽/);
+    view.bandwidth[0].value='4';
+    await view.submit();
+    assert.deepEqual(pod(requests[1]).metadata.annotations,{'kubernetes.io/ingress-bandwidth':'2.5M','kubernetes.io/egress-bandwidth':'4M'});
+    view.bandwidth.forEach(row=>row.value='');
+    view.scheduling.queueingStrategy='Disabled';
+    assert.equal(view.validateBandwidth(),true);
+    view.scheduling.queueingStrategy='BestEffortFIFO';
+    view.data={spec:{suspend:true}};
+    assert.equal(view.validateBandwidth(),runtype==='1');
+  }
+});
+
+test('old task bandwidth is preserved precisely, single edits create a new Job, periodic edits update in place', async () => {
+  for (const type of ['job','cronjob']) {
+    const annotations={'kubernetes.io/egress-bandwidth':'2G','kubernetes.io/ingress-bandwidth':'1234567',custom:'old'};
+    const jobSpec={template:{metadata:{annotations},spec:{containers:[{image:'worker'}]}}};
+    const original={metadata:{name:'old',uid:'ref'},spec:type==='job'?jobSpec:{jobTemplate:{spec:jobSpec}}};
+    const requests=[];
+    const capture=method=>async(path,data)=>{requests.push({method,path,data});return {data}};
+    const view=vueMethods('views/app/cronjob/cronjob-drawer',{get:async()=>({data:original}),post:capture('POST'),put:capture('PUT')});
+    Object.assign(view,{id:'old',uid:'ref',visible:true,type,group:'batch',createName:()=> 'new',
+      $refs:{form:{validate:fn=>fn()},appformcontainer:{formToData:()=>jobSpec.template.spec}},
+      $message:{error:assert.fail,success(){}},$emit(){}});
+    view.getData();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(view.bandwidth.map(row=>row.value),['2000','1.234567']);
+    const pod = task=>(task.spec.jobTemplate?.spec || task.spec).template;
+    assert.deepEqual(pod(view.formTodata()).metadata.annotations,annotations);
+    view.bandwidth[1].value='';
+    await view.submit();
+    assert.equal(requests.length,1);
+    const {method,path,data}=requests[0];
+    assert.equal(method,type==='job'?'POST':'PUT');
+    assert.equal(data.metadata.name,type==='job'?'new':'old');
+    assert.ok(path.endsWith(type==='job'?'/jobs':'/cronjobs/old'));
+    assert.deepEqual(pod(data).metadata.annotations,{'kubernetes.io/egress-bandwidth':'2G',custom:'old'});
   }
 });

@@ -6,6 +6,7 @@
         <a-space wrap>
           <a-link v-if="permission.includes('app/jobgroups')" @click="resourcesVisible = true">关联资源（{{ resources.length }}）</a-link>
           <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openYaml()">查看 YAML</a-link>
+          <a-link v-if="canEditScheduling()" @click="openSchedulingYaml()">编辑调度 YAML</a-link>
           <a-link v-if="selectedName !== 'image-build' && permission.includes('app/jobgroups/edit')" @click="editGroup(currentGroup)">编辑分组</a-link>
           <a-popconfirm
             v-if="canDeleteGroup(currentGroup)"
@@ -104,7 +105,7 @@
     <a-drawer
       :visible="form.show"
       :title="form.exists ? '编辑分组' : '新增分组'"
-      :width="680"
+      width="min(760px, 100vw)"
       @ok="saveGroup"
       @cancel="form.show = false"
     >
@@ -133,67 +134,45 @@
         </a-form-item>
         <a-form-item label="配额限制"
           ><div class="field-list">
-            <div
-              v-for="field in quotaFields"
-              :key="field.key"
-              class="quota-row"
-            >
-              <a-checkbox v-model="form.quotas[field.key].checked">{{
-                field.key === 'egress-bandwidth' && form.splitBandwidth ? '上行带宽' : field.label
-              }}</a-checkbox>
-              <a-input
-                v-model="form.quotas[field.key].value"
-                :disabled="!form.quotas[field.key].checked"
-                placeholder="数量"
-              />
-              <a-select
-                v-if="field.units"
-                v-model="form.quotas[field.key].unit"
-                :disabled="!form.quotas[field.key].checked"
-                ><a-option
-                  v-for="unit in form.quotas[field.key].units"
-                  :key="unit"
-                  :value="unit"
-                  >{{ unit }}</a-option
-                ></a-select
-              >
-              <span v-else-if="field.key === 'egress-bandwidth'">{{ form.quotas[field.key].unit }}bps</span>
-              <span v-else>{{ field.unit }}</span>
-            </div>
-            <a-checkbox v-model="form.splitBandwidth"
-              >区分上下行带宽</a-checkbox
-            >
-            <div v-if="form.splitBandwidth" class="quota-row"
-              ><a-checkbox v-model="form.quotas['ingress-bandwidth'].checked"
-                >下行带宽</a-checkbox
-              ><a-input
-                v-model="form.quotas['ingress-bandwidth'].value"
-                :disabled="!form.quotas['ingress-bandwidth'].checked"
-                placeholder="数量"
-              /><span>{{ form.quotas['ingress-bandwidth'].unit }}bps</span></div
-            >
-            <span class="hint">仅勾选的资源参与配额限制；未勾选的已有配额值会保留。</span>
+            <template v-for="field in quotaFields" :key="field.key">
+              <div class="quota-row">
+                <a-checkbox v-model="form.quotas[field.key].checked">{{
+                  field.key === 'egress-bandwidth' && form.splitBandwidth ? '上行带宽' : field.label
+                }}</a-checkbox>
+                <a-input
+                  v-model="form.quotas[field.key].value"
+                  :disabled="!form.quotas[field.key].checked"
+                  :placeholder="field.key === 'pods' ? '正整数' : '数量'"
+                />
+                <a-select
+                  v-if="field.units"
+                  v-model="form.quotas[field.key].unit"
+                  :disabled="!form.quotas[field.key].checked"
+                >
+                  <a-option v-for="unit in form.quotas[field.key].units" :key="unit" :value="unit">{{ unit }}</a-option>
+                </a-select>
+                <template v-else-if="field.key === 'egress-bandwidth'">
+                  <span>{{ form.quotas[field.key].unit }}bps</span>
+                  <a-checkbox v-model="form.splitBandwidth">上下行</a-checkbox>
+                </template>
+                <span v-else>{{ field.unit }}</span>
+              </div>
+              <div v-if="field.key === 'egress-bandwidth' && form.splitBandwidth" class="quota-row">
+                <a-checkbox v-model="form.quotas['ingress-bandwidth'].checked">下行带宽</a-checkbox>
+                <a-input
+                  v-model="form.quotas['ingress-bandwidth'].value"
+                  :disabled="!form.quotas['ingress-bandwidth'].checked"
+                  placeholder="数量"
+                />
+                <span>{{ form.quotas['ingress-bandwidth'].unit }}bps</span>
+              </div>
+            </template>
+            <span class="hint">仅勾选的资源参与配额限制，取消勾选会保留数值。取消区分上下行时，两个方向均使用上行配置。</span>
           </div></a-form-item
         >
-        <a-form-item label="节点标签"
-          ><div class="field-list"
-            ><div
-              v-for="(label, index) in form.nodeLabels"
-              :key="index"
-              class="label-row"
-              ><a-input v-model="label.key" placeholder="标签键" /><a-input
-                v-model="label.value"
-                placeholder="标签值"
-              /><a-link
-                status="danger"
-                @click="form.nodeLabels.splice(index, 1)"
-                >删除</a-link
-              ></div
-            ><a-button @click="form.nodeLabels.push({ key: '', value: '' })"
-              >＋ 添加节点标签</a-button
-            ><span class="hint">任务仅调度到同时匹配所有标签的节点。</span></div
-          ></a-form-item
-        >
+        <a-form-item label="节点标签">
+          <node-select v-if="form.show" class="field-list" :labels="form.nodeLabels" @select="form.nodeLabels = $event" />
+        </a-form-item>
         <a-form-item label="容忍污点"
           ><a-checkbox v-model="form.tolerateNodes"
             >容忍节点不可达与不可调度</a-checkbox
@@ -207,7 +186,8 @@
       :data="yamlData.data"
       :disabled="!yamlData.editable"
       :nofooter="!yamlData.editable"
-      @submit="saveResourceYaml"
+      :return-yaml="!!yamlData.group"
+      @submit="yamlData.group ? saveSchedulingYaml($event) : saveResourceYaml($event)"
       @cancel="yamlData.show = false"
     />
   </div>
@@ -215,8 +195,11 @@
 
 <script>
   import { k8sproxy } from '@/utils/api';
-  import { clusterGroupName, getAppGroupApi, getSchedulingGroup, groupPath, logicalGroupName, newBatchGroup, isBatchGroup } from '@/utils/appgroup';
+  import { clusterGroupName, getAppGroupApi, getSchedulingGroup, groupPath, logicalGroupName, newBatchGroup, isBatchGroup, GROUP_NAMESPACE_LABEL } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
+  import nodeSelect from '@/components/node/node-select.vue';
+  import jsyaml from 'js-yaml';
+  import { quantity } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
 
@@ -234,6 +217,8 @@
   // Keep the Kubernetes quantity intact, including decimal vs binary units.
   // A quantity without a suffix is bytes for memory/disk and bits/s for bandwidth.
   function quotaInput(key, raw = '', checked = false) {
+    // Kubernetes 可能把 1000 个 Pod 规范化为 1k，输入框统一显示实际个数。
+    if (key === 'pods' && raw !== '' && Number.isFinite(quantity(raw))) raw = String(quantity(raw));
     const units = quotaFields.find((field) => field.key === key)?.units;
     const match = String(raw).match(/^(\d+(?:\.\d+)?)([a-zA-Z]*)$/);
     const value = match ? match[1] : String(raw);
@@ -282,7 +267,7 @@
       tasks: { type: Array, default: () => [] },
     },
     emits: ['refresh', 'saved', 'deleted', 'log'],
-    components: { yamlDrawer },
+    components: { yamlDrawer, nodeSelect },
     data() {
       return {
         namespaceActive: '',
@@ -301,7 +286,7 @@
             quotaKeys.map((key) => [key, quotaInput(key)])
           ),
           splitBandwidth: false,
-          nodeLabels: [],
+          nodeLabels: {},
           tolerateNodes: false,
         },
       };
@@ -421,7 +406,7 @@
         const limits = group?.spec?.scheduling?.resourceLimits || {};
         return (limits.coveredResources || []).map((name) => ({
           name:
-            quotaFields.find((field) => field.key === name)?.label ||
+            name === 'egress-bandwidth' ? '上行带宽' : quotaFields.find((field) => field.key === name)?.label ||
             (name === 'ingress-bandwidth' ? '下行带宽' : name),
           limit: limits.resources?.[name] ?? '—',
           allocated: group?.status?.scheduling?.resources?.allocated?.[name] ?? '0',
@@ -433,6 +418,46 @@
       openYaml() {
         this.yamlData = { show: true, title: this.selectedName + ' YAML', data: this.currentGroup, editable: false };
       },
+      canEditScheduling() {
+        const group = this.currentGroup;
+        return this.permission.includes('app/jobgroups/edit') && isBatchGroup(group) &&
+          group.metadata.labels[GROUP_NAMESPACE_LABEL] === this.namespaceActive &&
+          group.metadata.name === clusterGroupName(this.namespaceActive, this.selectedName) &&
+          this.selectedName !== 'image-build' && !group.metadata.deletionTimestamp;
+      },
+      openSchedulingYaml() {
+        if (!this.canEditScheduling()) return;
+        this.yamlData = {
+          show: true, editable: true, group: this.currentGroup,
+          title: this.selectedName + ' 调度配置（spec.scheduling）',
+          data: this.currentGroup.spec?.scheduling || {},
+        };
+      },
+      async saveSchedulingYaml(text) {
+        const { group, editable } = this.yamlData;
+        if (!editable || !this.canEditScheduling() || !group?.metadata.uid || !group.metadata.resourceVersion ||
+            this.currentGroup.metadata.uid !== group.metadata.uid || group.metadata.name !== this.currentGroup.metadata.name) {
+          this.$message.error('分组已变化，请刷新后重试');
+          return;
+        }
+        let scheduling;
+        try {
+          scheduling = jsyaml.load(text, { schema: jsyaml.JSON_SCHEMA });
+          const keys = new Set(['resourceLimits', 'queueingStrategy', 'placementStrategy', 'nodeLabels', 'tolerations', ...Object.keys(this.yamlData.data)]);
+          if (!scheduling || typeof scheduling !== 'object' || Array.isArray(scheduling) ||
+              Object.keys(scheduling).some(key => !keys.has(key))) {
+            throw new Error('请仅填写 spec.scheduling 下的配置项');
+          }
+        } catch (error) {
+          this.$message.error(error.message);
+          return;
+        }
+        await k8sproxy.put(groupPath(this.namespaceActive, this.selectedName), {
+          ...group, spec: { ...group.spec, scheduling },
+        });
+        this.yamlData.show = false;
+        this.$emit('refresh');
+      },
       editGroup(group) {
         const limits = group?.spec?.scheduling?.resourceLimits || {};
         const values = { ...(limits.resources || {}) };
@@ -443,8 +468,7 @@
         }
         const splitBandwidth =
           covered.includes('ingress-bandwidth') !== covered.includes('egress-bandwidth') ||
-          (values['ingress-bandwidth'] !== undefined &&
-            values['ingress-bandwidth'] !== values['egress-bandwidth']);
+          values['ingress-bandwidth'] !== values['egress-bandwidth'];
         this.form = {
           show: true,
           exists: Boolean(group),
@@ -455,9 +479,7 @@
           placementStrategy: group?.spec?.scheduling?.placementStrategy || 'binpack',
           quotas,
           splitBandwidth,
-          nodeLabels: Object.entries(group?.spec?.scheduling?.nodeLabels || {}).map(
-            ([key, value]) => ({ key, value })
-          ),
+          nodeLabels: { ...group?.spec?.scheduling?.nodeLabels },
           tolerateNodes: missingNodeTolerations(group?.spec?.scheduling?.tolerations || []).length === 0,
         };
       },
@@ -488,41 +510,31 @@
           const row = this.form.quotas[key];
           if (key === 'ingress-bandwidth' && !this.form.splitBandwidth)
             continue;
-          if (!row.checked) {
-            covered.delete(key);
-            continue;
-          }
+          if (row.checked) covered.add(key);
+          else covered.delete(key);
           const suffix = ['核', 'B'].includes(row.unit) ? '' : row.unit;
-          const quantity = row.value + suffix;
-          if (!covered.has(key) || quantity !== String(values[key] ?? '') || !row.value) {
-            if (!/^\d+(\.\d+)?$/.test(row.value) || Number(row.value) <= 0) {
-              this.$message.error('请填写大于 0 的配额值');
-              return;
-            }
-            values[key] = quantity;
+          const input = row.value + suffix;
+          const changed = input !== String(values[key] ?? '');
+          // 未选中的合法输入也要保存。禁用空输入时不清空已有值。
+          if (!row.checked && (!row.value || !changed)) continue;
+          if (key === 'pods' && (!/^\d+$/.test(row.value) || Number(row.value) < 1 || !Number.isSafeInteger(Number(row.value)))) {
+            if (!row.checked) continue;
+            this.$message.error('并发数必须为正整数');
+            return;
           }
-          covered.add(key);
+          if (!changed && row.value && quantity(input) > 0) continue;
+          if (!/^\d+(\.\d+)?$/.test(row.value) || !Number.isFinite(Number(row.value)) || Number(row.value) <= 0) {
+            if (!row.checked) continue;
+            this.$message.error('请填写大于 0 的配额值');
+            return;
+          }
+          values[key] = input;
         }
         if (!this.form.splitBandwidth) {
-          if (covered.has('egress-bandwidth')) {
-            values['ingress-bandwidth'] = values['egress-bandwidth'];
-            covered.add('ingress-bandwidth');
-          } else {
-            covered.delete('ingress-bandwidth');
-          }
-        }
-        const nodeLabels = Object.fromEntries(
-          this.form.nodeLabels.map((item) => [
-            item.key.trim(),
-            item.value.trim(),
-          ])
-        );
-        if (
-          this.form.nodeLabels.some((item) => !item.key.trim()) ||
-          Object.keys(nodeLabels).length !== this.form.nodeLabels.length
-        ) {
-          this.$message.error('节点标签键不能为空或重复');
-          return;
+          if (covered.has('egress-bandwidth')) covered.add('ingress-bandwidth');
+          else covered.delete('ingress-bandwidth');
+          if (values['egress-bandwidth'] === undefined) delete values['ingress-bandwidth'];
+          else values['ingress-bandwidth'] = values['egress-bandwidth'];
         }
         const path = getAppGroupApi();
         const group = old
@@ -536,7 +548,7 @@
             : 'Disabled',
           placementStrategy: this.form.placementStrategy,
           resourceLimits: { coveredResources: [...covered], resources: values },
-          nodeLabels,
+          nodeLabels: { ...this.form.nodeLabels },
         };
         // 只在切换开关时增删对应规则，保留原有顺序和 tolerationSeconds。
         const tolerations = group.spec.scheduling.tolerations || [];
@@ -629,16 +641,18 @@
   }
   .quota-row {
     display: grid;
-    grid-template-columns: 110px minmax(0, 1fr) 90px;
+    grid-template-columns: 110px minmax(0, 1fr) 90px 96px;
     align-items: center;
     gap: 8px;
     width: 100%;
   }
-  .label-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr auto;
-    gap: 8px;
-    width: 100%;
+  @media (max-width: 600px) {
+    .quota-row {
+      grid-template-columns: 100px minmax(0, 1fr) 76px;
+    }
+    .quota-row > :nth-child(4) {
+      grid-column: 2 / -1;
+    }
   }
   @media (max-width: 800px) {
     .summary {

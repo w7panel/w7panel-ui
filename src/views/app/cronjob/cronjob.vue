@@ -48,7 +48,7 @@
                 <template #columns>
                     <a-table-column title="任务名称">
                         <template #cell="{record}">
-                            <span class="point" :class="record.status_class"></span>
+                            <span class="point" :class="record.status_class" :title="record.status_text"></span>
                             <a-link :title="record.type === 'jobs' ? '查看日志' : '查看执行记录'" @click="showHis(record)">{{record.title || record.name}}</a-link>
                             <div v-if="record.title && record.title !== record.name" class="subtext">{{record.name}}</div>
                         </template>
@@ -58,14 +58,14 @@
                         <a-table-column title="执行周期" data-index="schedule_txt" />
                         <a-table-column title="上次执行时间" data-index="last_schedule" />
                         <a-table-column title="创建时间" data-index="create" />
-                        <a-table-column title="开启">
+                        <a-table-column title="状态">
                             <template #cell="{record}">
                                 <a-switch :model-value="!record.suspend" :disabled="record.readOnly || !permission.includes('app/cronjob/edit')" @change="value=>changeSuspend(record,!value)" />
                             </template>
                         </a-table-column>
                     </template>
                     <template v-else>
-                        <a-table-column title="状态" data-index="status_text" />
+                        <a-table-column title="状态"><template #cell>-</template></a-table-column>
                         <a-table-column title="执行时间" data-index="startTime" />
                         <a-table-column title="执行时长" data-index="duration" />
                     </template>
@@ -81,7 +81,7 @@
                                         <icon-play-arrow v-else />
                                     </i>
                                 </a-tooltip>
-                                <a-tooltip v-if="permission.includes('app/cronjob/edit')" content="编辑">
+                                <a-tooltip v-if="permission.includes('app/cronjob/edit')" :content="record.type === 'jobs' ? '编辑并重新执行' : '编辑'">
                                     <i class="opt-icon" @click="toEdit(record)"><icon-edit /></i>
                                 </a-tooltip>
                                 <a-popconfirm v-if="permission.includes('app/cronjob/delete')" content="确认要删除该任务吗？" @ok="toDelete(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
@@ -99,7 +99,7 @@
         <job-log :show="jobLogModal.show" mode="modal" title="执行记录" :job-list="jobLogModal.jobList" :job-name="jobLogModal.jobName"
             :show-tabs="jobLogModal.showTabs" :installation="jobLogModal.installation" :namespace="jobLogModal.namespace || namespaceActive" :tail-lines="100" @close="closeJobLog" />
         <cronjob-drawer v-if="currentGroup && selectedName !== 'image-build'" :show="form.show" :id="form.id" :uid="form.uid" :type="form.type"
-            :group="selectedName" :placement-strategy="currentGroup.spec?.scheduling?.placementStrategy || 'binpack'" @close="closeForm" />
+            :group="selectedName" :scheduling="currentGroup.spec?.scheduling" :placement-strategy="currentGroup.spec?.scheduling?.placementStrategy || 'binpack'" @close="closeForm" />
         <yaml-drawer :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" :disabled="!permission.includes('app/cronjob/edit')"
             :nofooter="!permission.includes('app/cronjob/edit')" @submit="yamlData.submit" @cancel="yamlData.show=false" />
     </div>
