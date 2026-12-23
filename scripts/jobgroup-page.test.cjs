@@ -2,7 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const groupsApi = require('../src/utils/appgroup.ts');
-const { quantity } = require('../src/utils/app-overview.mjs');
+const quotaApi = require('../src/utils/resource-quota.mjs');
+const { quantity } = quotaApi;
 
 const page = fs.readFileSync('src/views/app/cronjob/jobgroup.vue', 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -17,7 +18,7 @@ const api = {
   get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/group-name': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'quantity', 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, quantity, () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaForm', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];

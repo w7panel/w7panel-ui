@@ -249,6 +249,17 @@ test('Seller entry loads the actual MicroApp by full group name without reading 
   }
 });
 
+test('overview tab and cached group follow the instance title after editing', () => {
+  const { ctx } = harness({ routeName: 'group-helm-detail' });
+  const group = { metadata: { name: 'team.shop' }, spec: { install: { isHelm: true }, addon: { title: '商城' } } };
+  ctx.resolvedGroup = { groupName: 'team.shop', namespace: 'team' };
+  ctx.applyGroupInfo(group);
+  assert.equal(ctx.applist[0].title, '商城 资源概览');
+  ctx.applyGroupInfo({ ...group, spec: { ...group.spec, info: { title: '我的商城' } } });
+  assert.equal(ctx.applist[0].title, '我的商城 资源概览');
+  assert.equal(ctx.resolvedGroup.resource.spec.info.title, '我的商城');
+});
+
 test('cluster Helm detail reads the namespace label and uses the full group name for MicroApp selectors', async () => {
   const namespace = 'k3k-admin';
   const release = 'seller-demo-94d075a67043';
