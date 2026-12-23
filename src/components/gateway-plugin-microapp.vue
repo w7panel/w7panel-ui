@@ -88,8 +88,7 @@ export default {
             const identifie = item?.metadata?.labels?.['w7panel.com/identifie'] || '';
             const version = item?.metadata?.labels?.['w7panel.com/version'] || '';
             const microappName = item?.metadata?.name || '';
-            const appgroup = item?.metadata?.labels?.['w7panel.com/group-name'] || microappName;
-            const releaseName = appgroup;
+            const appgroup = item?.metadata?.labels?.['w7panel.com/group-name'] || '';
             const namespace = item?.metadata?.namespace || '';
 
             let frontendUrl = String(spec.frontendUrl || '').replace(/\/index\.html$/, '/');
@@ -110,7 +109,7 @@ export default {
                 const runtimeBindings = spec?.bindings || [];
                 if(identifie){
                     const status = await panelApi.get(`/static/${identifie}/status`, {
-                        params: { version, releaseName },
+                        params: { version, groupName: appgroup, namespace },
                         noAlert: true,
                     });
                     if(status?.data?.status === 'download_success' || status?.data?.status === 'downloading'){
@@ -118,13 +117,13 @@ export default {
                     }
                     if(status?.data?.status === 'no_download'){
                         frontendUrl = status?.data?.proxyUrl || frontendUrl;
-                        panelApi.post(`/static/${namespace}/download/${releaseName}`, null, { noAlert: true }).catch(()=>{});
+                        panelApi.post(`/static/${namespace}/download/${appgroup}`, null, { noAlert: true }).catch(()=>{});
                     }
                 }
 
                 const [consoleInfo, frontProps] = await Promise.all([
                     panelApi.get('/auth/console/info', { noAlert: true }).then(res=>res?.data || {}).catch(()=>({})),
-                    loadWujieSystemProps(panelApi, { name: microappName, appgroup }),
+                    loadWujieSystemProps(panelApi, { name: microappName, namespace, appgroup }),
                 ]);
 
                 const backendUrl = spec?.backendUrl || '';
@@ -149,7 +148,7 @@ export default {
                     ?? true;
                 const configScope = this.contextProps?.configScope === 'rule' ? 'rule' : 'global';
                 const getAppLicenseInfo = createAppLicenseInfoGetter({
-                    currentAppgroup: appgroup,
+                    currentAppgroup: appgroup, namespace,
                 });
                 const validateApp = createAppValidator(getAppLicenseInfo);
                 const isArtifactMenu = runtimeBindings.some(binding=>binding.name === 'other'

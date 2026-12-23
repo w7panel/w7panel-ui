@@ -579,13 +579,15 @@
         <!-- yaml -->
         <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
         <!-- 策略 -->
-        <domain-strategy ref="domainstrategy" :show="strategy.show" :data="strategy.data" :multiple="strategy.multiple" :hideRewrite="true" @submit="strategy.submit" @refresh="getList()" @cancel="strategy.show=false;"></domain-strategy>
+        <domain-strategy ref="domainstrategy" :namespace="namespaceActive" :show="strategy.show" :data="strategy.data" :multiple="strategy.multiple" :hideRewrite="true" @submit="strategy.submit" @refresh="getList()" @cancel="strategy.show=false;"></domain-strategy>
         <gateway-plugin-config :show="pluginConfig.show" :plugin="pluginConfig.plugin" :microapp="pluginConfig.microapp" :ingress="pluginConfig.ingress" scope="rule" @close="pluginConfig.show=false" />
         <!-- 证书 -->
         <domain-cert ref="domainCert" :data-list="dataList" :domain-list="list" @success="getList(patchApp)"></domain-cert>
         <!-- 灰度发布 -->
         <domain-gray-release
             ref="grayrelease"
+            :namespace="namespaceActive"
+            :group-name="groupIdentity?.groupName"
             :show="grayRelease.show"
             :appList="serviceList"
             :appPorts="appPorts"
@@ -615,7 +617,7 @@
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupTitle, groupPath, groupListPath } from '@/utils/appgroup';
+import { getAppGroupTitle, getAppGroupApi, groupListPath, listGroupIngresses, listIngressServices } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 
@@ -646,6 +648,7 @@ const type3Backend = {
 }
 
 export default {
+    props: {groupIdentity: Object},
     data(){
         return {
             whiteList: [],
@@ -749,7 +752,7 @@ export default {
     async created(){
         this.debug = getUserInfo()?.['w7.cc/debug']=='true';
         this.inRvproxy = this.$route.name == 'gateway-rvproxy-domain';
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.groupIdentity?.namespace || useNamespaceStore().namespace;
         this.loadDirectApps();
         this.refreshGroup();
         this.getList();
@@ -786,7 +789,7 @@ export default {
             return !!this.serviceList?.length;
         },
         currentDirectApp(){
-            const name = this.$route.params?.group || '';
+            const name = this.groupIdentity?.groupName || '';
             const current = this.directApps.find(item=>item.name==name);
             if(current){ return current; }
             return {
@@ -828,7 +831,7 @@ export default {
                 const response = await k8sproxy.get(`${WASM_PLUGIN_API}/${pluginName}`, { loading: true });
                 const plugin = response.data;
                 const group = getResourceGroupName(plugin);
-                const microapps = await loadResourcesByGroupNames(k8sproxy, MICROAPP_API, [group], true);
+                const microapps = await loadResourcesByGroupNames(k8sproxy, MICROAPP_API, [group]);
                 const microapp = resolvePluginMicroapp(plugin, microapps);
                 if(!microapp){
                     this.$message.warning(`${title} 插件配置前端未安装`);
@@ -978,12 +981,14 @@ export default {
         },
         testFileCache(){
             if(this.inRvproxy){return}
-            let group = this.$route.params.group;
-            k8sproxy.get('/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps/'+group,{noAlert:true}).then(res=>{
-                if(!res?.data){return Promise.reject();}
+            const group = this.groupIdentity.groupName;
+            const api = '/apis/w7panel.com/v1alpha1/namespaces/'+ this.namespaceActive +'/microapps';
+            loadResourcesByGroupNames(k8sproxy, api, [group]).then(items=>{
+                const item = items.find(item=>!item.metadata.deletionTimestamp && item.spec?.config?.props?.OAUTH_TOKEN);
+                if(!item) return;
                 this.fileCache.exist = true;
-                this.fileCache.backendUrl = res.data?.spec?.backendUrl;
-                this.fileCache.token = res.data?.spec?.config?.props?.OAUTH_TOKEN;
+                this.fileCache.backendUrl = item.spec.backendUrl;
+                this.fileCache.token = item.spec.config.props.OAUTH_TOKEN;
             });
         },
         createShortUuid(){
@@ -995,13 +1000,14 @@ export default {
         },
         async loadGroupServices(group, appGroup = this.groupData){
             if(!group){return []}
-            const response = await panelApi.get(`/namespaces/${encodeURIComponent(this.namespaceActive)}/appgroups/${encodeURIComponent(group)}/services`);
+            const services = await listIngressServices(panelApi, this.namespaceActive, group);
             const workloads = filterAppGroupWorkloadItems(appGroup?.status?.runtime?.items || []);
-            return (response.data?.data || response.data || []).map(item=>{
-                const name = item.metadata.name;
+            return services.map(item=>{
+                const {name, namespace = this.namespaceActive} = item.metadata;
                 const workload = workloads.find(workload=>
-                    workload.name==name || item.metadata.ownerReferences?.some(owner=>owner.name==workload.name)
-                    || item.spec?.selector?.app==workload.name
+                    (workload.namespace || this.namespaceActive) === namespace &&
+                    (workload.name==name || item.metadata.ownerReferences?.some(owner=>owner.name==workload.name)
+                        || item.spec?.selector?.app==workload.name)
                 );
                 const chineseName = item.metadata.annotations?.title || workload?.title || '';
                 return {
@@ -1155,7 +1161,7 @@ export default {
                     find.auto_ssl = this.formcard.auto_ssl;
                 }
                 
-                return k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group),
+                return k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName),
                     {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}},
                 )
@@ -1169,7 +1175,7 @@ export default {
         },
         refreshGroup(){
             if(this.inRvproxy){return;}
-            return k8sproxy.get(groupPath(this.namespaceActive, this.$route.params.group)).then(res=>{
+            return k8sproxy.get(getAppGroupApi(this.groupIdentity.groupName)).then(res=>{
                 this.groupData = res?.data;
                 this.appList = filterAppGroupWorkloadItems(res.data?.status?.runtime?.items || []).map(i=>{
                     return {
@@ -1247,7 +1253,7 @@ export default {
             if(this.inRvproxy){return}
             this.domainForm.loading = true;
             try{
-                this.serviceList = await this.loadGroupServices(this.$route.params.group);
+                this.serviceList = await this.loadGroupServices(this.groupIdentity.groupName);
                 this.appPorts = Object.fromEntries(this.serviceList.map(item=>[item.name,item.ports]));
                 this.getTitleByName();
             }catch{
@@ -1317,29 +1323,6 @@ export default {
             })
         },
         // 获取域名列表
-        getAppGroupIngressNames(){
-            return (this.groupData?.status?.runtime?.items || [])
-                .filter(i=>i?.kind=='Ingress' && i?.name)
-                .map(i=>i.name);
-        },
-        mergeIngressList(data, extra){
-            let map = {};
-            [...(data || []), ...(extra || [])].forEach(item=>{
-                if(item?.metadata?.name){
-                    map[item.metadata.name] = item;
-                }
-            })
-            return Object.values(map);
-        },
-        fetchAppGroupItemIngresses(data){
-            let exists = new Set((data || []).map(i=>i?.metadata?.name).filter(Boolean));
-            let names = this.getAppGroupIngressNames().filter(name=>!exists.has(name));
-            return Promise.all(names.map(name=>{
-                return k8sproxy.get('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses/'+name, {noAlert:true, loading:true})
-                    .then(res=>res?.data)
-                    .catch(()=>null);
-            })).then(list=>list.filter(Boolean));
-        },
         getList(callback){
 
             k8sproxy.get(groupListPath(this.namespaceActive),{loading:true}).then(async res=>{
@@ -1348,14 +1331,14 @@ export default {
                 let list = (res?.data?.items || []);
                 list.map(item=>{
                     allGroup.push({
-                        name: logicalGroupName(item),
+                        name: item.metadata.name,
                         title: getAppGroupTitle(item),
                     })
-                    allAppList[logicalGroupName(item)] = [];
+                    allAppList[item.metadata.name] = [];
                 })
                 if(this.inRvproxy){
                     await Promise.all(allGroup.map(async group=>{
-                        const services = await this.loadGroupServices(group.name, list.find(item=>logicalGroupName(item)==group.name));
+                        const services = await this.loadGroupServices(group.name, list.find(item=>item.metadata.name==group.name));
                         allAppList[group.name] = services;
                         this.allAppPorts[group.name] = Object.fromEntries(services.map(service=>[service.name,service.ports]));
                     }));
@@ -1363,7 +1346,7 @@ export default {
                 this.allGroup = allGroup;
                 this.allAppList = allAppList;
                 if(!this.inRvproxy){
-                    let group = list.find(i=>i?.metadata?.name==this.$route.params?.group);
+                    let group = list.find(i=>i?.metadata?.name==this.groupIdentity.groupName);
                     if(group){
                         this.groupData = group;
                         this.appList = filterAppGroupWorkloadItems(group?.status?.runtime?.items || []).map(i=>{
@@ -1385,7 +1368,6 @@ export default {
                         this.getListData(domains.filter(domain => sr.some(registry => matchesRvProxyRegistry(domain, registry))), callback);
                     });
                 }else{
-                    let search = 'group=' + this.$route.params?.group;
                     this.agents = [];
                     k8sproxy.get(rvProxyPath(this.namespaceActive), {loading:true}).then(res=>{
                         let list = res?.data?.items || [];
@@ -1399,12 +1381,8 @@ export default {
                             }
                         })
                     }).finally(()=>{
-                        k8sproxy.get('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses?labelSelector='+search, {loading:true}).then(res=>{
-                            let data = res?.data?.items || [];
-                            this.fetchAppGroupItemIngresses(data).then(extra=>{
-                                this.getListData(this.mergeIngressList(data, extra),callback);
-                            })
-                        });
+                        listGroupIngresses(k8sproxy, this.namespaceActive, this.groupIdentity.groupName, this.groupData?.status?.runtime?.items)
+                            .then(data=>this.getListData(data, callback));
                     })
                 }
             })
@@ -1720,7 +1698,7 @@ export default {
                 return;
             }
             
-            k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group), {
+            k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName), {
                 metadata: { annotations: {'w7panel.com/domains': arr} }
             }, {
                 headers: {'Content-Type': 'application/merge-patch+json'}
@@ -1886,7 +1864,7 @@ export default {
                     if(this.domainForm.is_default){
                         let domain = (this.domainForm.auto_ssl?'https://':'http://') + fullDomain;
                         try{
-                            await k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group), {
+                            await k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName), {
                                 metadata: {
                                     annotations: { 'w7panel.com/default-domain': domain }
                                 }
@@ -1946,7 +1924,7 @@ export default {
                             find.host = fullDomain;
                             find.auto_ssl = this.domainForm.auto_ssl;
                             
-                            k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group),
+                            k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName),
                                 {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                                 {headers: {'Content-Type': 'application/merge-patch+json'}},
                             ).then(res=>{
@@ -1986,7 +1964,8 @@ export default {
                             labels: {
                                 'higress.io/resource-definer': 'higress',
                                 app: this.inRvproxy? '' : this.$route.params.id,
-                                group: this.inRvproxy? '' : this.$route.params.group,
+                                group: this.inRvproxy? '' : this.groupIdentity.groupName,
+                                ...(!this.inRvproxy && {'w7panel.com/group-name': this.groupIdentity.groupName}),
                             },
                         },
                         spec: {
@@ -2443,7 +2422,7 @@ export default {
 
                 this.ingressDomains.splice(this.ingressDomains.findIndex(i=>i.ing_name==row.name),1);
 
-                return k8sproxy.patch(groupPath(this.namespaceActive, this.$route.params.group),
+                return k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName),
                     {metadata:{annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}}
                 ).then(res=>{

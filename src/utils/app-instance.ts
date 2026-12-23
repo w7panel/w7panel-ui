@@ -6,12 +6,18 @@ export function applicationDialogURL(data: any, token = '') {
  return `/dialog/appgroup/${encodeURIComponent(data.appgroup)}/micro?${query}`;
 }
 
-// Application URLs without an explicit namespace always address the default space.
+function validNamespace(value: unknown): value is string {
+ return typeof value === 'string' && /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(value) && value.length <= 63;
+}
+
 export function applicationRouteNamespace(to: any) {
  const group = to?.params?.group;
  if (!group) return '';
- const value = to.query?.namespace === undefined ? 'default' : to.query.namespace;
- return typeof value === 'string' && /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(value) && value.length <= 63 ? value : '';
+ const value = to.query?.namespace;
+ if (value !== undefined) return validNamespace(value) ? value : '';
+ if (to.path?.startsWith('/app/appgroup/')) return '';
+ if (to.name === 'topapp-micro' || to.name === 'topapp-direct') return '';
+ return 'default';
 }
 
 export function namespaceMicroAppBackend(backend: string, namespace: string) {

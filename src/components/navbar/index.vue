@@ -23,8 +23,8 @@
                     </template>
                     <a-menu-item
                         v-for="item in topApps"
-                        :key="item.name"
-                        @click="handleTopAppClick(item.name)"
+                        :key="item.appGroupName"
+                        @click="handleTopAppClick(item.appGroupName)"
                     >
                         {{ item.title }}
                     </a-menu-item>
@@ -209,7 +209,7 @@ const selkeys = computed(() => {
             return [];
         }
         const activeTopApp = findTopAppByRouteGroup(topApps.value, routeGroup);
-        return [activeTopApp?.name || routeGroup];
+        return [activeTopApp?.appGroupName || routeGroup];
     }
 
     return [];
@@ -307,7 +307,7 @@ const getMenutop = () => {
     appStore.setTopAppsLoading(true);
     panelApi.get('/microapp/top').then((res) => {
         const items = res.data?.items || [];
-        appStore.setTopApps(items.map(mapTopAppResourceToMenuItem));
+        appStore.setTopApps(items.map(mapTopAppResourceToMenuItem).filter(item => item.appGroupName));
     }).finally(() => {
         appStore.setTopAppsLoading(false);
     });

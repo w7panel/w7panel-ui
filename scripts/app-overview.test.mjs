@@ -330,6 +330,7 @@ function installFixture() {
     ];
     const record = {
         metadata: { name: ref.name, namespace: ref.namespace, uid: ref.uid, resourceVersion: '98' },
+        status: { appGroup: { name: group.metadata.name, namespace: ref.namespace } },
         spec: { releaseName: 'store', installOptions: [
             { identifie: 'seller', envkv: [{name:'PORT', value:'8080'}] },
             { identifie: 'Seller_API', domainGroups: [{param:'HOST'}], envkv: [
@@ -456,23 +457,37 @@ test('startup editor hides _RELEASE_NAME suffixes without shifting Install patch
     ]);
 });
 
-test('legacy release lookup and missing Install envkv allow a declared default to be overridden', async () => {
+test('legacy same-name lookup and missing Install envkv allow a declared default to be overridden', async () => {
     const { row, group, client, calls, record } = installFixture();
     group.metadata.annotations = {};
-    record.metadata.name = 'store';
+    record.metadata.name = group.metadata.name;
     record.spec.installOptions = [{identifie:'seller-api'}];
     const config = await loadInstallConfig(client, group, row);
-    assert.equal(calls[0].path, '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store');
+    assert.equal(calls[0].path, '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/team.store');
     assert.equal(config.fields[0].value, '80');
     config.fields[0].value = '81';
     await saveInstallConfig(client, config);
     assert.deepEqual(calls[1].body.at(-1), {op:'add',path:'/spec/installOptions/0/envkv',value:[{name:'PORT',value:'81'}]});
 });
 
+test('Install configuration follows the exact group receipt even if the requested release differs', async () => {
+    const { group, record, row, client } = installFixture();
+    group.metadata.name = 'custom.app.v2';
+    record.status.appGroup.name = group.metadata.name;
+    record.spec.releaseName = 'requested';
+    assert.equal((await loadLifecycle(client, group)).configurable, true);
+    assert.equal((await loadInstallConfig(client, group, row)).module, 'Seller_API');
+    record.status.appGroup.name = 'app.v2';
+    assert.equal(await loadLifecycle(client, group), null);
+    await assert.rejects(loadInstallConfig(client, group, row), /不匹配/);
+});
+
 test('missing, ambiguous or stale Install records never fall back to a workload patch', async () => {
     for (const modify of [
         f => { f.record.metadata.uid = 'other'; },
-        f => { f.record.spec.releaseName = 'other'; },
+        f => { f.record.status.appGroup.name = 'other'; },
+        f => { f.record.status.appGroup.namespace = 'other'; },
+        f => { delete f.record.status; },
         f => { f.record.metadata.namespace = 'other'; },
         f => { f.group.metadata.annotations['w7panel.com/addon-record'] = '{"resource":"bootstrapinstalls"}'; },
         f => { f.record.spec.installOptions[0].identifie = 'seller-api'; },
@@ -522,7 +537,7 @@ test('runtime namespaces disambiguate same-name workloads without creating a loc
 test('Helm child without panel labels edits its own Install option in both dialogs', async () => {
     const {row, group, record, client, calls} = installFixture();
     group.spec.identifie = record.spec.releaseName = 'w7-zpkv2';
-    group.metadata.name = 'team.w7-zpkv2';
+    record.status.appGroup.name = group.metadata.name = 'team.w7-zpkv2';
     record.spec.installOptions[0].identifie = 'w7-zpkv2';
     record.spec.installOptions[1].identifie = 'w7-zpkdocument';
     row.name = row.app.metadata.name = 'w7-zpkdocument';
@@ -606,7 +621,7 @@ async function overviewFixture(auth = {}) {
             requests.push(path);
             if (path === groupPath) return {data:group};
             if (path === workloadPath) return {data:app};
-            if (path === '/api/v1/namespaces/team/services') return {data:{items:[]}};
+            if (path === '/apis/w7panel.com/v1alpha1/namespaces/team/microapps') return {data:{items:[]}};
             throw new Error(path);
         },
         async patch(path, body) {
@@ -614,7 +629,14 @@ async function overviewFixture(auth = {}) {
             return {data:{...group,spec:{...group.spec,...body.spec}}};
         },
     };
-    const panelApi = {async get(path, opts) { requests.push([path,opts.params.namespace]); return {data:{manifest:''}}; }};
+    const panelApi = {async get(path, opts) {
+        if (path.endsWith('/services')) {
+            requests.push([path]);
+            return {data:[]};
+        }
+        requests.push([path,opts.params.namespace]);
+        return {data:{manifest:''}};
+    }};
     const deps = {
         vue:{defineAsyncComponent:()=>({})}, '@/utils/appgroup':groupApi, '@/utils/auth':{getK8sinfo:()=>auth},
         '@/utils/app-overview.mjs':overview, '@/utils/api':{k8sproxy,panelApi},
@@ -630,11 +652,12 @@ async function overviewFixture(auth = {}) {
     const ctx = {
         ...component.methods, request:0, tab:'resources', editable:false,
         $modal:{confirm(dialog) { ctx.dialog = dialog; }},
-        $route:{params:{group:'store'}, query:{namespace:'team'}},
+        $route:{params:{group:'team.store'}, query:{}},
+        groupIdentity: groupApi.appGroupIdentity(group,group.metadata.name),
         $router:{push:r=>routes.push(r)}, $message:{success(){},error(msg){ctx.error = msg;}}, $emit:(...args)=>events.push(args),
     };
     for (const [name,get] of Object.entries(component.computed)) Object.defineProperty(ctx,name,{get});
-    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy};
+    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi};
 }
 
 test('group quota editor converts units and merges only edited Install limits, including explicit clears', async () => {
@@ -737,6 +760,7 @@ function bootstrapFixture(group) {
     group.metadata.annotations = {'w7panel.com/addon-record':JSON.stringify(ref)};
     return {
         metadata:{name:ref.name,uid:ref.uid,resourceVersion:'33'},
+        status:{appGroup:{name:group.metadata.name, namespace:'team'}},
         spec:{enabled:false,target:{namespace:'team',releaseName:'store'},scheduling:{resourceLimits:{resources:{cpu:'2'}}}},
     };
 }
@@ -794,7 +818,7 @@ test('bootstrap default namespace, resolved release and CRD pruning are checked'
 test('a stale or unreadable declaration cannot redirect a quota write to AppGroup', async () => {
     for (const change of [
         r=>r.metadata.uid='replacement', r=>r.metadata.deletionTimestamp='now', r=>r.metadata.resourceVersion='',
-        r=>r.spec.target.namespace='other', r=>r.spec.target.releaseName='other', r=>r.status={appGroup:{name:'team.other'}},
+        r=>r.spec.target.namespace='other', r=>delete r.status, r=>r.status={appGroup:{name:'team.other'}},
         r=>r.metadata.namespace='team',
         ()=>{throw {response:{status:404}};}, ()=>{throw {response:{status:403}};}, ()=>{throw new Error('offline');},
     ]) {
@@ -815,7 +839,7 @@ test('a stale or unreadable declaration cannot redirect a quota write to AppGrou
 function legacyQuotaClient(proxy, installs=[], bootstrap=[]) {
     const get=proxy.get;
     proxy.get=async path=>{
-        if (path.endsWith('/installs/store')) throw {response:{status:404}};
+        if (path.endsWith('/installs/team.store')) throw {response:{status:404}};
         if (path.endsWith('/namespaces/team/installs')) return {data:{items:installs}};
         if (path.endsWith('/bootstrapinstalls')) return {data:{items:bootstrap}};
         return get(path);
@@ -947,57 +971,76 @@ test('overview loads and edits the cluster group, keeps the release namespace an
     const {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath} = await overviewFixture();
     await ctx.load();
     assert.equal(ctx.warning, '');
-    assert.deepEqual(requests, [groupPath, ['/helm/releases/store','team'], '/api/v1/namespaces/team/services', workloadPath,
-        '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store']);
+    assert.deepEqual(requests, [groupPath, ['/helm/releases/store','team'],
+        ['/namespaces/team/appgroups/team.store/services'], '/apis/w7panel.com/v1alpha1/namespaces/team/microapps', workloadPath,
+        '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/team.store']);
     assert.equal(ctx.info.当前版本, '1.0');
     assert.equal(ctx.info.目标版本, '2.0');
     assert.equal(ctx.info.应用标题, '商店');
     assert.equal(ctx.apps[0].app, app);
     ctx.navigate(ctx.apps[0], 'files');
-    assert.deepEqual(routes[0].query, {namespace:'team',resourceNamespace:'worker-space'});
+    assert.deepEqual(routes[0].query, {resourceNamespace:'worker-space'});
+    assert.equal(routes[0].params.group, 'team.store');
     ctx.openInfo();
     ctx.editInfo.title = '新标题';
     await ctx.saveInfo();
     assert.deepEqual(patches, [{path:groupPath, body:{metadata:{resourceVersion:'11',uid:'g-id'},spec:{info:{title:'新标题'}}}}]);
     assert.equal(events[0][0], 'group-info-saved');
     assert.equal(events[0][1].spec.info.title, '新标题');
+    app.metadata.labels = {'w7panel.com/group-name':'team.store'};
+    app.metadata.annotations['meta.helm.sh/release-name'] = 'different';
+    await ctx.load();
+    assert.equal(ctx.apps[0].app, app);
+    app.metadata.labels['w7panel.com/group-name'] = 'store';
+    await ctx.load();
+    assert.equal(ctx.apps[0].app, null);
+    app.metadata.labels['w7panel.com/group-name'] = 'team.store';
     app.metadata.annotations['meta.helm.sh/release-namespace'] = 'someone-else';
     await ctx.load();
     assert.equal(ctx.apps[0].app, null);
-    ctx.$route.query.namespace = 'default';
-    assert.equal(ctx.groupPath, '/apis/w7panel.com/v1alpha1/appgroups/store');
 });
 
-test('a release starting with its namespace retains its full logical name', async () => {
-    const {ctx} = await overviewFixture();
-    ctx.$route.params.group = 'team.store';
-    assert.equal(ctx.group, 'team.store');
-    assert.equal(ctx.groupPath, '/apis/w7panel.com/v1alpha1/appgroups/team.team.store');
-});
-
-test('a legacy overview route uses the new AppGroup path and unprefixed release', async () => {
-    const {ctx, requests, groupPath, k8sproxy} = await overviewFixture();
-    ctx.$route.params.group = 'w7ns.team.store';
+test('overview uses live group membership for Services and MicroApps, including Helm lists', async () => {
+    const {ctx, panelApi, k8sproxy} = await overviewFixture();
+    const labels = {'w7panel.com/group-name':'team.store'};
+    const web = {metadata:{name:'web',namespace:'shared',labels,uid:'web-1'}};
+    const menu = {metadata:{name:'ui',namespace:'team',labels,uid:'ui-1'}};
+    const manifest = JSON.stringify({kind:'List',items:[
+        {apiVersion:'v1',kind:'Service',metadata:{name:'old-svc'}},
+        {apiVersion:'w7panel.com/v1alpha1',kind:'MicroApp',metadata:{name:'old-menu'}},
+        {apiVersion:'v1',kind:'ConfigMap',metadata:{name:'config'}},
+    ]});
+    panelApi.get = async path => path === '/namespaces/team/appgroups/team.store/services'
+        ? {data:{data:[web]}} : {data:{manifest}};
     const get = k8sproxy.get;
     let selector;
-    k8sproxy.get = async (path, options) => {
-        if (path.endsWith('/services')) selector = options.params.labelSelector;
-        return get(path);
+    k8sproxy.get = async (path, opts) => {
+        if (!path.endsWith('/microapps')) return get(path);
+        selector = opts.params.labelSelector;
+        return {data:{items:[menu,{metadata:{name:'store'}},{metadata:{name:'old-menu',labels:{'w7panel.com/group-name':'other'}}}]}};
     };
     await ctx.load();
-    assert.equal(requests[0], groupPath);
-    assert.deepEqual(requests[1], ['/helm/releases/store','team']);
-    assert.equal(selector, 'w7panel.com/group-name=store');
-    assert.equal(ctx.warning, '');
+    assert.equal(selector, 'w7panel.com/group-name=team.store');
+    assert.deepEqual(ctx.resources.map(r => r.namespace + '/' + r.name), ['worker-space/api','team/config','shared/web','team/ui']);
+    assert.equal(ctx.release.manifest, manifest);
+    ctx.apis = {core:{v1:{Service:{resource:'services',scope:'Namespaced'}}}};
+    ctx.$message.warning = msg => { ctx.warning = msg; };
+    k8sproxy.get = async () => ({data:{metadata:{...web.metadata,uid:'replacement'}}});
+    await ctx.openYaml(ctx.resources.find(row => row.kind === 'Service'));
+    assert.match(ctx.warning, /资源归属/);
+    assert.ok(!ctx.yamlData);
+});
 
-    ctx.$route.params.group = 'w7ns.k3k-admin.seller-demo-94d075a67043';
-    ctx.$route.query.namespace = 'k3k-admin';
-    assert.equal(ctx.group, 'seller-demo-94d075a67043');
-    assert.equal(ctx.groupPath, '/apis/w7panel.com/v1alpha1/appgroups/k3k-admin.seller-demo-94d075a67043');
-    for (const namespace of ['default', 'other']) {
-        ctx.$route.query.namespace = namespace;
-        assert.equal(ctx.group, ctx.$route.params.group);
-    }
+test('overview reuses the resolved AppGroup and preserves a dotted release name', async () => {
+    const {ctx, group, requests} = await overviewFixture();
+    const {appGroupIdentity} = await import('../src/utils/appgroup.ts');
+    group.metadata.name = 'team.team.store';
+    ctx.groupIdentity = {...appGroupIdentity(group,group.metadata.name),resource:group};
+    assert.equal(ctx.releaseName, 'team.store');
+    assert.equal(ctx.groupPath, '/apis/w7panel.com/v1alpha1/appgroups/team.team.store');
+    await ctx.load();
+    assert.deepEqual(requests[0], ['/helm/releases/team.store','team']);
+    assert.equal(requests.filter(path=>typeof path === 'string' && path.includes('/appgroups/')).length, 0);
 });
 
 test('read-only overview reads Install resources without coveredResources and keeps group-only limits', async () => {
@@ -1145,15 +1188,15 @@ for (const kind of ['Install','BootstrapInstall']) {
     });
 }
 
-test('legacy Install is matched by release, while BootstrapInstall never targets a namespaced Install', async () => {
+test('legacy Install is matched by name, while BootstrapInstall never targets a namespaced Install', async () => {
     const {group, client, record, calls} = installFixture();
     group.metadata.annotations = {};
-    record.metadata.name = 'store';
+    record.metadata.name = group.metadata.name;
     record.spec.enabled = false;
     const state = await loadLifecycle(client, group);
     assert.equal(state.kind, 'Install');
     assert.equal(state.enabled, false);
-    assert.equal(state.path, '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store');
+    assert.equal(state.path, '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/team.store');
     group.metadata.annotations['w7panel.com/addon-record'] = JSON.stringify({resource:'bootstrapinstalls',name:'store',uid:'bootstrap'});
     assert.equal(await loadLifecycle(client,group),null);
     assert.equal(calls[1].path, '/apis/addon.w7panel.com/v1alpha1/bootstrapinstalls/store');
@@ -1308,3 +1351,31 @@ for (const scenario of ['forbidden', 'missing reference', 'UID mismatch', 'inval
         }
     });
 }
+
+test('legacy default Install without a receipt requires a verified source UID', async () => {
+    const { group, row, client, record } = installFixture();
+    group.metadata.name = 'legacy.v2';
+    group.metadata.labels['w7panel.com/namespace'] = 'default';
+    const ref = JSON.parse(group.metadata.annotations['w7panel.com/addon-record']);
+    record.metadata.namespace = ref.namespace = 'default';
+    group.metadata.annotations['w7panel.com/addon-record'] = JSON.stringify(ref);
+    delete record.status;
+    assert.equal((await loadLifecycle(client, group))?.configurable, true);
+    assert.equal((await loadInstallConfig(client, group, row)).module, 'Seller_API');
+    record.metadata.uid = 'replaced';
+    assert.equal(await loadLifecycle(client, group), null);
+    record.metadata.uid = ref.uid;
+    record.status = {appGroup:{name:'other', namespace:'default'}};
+    assert.equal(await loadLifecycle(client, group), null);
+    delete group.metadata.annotations;
+    record.metadata.name = group.metadata.name;
+    delete record.status;
+    record.spec.releaseName = 'other';
+    assert.equal(await loadLifecycle(client, group), null);
+    assert.equal(await loadLifecycle(client, group, true), null);
+    await assert.rejects(loadInstallConfig(client, group, row), /不匹配/);
+    record.status = {appGroup:{name:group.metadata.name, namespace:'default'}};
+    assert.equal((await loadLifecycle(client, group))?.name, 'legacy.v2');
+    record.metadata.name = 'other';
+    assert.equal(await loadLifecycle(client, group), null);
+});

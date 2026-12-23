@@ -147,7 +147,7 @@
 
 <script>
 import { useLoadingStore, useNamespaceStore } from '@/store';
-import { getAppGroupApi, getImageBuildGroup, groupPath, newBatchGroup } from '@/utils/appgroup';
+import { getAppGroupApi, getImageBuildGroup, groupPath, IMAGE_BUILD_GROUP, isBatchGroup, newBatchGroup } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
 import axios from 'axios';
 import dayjs from 'dayjs';
@@ -259,7 +259,7 @@ export default {
             const { enabled, data, concurrency } = this.buildGroup;
             const namespace = this.namespaceActive;
             const url = getAppGroupApi();
-            const path = groupPath(namespace, 'image-build');
+            const path = groupPath(namespace, IMAGE_BUILD_GROUP.name);
             this.savingBuildGroup = true;
             try {
                 if (!enabled && data) {
@@ -280,7 +280,8 @@ export default {
                         this.$message.warning('并发数量应为 1 到 100 的整数');
                         return;
                     }
-                    const group = data ? JSON.parse(JSON.stringify(data)) : newBatchGroup(namespace, 'image-build', '镜像构建');
+                    const group = data ? JSON.parse(JSON.stringify(data)) : newBatchGroup(namespace, IMAGE_BUILD_GROUP.name);
+                    if (data && isBatchGroup(group)) Object.assign(group.metadata.labels, IMAGE_BUILD_GROUP.labels);
                     group.spec.scheduling = { ...group.spec.scheduling, queueingStrategy: 'StrictFIFO' };
                     group.spec.scheduling.resourceLimits = { coveredResources: ['pods'], resources: { pods: String(concurrency) } };
                     const result = data ? await k8sproxy.put(path, group) : await k8sproxy.post(url, group);

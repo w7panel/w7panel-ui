@@ -155,15 +155,15 @@ import { yaml } from '@codemirror/lang-yaml';
 import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import WorkloadConfig from './workload-config.vue';
-import { useNamespaceStore } from '@/store';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
-import { appGroupRuntimeStatus, getAppGroupTitle, groupPath, groupReleaseName, logicalGroupName, getSchedulingGroup } from '@/utils/appgroup';
+import { appGroupRuntimeStatus, getAppGroupTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
 import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, formatResource, perPod,
     groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
+    props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
     components: { yamlDrawer, WorkloadConfig, SitePanel: defineAsyncComponent(() => import('./site-panel.vue')) },
     data() {
@@ -178,15 +178,18 @@ export default {
         };
     },
     computed: {
-        namespace() { return this.$route.query.namespace || useNamespaceStore().namespace || 'default'; },
-        group() { return groupReleaseName(this.namespace, this.$route.params.group || ''); },
-        groupPath() { return groupPath(this.namespace, this.group); },
+        namespace() { return this.groupIdentity.namespace; },
+        releaseName() {
+            const { resource, namespace, groupName } = this.groupIdentity;
+            return resource ? logicalGroupName(resource) : helmReleaseName(namespace, groupName);
+        },
+        groupPath() { return getAppGroupApi(this.groupIdentity.groupName); },
         info() {
             const { info, addon, install, identifie } = this.appGroup?.spec || {};
             const version = this.appGroup?.status?.install?.version;
             const meta = this.release.chart?.metadata;
             return {
-                应用标题: getAppGroupTitle(this.appGroup) || meta?.name || this.group,
+                应用标题: getAppGroupTitle(this.appGroup) || meta?.name || this.groupIdentity.groupName,
                 当前版本: version,
                 ...(install?.version && install.version !== version ? { 目标版本: install.version } : {}),
                 ...(addon ? { 制品名称: addon.title } : {}),
@@ -267,8 +270,8 @@ export default {
             return [cpu ? formatResource('cpu', cpu) : '不限制', memory ? formatResource('memory', memory) : '不限制'].join(' · ');
         },
         navigate(row, target) {
-            this.$router.push({ name: 'app-detail-' + target, query: { namespace: this.namespace, resourceNamespace: row.namespace },
-                params: { group: this.group, id: row.name, kind: row.kind.toLowerCase() + 's' } });
+            this.$router.push({ name: 'app-detail-' + target, query: { resourceNamespace: row.namespace },
+                params: { group: this.groupIdentity.groupName, id: row.name, kind: row.kind.toLowerCase() + 's' } });
         },
         refreshQuotaRole() {
             this.isFounder = getK8sinfo()?.['w7.cc/role'] === 'founder';
@@ -343,24 +346,27 @@ export default {
         async load(rechecks = 0, pending = null) {
             clearTimeout(this.lifecycleTimer);
             const id = ++this.request;
-            const namespace = this.namespace, group = this.group;
+            const {namespace, groupName} = this.groupIdentity;
             this.loading = true;
             this.warning = '';
             const warnings = [];
             const optional = (promise, message) => promise.then(r => r.data).catch(() => { warnings.push(message); return null; });
             try {
-                const [appGroup, release, services] = await Promise.all([
-                    optional(k8sproxy.get(this.groupPath, { noAlert: true }), '应用组读取失败'),
-                    optional(panelApi.get('/helm/releases/' + encodeURIComponent(group), { params: { namespace }, noAlert: true }), 'Helm 记录读取失败'),
-                    optional(k8sproxy.get('/api/v1/namespaces/' + encodeURIComponent(namespace) + '/services', {
-                        params: { labelSelector: RESOURCE_GROUP_LABEL + '=' + group }, noAlert: true,
-                    }), '关联 Service 查询失败'),
+                const [appGroup, release, services, microApps] = await Promise.all([
+                    id === 1 && this.groupIdentity.resource ? this.groupIdentity.resource : optional(k8sproxy.get(this.groupPath, { noAlert: true }), '应用组读取失败'),
+                    optional(panelApi.get('/helm/releases/' + encodeURIComponent(this.releaseName), { params: { namespace }, noAlert: true }), 'Helm 记录读取失败'),
+                    optional(panelApi.get(`/namespaces/${encodeURIComponent(namespace)}/appgroups/${encodeURIComponent(groupName)}/services`, { noAlert: true }), '关联 Service 查询失败'),
+                    optional(k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/microapps`, {
+                        params: { labelSelector: RESOURCE_GROUP_LABEL + '=' + groupName }, noAlert: true,
+                    }), '关联 MicroApp 查询失败'),
                 ]);
                 if (id !== this.request) return;
                 let manifest = [];
                 try { manifest = jsyaml.loadAll(release?.manifest || ''); }
                 catch { warnings.push('Helm 资源清单解析失败'); }
-                const records = collectResources(manifest, appGroup, services?.items || [], namespace);
+                const menus = (microApps?.items || []).filter(item => !item.metadata?.deletionTimestamp
+                    && item.metadata?.labels?.[RESOURCE_GROUP_LABEL] === groupName);
+                const records = collectResources(manifest, appGroup, Array.isArray(services) ? services : services?.data || [], namespace, menus);
                 const [resources, lifecycle] = await Promise.all([
                     this.readWorkloads(records, appGroup),
                     appGroup ? loadLifecycle(k8sproxy, appGroup, this.editable) : null,
@@ -392,19 +398,17 @@ export default {
             }
         },
         async readWorkloads(records, appGroup) {
-            const group = logicalGroupName(appGroup) || this.group;
+            const group = this.groupIdentity.groupName;
             const namespace = this.namespace;
             return Promise.all(records.map(async row => {
                 if (!row.isApp) return row;
                 try {
                     const { data } = await k8sproxy.get(row.path, { noAlert: true });
                     const annotations = data.metadata.annotations || {};
-                    const release = annotations['meta.helm.sh/release-name'];
                     const ownerNamespace = annotations['meta.helm.sh/release-namespace'];
-                    const owner = getSchedulingGroup(data, row.namespace, row.kind)
-                        || data.metadata.labels?.[RESOURCE_GROUP_LABEL] || release;
-                    const sameRelease = !release || (release === group && (!ownerNamespace || ownerNamespace === namespace));
-                    if (sameRelease && (!owner || owner === group || owner === appGroup?.metadata?.name)) {
+                    const owner = data.metadata.labels?.[RESOURCE_GROUP_LABEL]
+                        || getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind);
+                    if ((!ownerNamespace || ownerNamespace === namespace) && (!owner || owner === group)) {
                         return workloadRow(row, data, appGroup, namespace);
                     }
                 } catch { /* Keep the resource visible even if its current status is unavailable. */ }
@@ -462,9 +466,9 @@ export default {
             this.$modal.confirm({
                 title: '全部' + label,
                 okText: '确认' + label,
-                content: install ? '确定' + label + '应用组 ' + this.group + ' 吗？将由 ' + install.kind + '「' + name + '」'
+                content: install ? '确定' + label + '应用组 ' + this.groupIdentity.groupName + ' 吗？将由 ' + install.kind + '「' + name + '」'
                     + (action === 'stop' ? '停用所属资源，期间服务将不可访问。' : '恢复停用前的运行配置。')
-                    : '确定' + label + '应用组 ' + this.group + ' 下的 ' + targets.length + ' 个应用吗？'
+                    : '确定' + label + '应用组 ' + this.groupIdentity.groupName + ' 下的 ' + targets.length + ' 个应用吗？'
                     + (skipped ? '将跳过 ' + skipped + ' 个状态不符、不可读取或不支持此操作的应用。' : '')
                     + (action === 'stop' ? '停用后服务将不可访问，启动时恢复原副本数。'
                         : action === 'restart' ? '重启期间服务可能短暂中断。' : '将按原有副本数恢复运行。'),
@@ -601,6 +605,11 @@ export default {
             const path = (group === 'core' ? '/api/' : '/apis/') + row.api + '/' + namespace + info.resource + '/' + encodeURIComponent(row.name);
             const { data } = await k8sproxy.get(path, { loading: true });
             if (id !== this.request) return;
+            if (['Service', 'MicroApp'].includes(row.kind) && (data.metadata.uid !== row.uid
+                || data.metadata.labels?.[RESOURCE_GROUP_LABEL] !== this.groupIdentity.groupName)) {
+                this.$message.warning('无法确认资源归属，请刷新后核对应用分组');
+                return;
+            }
             this.yamlData = {
                 data, title: row.name,
                 submit: async value => {

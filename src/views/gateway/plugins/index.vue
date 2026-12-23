@@ -199,7 +199,7 @@
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
+import { getAppGroupIdentifie, hasAppGroupAttribute } from '@/utils/appgroup';
 import { Modal } from '@arco-design/web-vue';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { getPermission } from '@/utils/auth';
@@ -388,12 +388,12 @@ export default {
             this.resources = pluginRes?.data?.items || [];
             const groupNames = [...new Set(this.resources.map(resource=>getResourceGroupName(resource)).filter(Boolean))];
             const [microapps, appGroups] = await Promise.all([
-                loadResourcesByGroupNames(k8sproxy, MICROAPP_API, groupNames, true),
-                loadResourcesByGroupNames(k8sproxy, APPGROUP_API, groupNames, true),
+                loadResourcesByGroupNames(k8sproxy, MICROAPP_API, groupNames),
+                loadResourcesByGroupNames(k8sproxy, APPGROUP_API, groupNames),
             ]);
             this.microapps = microapps;
             this.appGroupMap = Object.fromEntries(appGroups
-                .map(group=>[logicalGroupName(group), group]));
+                .map(group=>[group.metadata.name, group]));
             this.consoleInfo = consoleRes?.data || {};
             this.marketPlugins = marketRes;
             await Promise.all([
@@ -410,8 +410,8 @@ export default {
                 const info = await panelApi.get('/zpk/upgrade-info', {
                     noAlert: true,
                     params: {
-                        namespace: group?.metadata?.namespace || 'default',
-                        releaseName: groupName,
+                        namespace: group?.metadata?.labels?.['w7panel.com/namespace'] || 'default',
+                        groupName,
                         thirdpartyCDToken: this.consoleInfo?.thirdparty_cd_token || '',
                     },
                 }).then(res=>res?.data || null).catch(()=>null);
@@ -471,7 +471,8 @@ export default {
                 path: '/app/store-install',
                 query: {
                     path: zpkUrl,
-                    releasename: groupName,
+                    groupName: row.groupName,
+                    installNamespace: row.appGroup?.metadata?.labels?.['w7panel.com/namespace'] || 'default',
                     thirdpartyCDToken: this.consoleInfo?.thirdparty_cd_token || '',
                     insClusterId: this.consoleInfo?.cluster_id || '',
                 },
@@ -584,7 +585,7 @@ export default {
                 return;
             }
             try{
-                const namespace = row?.appGroup?.metadata?.namespace || 'default';
+                const namespace = row.appGroup.metadata.labels?.['w7panel.com/namespace'] || 'default';
                 const result = await uninstallInstalledApp({
                     appIdentify: row.groupName,
                     namespace,

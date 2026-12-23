@@ -39,7 +39,7 @@ export default {
         podsCiliumCharts,
     },
     async created(){
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.clusterMode = getUserInfo()?.["k3k.io/cluster-mode"];
         
         // 并行请求优化

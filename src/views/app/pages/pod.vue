@@ -817,11 +817,7 @@ export default {
         openWs(row, mode){
             if (row.status !== 'RUNNING' || this.webshell !== 'true') return;
             const resourceNamespace = row.namespace || this.namespaceActive;
-            const namespace = this.$route.query?.namespace || resourceNamespace;
-            const query = { namespace, pod: row.name, mode, autoStart: '1' };
-            if (resourceNamespace !== namespace || this.$route.query?.resourceNamespace) {
-                query.resourceNamespace = resourceNamespace;
-            }
+            const query = { resourceNamespace, pod: row.name, mode, autoStart: '1' };
             if (this.$route.query?.containerName !== undefined) {
                 query.containerName = this.$route.query.containerName;
             }

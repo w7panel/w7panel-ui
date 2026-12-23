@@ -179,7 +179,7 @@ export default {
             return {
                 configScope: this.scope,
                 pluginId: this.localPlugin?.metadata?.name || '',
-                namespace: this.scope === 'rule' ? this.namespaceActive : '',
+                namespace: this.scope === 'rule' ? getGatewayPluginRuleContext(this.ingress, this.namespaceActive).namespace : '',
                 ingressName: this.scope === 'rule' ? this.ingressName : '',
                 domain: this.scope === 'rule' ? this.domain : '',
                 path: this.scope === 'rule' ? this.ingress?.spec?.rules?.[0]?.http?.paths?.[0]?.path || '' : '',

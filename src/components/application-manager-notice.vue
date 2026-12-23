@@ -12,6 +12,7 @@
 </template>
 <script>
 import {k8sproxy} from '@/utils/api'
+import {helmReleaseName} from '@/utils/appgroup'
 import {getK8sinfo} from '@/utils/auth'
 import {checkApplicationManager} from '@/utils/application-manager.js'
 import StoreInstallDrawer from '@/components/store-install-drawer.vue'
@@ -22,7 +23,12 @@ export default {
  data(){return{status:null,checking:false,installVisible:false,request:0}},
  computed:{
   isFounder(){return getK8sinfo()?.['w7.cc/role']==='founder'},
-  installParams(){return {namespace:this.manager?.namespace||'default',releaseName:this.manager?.appgroup}},
+  installParams(){
+   const namespace=this.manager?.namespace || 'default'
+   const groupName=this.manager?.appgroup || ''
+   const releaseName=helmReleaseName(namespace,groupName)
+   return {namespace,releaseName}
+  },
  },
  watch:{manager:{deep:true,immediate:true,handler(){this.installVisible=false;this.check()}}},
  beforeUnmount(){this.request++},

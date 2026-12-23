@@ -78,6 +78,9 @@ function terminalHarness(pod = terminalPod()) {
     }).outputText;
     const application = terminalApplication(), componentExport = {};
     const api = { async get(url) {
+        if (url.endsWith('/appgroups/site')) return { data:{metadata:{name:'site'},status:{runtime:{items:[
+            {kind:'Deployment',name:'worker'}, {kind:'Deployment',name:'site'},
+        ]}}} };
         if (url.endsWith('/appgroups/tenant.site')) return { data: { status: { runtime: { items: [{ kind: 'Deployment', name: 'site' }] } } } };
         if (url.endsWith('/deployments/site')) return { data: { ...application, spec: { ...application.spec, selector: { matchLabels: { app: 'site' } } } } };
         if (url.endsWith('/pods')) return { data: { items: Array.isArray(pod) ? pod : [pod] } };
@@ -96,12 +99,21 @@ function terminalHarness(pod = terminalPod()) {
         return {};
     } }, { filename: sourceFilename });
     const component = componentExport.default;
-    const ctx = { ...component.data(), $route: { params: { group: 'site', view: 'terminal' }, query: { namespace: 'tenant' } },
+    const ctx = { ...component.data(), $route: { params: { group: 'tenant.site', view: 'terminal' }, query: { namespace: 'tenant' } },
         $nextTick: async () => {}, $refs: {} };
     for (const [name, method] of Object.entries(component.methods)) ctx[name] = method.bind(ctx);
     for (const [name, getter] of Object.entries(component.computed)) Object.defineProperty(ctx, name, { get: getter.bind(ctx) });
     return { ctx, pod };
 }
+
+test('default site with multiple workloads still selects the exact main Deployment', async () => {
+    const {ctx} = terminalHarness();
+    ctx.$route.params.group = 'site';
+    ctx.$route.query.namespace = 'default';
+    await ctx.load();
+    assert.equal(ctx.error,'');
+    assert.equal(ctx.podName,'site-pod');
+});
 
 test('the site terminal defaults to the declared application container and repairs a stale helper selection on refresh', async () => {
     const { ctx } = terminalHarness();

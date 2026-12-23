@@ -7,6 +7,7 @@
                 :id="id"
                 :kind="$route.params.kind"
                 :groupname="groupname"
+                :resource-namespace="resourceNamespace"
                 :afterName="afterName"
                 @getInfo="getInfo"
                 @showTestResource="v=>testResourceDom=v"
@@ -42,7 +43,7 @@ import appForm from '@/components/app-form.vue'
 // import { getUserInfo } from '@/utils/auth';
 
 export default {
-    props: ['show','id','defaultData','parent','afterName','groupname'],
+    props: ['show','id','defaultData','parent','afterName','groupname','resourceNamespace'],
     data(){
         return {
             visible: false,

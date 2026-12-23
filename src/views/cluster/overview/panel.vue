@@ -309,7 +309,7 @@
 </template>
 
 <script>
-import { groupPath, groupListPath } from '@/utils/appgroup';
+import { helmReleaseName, getAppGroupApi, groupListPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
@@ -626,9 +626,9 @@ export default {
             })
         },
         getPanelInfo(){
-            const { helmReleaseName, helmNamespace } = this.appInfo;
-            if (!helmReleaseName) return;
-            panelApi.get(`/helm/releases/${encodeURIComponent(helmReleaseName)}`, {
+            const { groupName, helmNamespace } = this.appInfo;
+            if (!groupName) return;
+            panelApi.get(`/helm/releases/${encodeURIComponent(helmReleaseName(helmNamespace || this.namespaceActive, groupName))}`, {
                 params: { namespace: helmNamespace || this.namespaceActive }, noAlert: true,
             }).then(res => {
                 const info = res?.data?.info;
@@ -638,17 +638,17 @@ export default {
             }).catch(() => {});
         },
         async checkPanelUpdate(){
-            const { helmReleaseName, helmNamespace } = this.appInfo;
-            if (!helmReleaseName) { this.$message.warning('暂无面板发布信息'); return; }
+            const { groupName, helmNamespace } = this.appInfo;
+            if (!groupName) { this.$message.warning('暂无面板发布信息'); return; }
             this.checkingUpdate = true;
             this.panelUpgrade = null;
             try {
                 const consoleInfo = (await panelApi.get('/auth/console/info?code=test', { noAlert: true }))?.data || {};
                 const res = await panelApi.get('/zpk/upgrade-info', {
-                    params: { namespace: helmNamespace || this.namespaceActive, releaseName: helmReleaseName, thirdpartyCDToken: consoleInfo.thirdparty_cd_token || '' }, noAlert: true,
+                    params: { namespace: helmNamespace || this.namespaceActive, groupName, thirdpartyCDToken: consoleInfo.thirdparty_cd_token || '' }, noAlert: true,
                 });
                 if (res?.data?.canUpgrade) {
-                    this.panelUpgrade = { ...res.data, releaseName: helmReleaseName, token: consoleInfo.thirdparty_cd_token || '', clusterId: consoleInfo.cluster_id || '' };
+                    this.panelUpgrade = { ...res.data, groupName, token: consoleInfo.thirdparty_cd_token || '', clusterId: consoleInfo.cluster_id || '' };
                     this.$message.info(this.panelUpgrade.zpkUrl ? `发现新版本 ${res.data.version || ''}` : `发现新版本 ${res.data.version || ''}，请前往应用管理更新`);
                 } else {
                     this.$message.success('当前已是最新版本');
@@ -662,7 +662,7 @@ export default {
         openPanelUpgrade(){
             this.$router.push({ name: 'app-store-install', query: {
                 path: this.panelUpgrade.zpkUrl,
-                releasename: this.panelUpgrade.releaseName,
+                groupName: this.panelUpgrade.groupName,
                 thirdpartyCDToken: this.panelUpgrade.token,
                 insClusterId: this.panelUpgrade.clusterId,
             }});
@@ -795,6 +795,7 @@ export default {
                                 'higress.io/resource-definer': 'higress',
                                 app: this.domain.appname,
                                 group: this.domain.groupName,
+                                'w7panel.com/group-name': this.domain.groupName,
                             },
                         },
                         spec: {
@@ -846,7 +847,7 @@ export default {
                     return (is_auto_ssl?'https://':'http://') + host + (path=='/'?'':path);
                 })
                 // 修改group
-                return k8sproxy.patch(groupPath(this.namespaceActive, this.domain.groupName),
+                return k8sproxy.patch(getAppGroupApi(this.domain.groupName),
                     {metadata: { annotations: {'w7panel.com/domains': JSON.stringify(arr)}}},
                     {headers: {'Content-Type': 'application/merge-patch+json'}},
                 );
@@ -921,7 +922,7 @@ export default {
                 let appname = res?.data?.deploymentName;
                 if(!appname){return}
                 this.domain.appname = appname;
-                this.domain.groupName = res?.data?.helmReleaseName;
+                this.domain.groupName = res?.data?.groupName;
                 return k8sproxy.get(`/apis/networking.k8s.io/v1/namespaces/${this.namespaceActive}/ingresses?labelSelector=app=${appname}`)
             }).then(res=>{
                 if(!res?.data){return}

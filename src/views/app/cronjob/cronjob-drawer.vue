@@ -71,7 +71,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
-import { jobMetadataForCreate, isInstallationJob } from '@/utils/appgroup';
+import { jobMetadataForCreate, isInstallationJob, isBatchGroup, isSystemBatchGroup } from '@/utils/appgroup';
 import { quantity } from '@/utils/app-overview.mjs';
 
 import cronJob from "@/components/cron-job.vue"
@@ -135,7 +135,7 @@ function taskBandwidth(task) {
 }
 
 export default {
-    props: ['id','show','defaultData','type','group','placementStrategy','scheduling','uid'],
+    props: ['id','show','defaultData','type','group','uid'],
     data(){
         return {
             visible: false,
@@ -209,7 +209,7 @@ export default {
     },
     methods: {
         bandwidthRequired(key) {
-            if (!this.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
+            if (!this.group?.spec?.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
             // 暂停的周期计划允许先保存。单次任务另建 Job 时会取消原有的挂起。
             const spec = this.data?.spec;
             if (this.form.runtype === '2') return spec?.parallelism !== 0;
@@ -217,7 +217,7 @@ export default {
             return !spec?.suspend && !job?.suspend && job?.parallelism !== 0;
         },
         bandwidthLimit(key) {
-            return quantity(this.scheduling.resourceLimits.resources[key]) / 1e6;
+            return quantity(this.group.spec.scheduling.resourceLimits.resources[key]) / 1e6;
         },
         validateBandwidth() {
             for (const row of this.bandwidth) {
@@ -477,7 +477,7 @@ export default {
             data.metadata.annotations = data.metadata?.annotations || {};
             data.metadata.annotations.recordApp = JSON.stringify(this.form.recordApp);
             data.metadata.annotations.title = this.form.title;
-            const group = (!this.id && this.group) || data.metadata.annotations['w7panel.com/group-name'];
+            const group = (!this.id && this.group?.metadata?.name) || data.metadata.annotations['w7panel.com/group-name'];
             if(group) data.metadata.annotations['w7panel.com/group-name'] = group;
 
 
@@ -504,9 +504,9 @@ export default {
             const selectors = [];
             if(selected && Object.keys(selected).length) selectors.push(selected);
             // 只在新增任务时应用分组的放置策略。编辑和再次执行沿用保存的模板。
-            if(this.group && !this.id && this.placementStrategy === 'binpack'){
-                metadata.labels['w7panel.com/group-name'] = this.group;
-                selectors.push({ 'w7panel.com/group-name': this.group });
+            if(group && !this.id && (this.group?.spec?.scheduling?.placementStrategy || 'binpack') === 'binpack'){
+                metadata.labels['w7panel.com/group-name'] = group;
+                selectors.push({ 'w7panel.com/group-name': group });
             }
             if(selectors.length){
                 affinity.podAffinity ||= {};
@@ -586,7 +586,7 @@ export default {
         submit(){
             return this.$refs.form.validate(async (err) => {
                 if (err) { this.$refs.form.scrollToField(Object.keys(err)[0]); return;}
-                if (!this.group || this.group === 'image-build') {
+                if (!isBatchGroup(this.group) || !this.group.metadata.name || isSystemBatchGroup(this.group)) {
                     this.$message.error('请从可用的任务分组详情进入');
                     return;
                 }

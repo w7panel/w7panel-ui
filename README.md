@@ -10,7 +10,7 @@ MicroApp 的 `app:` 借用菜单支持 `app:应用标识?namespace=目标空间#
 
 Wujie 应用通过 `props.handles` 获得 `getAppLicenseInfo(appgroup?, options)` 和 `validateApp(appgroup?, options)`。进入非“授权与续费”页面时，宿主会在后台读取当前应用的 `validate`，默认复用 30 秒缓存；市场明确返回不可用时展示原因，但查询异常不阻断应用启动。应用可主动调用，并通过 `force` 强制刷新。不传 `appgroup` 时读取当前 AppGroup；传入时由面板后端根据已安装 AppGroup 解析 ZPK 来源，不依赖目标应用是否存在 MicroApp。`validateApp` 复用同一查询并只返回市场生成的 `validate`，面板不重复实现试用或退款规则。
 
-插件应用仍持有自己的 MicroApp。建站应用页面通过 MicroApp 的 `w7.cc/depends-<releaseName>` 反向索引查找依赖它的 `w7.cc/manifest-type=app-plugin` MicroApp；单数 `w7.cc/group-name` 处理同一 Release 内资源归属，不使用复数 `w7.cc/group-names`。旧 MicroApp 缺少分组标签时，仅以与 AppGroup 同名的 `metadata.name` 精确兜底。
+应用详情使用 `/app/appgroup/{groupName}`，独立菜单使用 `/appgroup/{groupName}/micro`。分组名取 AppGroup 的 `metadata.name`。资源详情从分组标签读取归属空间，微应用入口按 `w7panel.com/group-name` 查找实际资源。在 default 未命中标签时，兼容与分组同名且无分组标签的旧 MicroApp。建站应用通过 `w7panel.com/depends-<groupName>` 反向索引查找插件 MicroApp，插件仍归属于自己的 AppGroup。
 
 聚合后的 MicroApp 支持通用展示协议：`metadata.labels["w7.cc/presentation-key"]` 表示能力类型，`metadata.annotations["w7.cc/presentation-mode"]` 使用 `multiple` 保留同类全部入口，使用 `singleton` 时同一能力按现有 MicroApp 显示顺序只保留第一个入口。面板只解释这两个通用字段，不硬编码具体能力名称。
 
@@ -100,9 +100,9 @@ ZPK 配置读取会返回制品服务按分类汇总的 `supportCluster`，安�
 | 建站应用 | `/app/traditional-apps` | 管理 `w7.cc/manifest-type=tradition` 的 AppGroup，并从制品市场“传统应用”分类新建应用 |
 | 轻虚拟机 | `/app/lightweight-vms` | 管理 `w7.cc/manifest-type=system-image` 的 AppGroup，并从制品市场“系统镜像”分类新建应用 |
 | 轻云桌面 | `/app/cloud-desktops` | 管理 `w7.cc/manifest-type=cloud-desktop` 的 AppGroup；新建进入 `/app/cloud-desktops/create`，固定制品市场“轻云桌面”分类并隐藏分类切换 |
-| 应用详情 | `/app/appgroup/{id}` | 应用资源管理；按 `w7.cc/group-name` 展示当前应用 MicroApp，并通过 `w7.cc/depends-<groupName>` 聚合应用插件 MicroApp；同一角色关联多个 MicroApp 时按 `w7.cc/order` 排序、按 MicroApp `spec.title` 增加默认展开的二级分组，各菜单按所属 Binding 读取同名 `roleConfig`；Wujie props 的 `reverse_dependent_apps` 直接从依赖方 MicroApp 元数据汇总 |
-| 顶部微应用 | `/appgroup/{id}` | 按 `w7.cc/group-name` 聚合同组 MicroApp，并通过 MicroApp 依赖标签补充应用插件入口；仅同一角色关联多个 MicroApp 时按 `w7.cc/order` 排序、按 `spec.title` 二级分组并默认展开；点击菜单时切换所属 MicroApp 和 Binding 运行配置，同时保持 Wujie AppGroup 上下文稳定 |
-| 容器列表 | `/app/appgroup/{id}/pod` | Pod/容器管理 |
+| 应用详情 | `/app/appgroup/{groupName}` | 应用资源管理；按 `w7panel.com/group-name` 展示当前应用 MicroApp，并通过 `w7panel.com/depends-<groupName>` 聚合应用插件 MicroApp；同一角色关联多个 MicroApp 时按 `w7.cc/order` 排序、按 MicroApp `spec.title` 增加默认展开的二级分组，各菜单按所属 Binding 读取同名 `roleConfig`；Wujie props 的 `reverse_dependent_apps` 直接从依赖方 MicroApp 元数据汇总 |
+| 顶部微应用 | `/appgroup/{groupName}/micro` | 按 `w7panel.com/group-name` 聚合同组 MicroApp，并通过 MicroApp 依赖标签补充应用插件入口；仅同一角色关联多个 MicroApp 时按 `w7.cc/order` 排序、按 `spec.title` 二级分组并默认展开；点击菜单时切换所属 MicroApp 和 Binding 运行配置，同时保持 Wujie AppGroup 上下文稳定 |
+| 容器列表 | `/app/appgroup/{groupName}/pod` | Pod/容器管理 |
 | 存储设备 | `/storage/disk` | Longhorn 存储 |
 | 资源浏览器 | `/cluster/resource` | K8s 资源浏览 |
 | 网关插件 | `/gateway/plugins` | 读取 `zm.w7.com` 制品市场网关插件清单，按类型分类展示，支持待安装插件直接安装，并提供官方应用保护、AppGroup 制品更新、独立的全局/规则开关、基于 `namespace/ingressName` 的规则配置、共享 Ingress 规则拆分、Ingress 删除清理、MicroApp 配置界面和 YAML 预览编辑 |
@@ -144,7 +144,7 @@ bash compress-ui-test.sh all
 
 任务日志默认显示业务容器输出。点击上方「容器状态」展开状态与 Kubernetes 事件，运行日志保留在下方；再次点击收起。启动或运行异常时入口标红并提示原因。诊断区支持切换 Pod 与刷新状态，默认选择最新创建的 Pod。
 
-制品安装进度页在任务日志前显示安装 Job 的实际阶段与原因，支持无 Pod 时查看创建事件、调度资源不足、镜像拉取失败及任务完成状态。
+制品安装进度页和配套管理应用核对 AppGroup 实际名称和归属空间。域名绑定、灰度发布和策略页展示接口返回的同组服务，包含跨空间 Service。网关规则沿用 Ingress 的实际空间。安装进度页在任务日志前显示安装 Job 的实际阶段与原因，支持无 Pod 时查看创建事件、调度资源不足、镜像拉取失败及任务完成状态。
 
 镜像源配置统一从「集群管理 → 镜像管理 → 修改镜像源」进入，支持原有 YAML 配置读取与保存，权限要求保持不变。
 
@@ -156,7 +156,7 @@ bash compress-ui-test.sh all
 
 安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
-应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。Apps 行内配置仍要求有效的 Install。
+应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。Apps 行内配置仍要求有效的 Install。default 的同名安装记录没有分组回执时，必须核对 AppGroup 保存的来源 UID，避免编辑或启停其他应用。
 
 资源概览的全部启动和全部停用使用同一份来源信息，通过 JSON Patch 修改 Install 或 BootstrapInstall 的 `spec.enabled`。操作需要应用编辑权限和相应声明的修改权限。只有确认未关联声明时才直接调整副本数。全部重启继续更新工作负载模板。
 
@@ -209,7 +209,7 @@ bash compress-ui-test.sh all
 
 ### 安装表单与 Addon
 
-表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场安装使用 Install.status.appGroup.name 查询 AppGroup，使用 releaseName 打开应用。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.status.install.job。
+表单调用 `/zpk/install` 保存安装声明后进入部署页，使用返回的 installationName 读取 Install 阶段，等待 AppGroup 创建；安装总状态使用 Addon 当前 generation 的结果，AppGroup 仅提供部署详情与 Job 引用。单例及市场安装使用 Install.status.appGroup.name 查询 AppGroup 并打开应用。授权失败、安装失败和安装记录被删除均显示提示；主安装 Job 和日志仍读取 AppGroup.status.install.job。
 
 更新及强制重装前读取原 Install 代次和安装 ID，进度页在地址中保留这两个值。仅当安装声明的 `status.installId` 与 AppGroup 的 `status.install.id` 匹配时读取任务，过滤提交前记录的旧 Job。
 
@@ -217,21 +217,23 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 ### 计划任务的分组配置
 
-分组的配额勾选控制覆盖范围，未勾选时保留最新有效值。上行和下行可分别设置或共用上行配置。并发数按 Pod 正整数填写。分组复用节点标签表格的精确匹配模式，未匹配标签仍可取消。自定义容忍项通过“编辑调度 YAML”修改，保存范围为 `spec.scheduling`。新增任务和单次任务重新编辑时按每个 Pod 填写 Mbps，按勾选的方向校验带宽。“修改周期任务”不显示带宽输入框，保存时原样保留 Pod 模板中的带宽注解。关闭排队仍保留全部已勾选的配额，额度不足时拒绝新任务的执行请求。单次任务状态栏显示 `-`，编辑时提示会保留原记录并创建新 Job。
+计划任务从当前 AppGroup 的 `metadata.labels` 读取保护开关。`w7panel.com/deny-delete: "true"` 隐藏分组、任务和关联资源的删除操作，并在处理方法中拦截。`w7panel.com/core-app: "true"` 控制系统分组标识、分组配置和任务编辑、执行、启停。镜像管理创建或保存批处理构建组时设置这两个标签。构建列表在当前空间匹配 AppGroup 对象名并兼容旧 Job 的组内名称，仍可按 UID 删除单个构建 Job。
+
+分组的配额勾选控制覆盖范围，未勾选时保留最新有效值。上行和下行可分别设置或共用上行配置。并发数按 Pod 正整数填写。分组复用节点标签表格的精确匹配模式，未匹配标签仍可取消。分组详情的“查看 YAML”只读。通过“编辑分组”修改调度设置时保留已有的自定义容忍项。新增任务和单次任务重新编辑时按每个 Pod 填写 Mbps，按勾选的方向校验带宽。“修改周期任务”不显示带宽输入框，保存时原样保留 Pod 模板中的带宽注解。关闭排队仍保留全部已勾选的配额，额度不足时拒绝新任务的执行请求。单次任务状态栏显示 `-`，编辑时提示会保留原记录并创建新 Job。
 
 计划任务页面新增 Job、CronJob 时根据放置策略生成 Pod 模板。集中放置写入组标签和同节点亲和性，打散分布不添加条件。编辑和立即执行保留原模板的并行数、完成次数、服务账号、节点条件、挂载和资源配置。新 Job 清理旧控制器标识和暂停快照。没有配置上限时显示“未设置配额”。`image-build` 从镜像管理发起构建，分组页隐藏普通任务新增入口。
 
-任务表单、CronJob 的任务模板、分组列表和镜像构建统一使用 `metadata.annotations["w7panel.com/group-name"]`。关联资源的 `getSchedulingGroup` 优先使用显式组名，未显式归组的业务任务和工作负载按同空间 Helm 发布名匹配。资源顶层未声明归属或跳过标记时，继续检查 Job 和 Pod 模板。标有 `w7panel.com/skip-appgroup-scheduling: "true"` 的安装任务跳过发布名匹配。应用列表新建默认只写同名标签。计划任务和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表排除 batch 组，计划任务只展示 batch 组。通用资源查询和卸载依赖不按分类过滤。使用 `logicalGroupName` 展示组名，读写使用 `groupPath(namespace, name)`。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
+任务表单、CronJob 的任务模板、分组列表和镜像构建统一使用 `metadata.annotations["w7panel.com/group-name"]`。关联资源的 `getSchedulingGroup` 优先使用显式组名，未显式归组的业务任务和工作负载按同空间 Helm 发布名匹配。资源顶层未声明归属或跳过标记时，继续检查 Job 和 Pod 模板。标有 `w7panel.com/skip-appgroup-scheduling: "true"` 的安装任务跳过发布名匹配。应用列表新建默认只写同名标签。计划任务和镜像构建共享 `src/utils/appgroup.ts` 中的批处理组模板。构建任务按 Job 展示，按 UID 合并 `status.scheduling.items` 的准入状态，已结束任务优先显示 Kubernetes 的成功或失败条件。应用列表排除 batch 组，计划任务只展示 batch 组。通用资源查询和卸载依赖不按分类过滤。展示与读写已有分组时使用完整的 `metadata.name`，请求路径由 `getAppGroupApi(groupName)` 生成。镜像构建按空间定位 `image-build`，同名对象缺少 StrictFIFO 或 pods 配置时提示名称已占用。关闭前仅读取目标组并核对身份，带 UID 和版本提交删除，由后端实时检查关联资源并返回原因。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 检查任务归组、并发配置和删除行为。分组编辑保留历史配额的数值、单位和单向带宽选择。内存和系统盘默认 Gi，裸数字按字节回显，十进制 M 和二进制 Mi 分别保存。
 
 分组表单在 `spec.scheduling` 中保存调度配置。编辑时沿用已有名称，包括 `nightly.v2` 这样的历史组名。只改配额时保留原容忍项顺序和 `tolerationSeconds`。勾选节点容忍选项时仅追加缺失的规则，取消勾选时保留其他自定义项。
 
 ### 应用归属
 
-普通应用列表固定使用 `w7panel.com/namespace=default`，保留应用类型筛选。Seller 交付到其他空间的应用按入口提供的空间和原始 release 名定位。集群级 AppGroup 的详情地址、列表选择器和批处理创建参数复用 `src/utils/appgroup.ts`。AppGroup 只在非默认空间添加前缀，例如 `team.mysql`。资源管理页按 `w7panel.com/namespace` 标签显示和筛选 AppGroup，详情使用完整对象名。工作负载读取使用 `status.runtime.items[].namespace`。
+普通应用列表固定使用 `w7panel.com/namespace=default`，保留应用类型筛选。Seller 的应用入口只传完整的 AppGroup 对象名。跨空间列举 MicroApp 返回 403 时，先用账户空间查完整分组标签。顶部共享菜单只在 default 使用 `-root` 别名。菜单和反向依赖均要求 MicroApp 有明确的分组标签，不按应用同名查询。应用表单通过 `panel-service` 保存工作负载端口，删除子应用时由后端核对并清理附属服务。资源概览实时查询分组的 Service 和 MicroApp，打开 YAML 前核对 UID 和分组标签。集群级 AppGroup 的详情地址、列表选择器和批处理创建参数复用 `src/utils/appgroup.ts`。AppGroup 只在非默认空间添加前缀，例如 `team.mysql`。资源管理页按 `w7panel.com/namespace` 标签显示和筛选 AppGroup，详情使用完整对象名。工作负载读取使用 `status.runtime.items[].namespace`。
 
 ### 计划任务
 
-`/app/cronjob` 按空间和 `w7panel.com/resource-type=batch` 查询 AppGroup，空组直接显示，清理最后一个任务后组仍保留。存在任务组时，首页通过 `readTasks` 并行分页读取本空间的 Job、CronJob，每页 200 条，按 `taskGroupName` 计数。首页可见时每 15 秒刷新。旧入口 `/app/jobgroups` 只做重定向，原有分组操作权限沿用。通过 `?group=组内逻辑名` 打开详情时再次校验空间和类型。周期执行记录只归入原任务。首页只提供新增分组，保存后进入分组详情。自定义组详情的“关联任务”提供新增任务，表单直接使用当前组的逻辑名和放置策略，无需再选组。镜像构建组不提供此操作。迁移得到的默认任务组按普通自定义组管理，可以删除，页面不会自动创建或重建。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 回归。
+`/app/cronjob` 按空间和 `w7panel.com/resource-type=batch` 查询 AppGroup，空组直接显示，清理最后一个任务后组仍保留。存在任务组时，首页通过 `readTasks` 并行分页读取本空间的 Job、CronJob，每页 200 条，按 `taskGroupName` 计数。首页可见时每 15 秒刷新。旧入口 `/app/jobgroups` 只做重定向，原有分组操作权限沿用。通过 `?group=完整分组名` 打开详情时再次校验空间和类型。周期执行记录只归入原任务。首页只提供新增分组，保存后进入分组详情。自定义组详情的“关联任务”提供新增任务，表单直接使用当前组的 metadata.name 和放置策略，无需再选组。镜像构建组不提供此操作。迁移得到的默认任务组按普通自定义组管理，可以删除，页面不会自动创建或重建。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 回归。
 
 ### AppGroup 展示和编辑
 

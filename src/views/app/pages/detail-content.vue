@@ -528,7 +528,7 @@ export default {
     async created(){
         this.userInfo = getUserInfo();
         
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         
         // getMirror 必须等待，其他可以并行
         await this.getMirror();

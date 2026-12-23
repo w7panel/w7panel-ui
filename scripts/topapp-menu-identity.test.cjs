@@ -39,8 +39,9 @@ assert.deepEqual(mappedRootItem, {
   title: 'CKM',
   name: 'w7panel-ckm-root',
   appGroupName: 'w7panel-ckm',
+  namespace: 'default',
   roles: ['admin'],
-}, 'menu routing identity must use the MicroApp resource name, not its AppGroup name');
+}, 'retain the group route, MicroApp resource name and namespace');
 
 assert.equal(getTopAppGroupName({
   metadata: {
@@ -48,7 +49,7 @@ assert.equal(getTopAppGroupName({
     labels: {'w7panel.com/group-name': 'w7panel-ckm'},
   },
 }), 'w7panel-ckm');
-assert.equal(getTopAppGroupName({metadata: {name: 'legacy-root'}}), 'legacy');
+assert.equal(getTopAppGroupName({metadata: {name: 'legacy-root'}}), '');
 assert.equal(getTopAppGroupName({
   metadata: {
     name: 'resource-root',
@@ -57,20 +58,25 @@ assert.equal(getTopAppGroupName({
 }), 'legitimate-root');
 assert.equal(
   getTopAppGroupName({metadata: {name: 'root-in-the-middle-root-item'}}),
-  'root-in-the-middle-root-item',
+  '',
 );
 
 const rootItem = {name: 'w7panel-ckm-root', appGroupName: 'w7panel-ckm'};
 assert.equal(findTopAppByRouteGroup([rootItem], 'w7panel-ckm-root'), rootItem);
 assert.equal(findTopAppByRouteGroup([rootItem], 'w7panel-ckm'), rootItem);
+assert.equal(findTopAppByRouteGroup([{name:'legacy-root'}], 'legacy-root'), undefined);
+assert.equal(findTopAppByRouteGroup([{name:'legacy-root', appGroupName:'other'}], 'legacy-root'), undefined);
+const teamItem = {name: 'shop', appGroupName: 'team.shop', namespace: 'team'};
+assert.equal(findTopAppByRouteGroup([teamItem], 'shop'), undefined, 'non-default object names cannot alias another group');
+assert.equal(findTopAppByRouteGroup([teamItem], 'team.shop'), teamItem);
 assert.equal(findTopAppByRouteGroup([rootItem], 'missing'), undefined);
 assert.equal(findTopAppByRouteGroup([rootItem], ''), undefined);
 
 const exactItem = {name: 'w7panel-ckm', appGroupName: 'another-group'};
 assert.equal(
   findTopAppByRouteGroup([rootItem, exactItem], 'w7panel-ckm'),
-  exactItem,
-  'root MicroApp identity must win over an AppGroup alias',
+  rootItem,
+  'resolve a full group name before a same-name MicroApp',
 );
 
 assert.equal(

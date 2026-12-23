@@ -321,7 +321,7 @@
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupTitle, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, appGroupIdentity, clusterGroupName, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
 import { k8sproxy } from '@/utils/api';
@@ -735,7 +735,12 @@ export default {
                 this.path = this.path_identifie;
                 this.releaseName = this.release_name || this.installInputParams.releaseName || this.installInputParams.releasename || '';
             }else{
-                this.releaseName = this.$route.query.releasename || '';
+                // 已收藏的旧升级地址只在 default 使用，原参数值就是该组的对象名。
+                this.appGroup = this.$route.query.groupName || this.$route.query.releasename || '';
+                this.releaseName = '';
+                if(this.$route.query.installNamespace){
+                    this.namespaceActive = this.$route.query.installNamespace;
+                }
                 this.path = decodeURIComponent(this.$route.query.path);
                 // 跳转到安装完成
                 if(this.$route.query.completeName){
@@ -743,8 +748,10 @@ export default {
                     this.installationName = this.$route.query.installationName || '';
                     this.complete.previousId = this.$route.query.previousInstallId || '';
                     this.complete.previousGeneration = Number(this.$route.query.previousGeneration) || 0;
+                    if(!this.installationName){
+                        await this.getInfo();
+                    }
                     this.getStatus(this.$route.query.completeName);
-                    this.getInfo();
                     return;
                 }
             }
@@ -823,16 +830,16 @@ export default {
                 token = data.thirdparty_cd_token;
                 clusterId = data.cluster_id;
             }catch{}
-            this.$router.push({query:{
+            await this.$router.push({query:{
                 path: this.path,
-                releasename: this.releaseName,
+                groupName: this.appGroup || this.$route.query.completeName,
+                installNamespace: this.namespaceActive,
                 domain: this.domain,
                 insClusterId: clusterId,
                 thirdpartyCDToken: token,
                 zipUrl: this.$route.query.zipUrl || '',
-            }}).then(()=>{
-                this.init();
-            })
+            }});
+            return this.init();
         },
         testInstallStatus(){
             this.installAlert[this.form.activeIdentifie].map((item,index)=>{
@@ -952,8 +959,8 @@ export default {
             })
         },
         async getInfo(reinstall = false){
-            if((!this.path||this.path=='undefined') && this.$route.query.completeName){
-                let {data} = await k8sproxy.get(groupPath(this.namespaceActive, this.$route.query.completeName));
+            if(!this.is_component && this.$route.query.completeName){
+                let {data} = await k8sproxy.get(getAppGroupApi(this.$route.query.completeName));
                 this.info = {
                     ...this.info,
                     title: getAppGroupTitle(data),
@@ -970,7 +977,10 @@ export default {
                 this.identifie = getAppGroupIdentifie(data);
                 this.setAppManifestType(data);
                 this.path = data.spec.install?.zpkUrl;
-                this.releaseName = this.$route.query.completeName;
+                const identity = appGroupIdentity(data, this.$route.query.completeName);
+                this.namespaceActive = identity.namespace;
+                this.appGroup = identity.groupName;
+                this.releaseName = logicalGroupName(data);
                 return true;
             }
             return panelApi.get('/zpk/config',{headers: this.registryAuthorization ? {'X-Registry-Authorization':this.registryAuthorization} : {}, params:{
@@ -979,7 +989,9 @@ export default {
                 // Configuration capture describes a future installation. Do
                 // not let a same-named application in the management panel
                 // turn this request into an upgrade or conflict check.
-                releaseName: this.isCaptureMode ? '' : this.releaseName,
+                namespace: this.namespaceActive,
+                groupName: this.isCaptureMode ? '' : this.appGroup,
+                releaseName: this.isCaptureMode || this.appGroup ? '' : this.releaseName,
                 reinstall,
             },noAlert:true}).then(async res=>{
                 if(!res?.data){return true}
@@ -1202,18 +1214,19 @@ export default {
                 // 设置选中tab
                 this.filterInstall();
 
+                const groupName = this.appGroup || clusterGroupName(this.namespaceActive, this.releaseName || res.data[0]?.releaseName);
                 for(let i in res.data){
-                    let deployName = res.data[i]?.deployName;
+                    const deployName = res.data[i]?.deployName;
                     let identifie = res.data[i]?.identifie;
                     
                     let f = this.form.forms.find(form=>form.identifie==identifie);
 
-                    if(deployName){
+                    if(groupName && deployName && !this.isCaptureMode){
                         
                         let { data } = await panelApi.get('/zpk/last-version/env',{params:{
-                            name: deployName,
+                            groupName, name: deployName,
                             namespace: this.namespaceActive,
-                        }}).catch(()=>({}));
+                        }}).catch(()=>({data:{}}));
 
                         f.isInstall = f.isInstall || (data.replicas==1);
 
@@ -1337,32 +1350,6 @@ export default {
             this.ingressclassList = data?.items?.map(i=>i.metadata.name) || [];
             this.form.ingressclass = this.ingressclassList?.[0] || '';
         },
-        // updateRelease(){
-        //     k8sproxy.get(groupPath(this.namespaceActive, this.releaseName),{loading:true}).then(async res=>{
-        //         let apps = res?.data?.status?.runtime?.items || [];
-        //         useLoadingStore().loading = true;
-        //         for(let i in apps){
-        //             let { data } = await k8sproxy.get("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+app[i].kind.toLowerCase()+'s'+"/"+apps[i].name,{noAlert:true});
-        //             let env = data?.spec?.template?.spec?.containers[0]?.env || [];
-
-        //             this.form.forms.forEach(f=>{
-        //                 let name = f.item.identifie.replace(/\_/g,'-') + '-' + this.releaseName;
-        //                 if(name !== apps[i].name){return};
-        //                 f?.startParams?.forEach(sp=>{
-        //                     sp.value = env.find(e=>e.name==sp.name)?.value || sp.value;
-        //                 });
-        //                 this.svAnnotations[f.identifie] = {
-        //                     'w7.cc/domains': data?.metadata?.annotations?.['w7.cc/domains'] || '',
-        //                     'w7.cc/ingress-domains': data?.metadata?.annotations?.['w7.cc/ingress-domains'] || '',
-        //                     'w7.cc/ingress-selector-name': data?.metadata?.annotations?.['w7.cc/ingress-selector-name'] || '',
-        //                 }
-        //             })
-        //         }
-        //         useLoadingStore().loading = false;
-        //     }).catch(()=>{
-        //         useLoadingStore().loading = false;
-        //     })
-        // },
         switchChange(identifie){
 			const item = this.form.forms.find(i=>i.identifie==identifie);
 			if(item?.isInstall && !this.isClusterConfigSupported(item)){
@@ -1534,7 +1521,7 @@ export default {
             return panelApi.get('/zpk/out-depends/env',{
                 params:{
                     identifie: identify,
-                    releaseName: dependency.releaseName || '',
+                    groupName: dependency.releaseName ? clusterGroupName(this.namespaceActive, dependency.releaseName) : '',
                     namespace: this.namespaceActive,
                 },
                 noAlert: true,
@@ -1819,7 +1806,7 @@ export default {
             if(!params.reinstall && !this.crdNotice.upgrade && !this.form.forms.some(item=>item.isUpgrade)) return {};
             const namespace = encodeURIComponent(params.namespace);
             const name = params.releaseName.toLowerCase().replaceAll('_','-');
-            const group = await k8sproxy.get(groupPath(namespace, name), {noAlert:true})
+            const group = await k8sproxy.get(this.appGroup ? getAppGroupApi(this.appGroup) : groupPath(params.namespace, name), {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
             const annotations = group?.metadata?.annotations;
             const install = group?.status?.install;
@@ -1848,21 +1835,22 @@ export default {
                 this.submittingInstall = false;
             }
         },
-        showInstallProgress({releaseName, installationName, dnsResolveError}, previous){
+        showInstallProgress({groupName, namespace, installationName, dnsResolveError}, previous){
             if(dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${dnsResolveError}`);
             this.installationReference = null;
             this.installationName = installationName || '';
-            this.releaseName = releaseName;
+            this.appGroup = groupName;
+            this.namespaceActive = namespace || this.namespaceActive;
             this.complete = {job:null,status:3,message:'',...previous};
             this.step = 3;
             if(this.is_component){
                 this.$emit('installed', this.identifie);
-                this.getStatus(releaseName);
+                this.getStatus(groupName);
             }else{
                 this.$router.push({query:{
-                    ...this.$route.query, completeName:releaseName, installationName,
+                    ...this.$route.query, completeName:groupName, installationName, installNamespace:this.namespaceActive,
                     previousInstallId:previous.previousId, previousGeneration:previous.previousGeneration,
-                }}).then(()=>this.getStatus(releaseName));
+                }}).then(()=>this.getStatus(groupName));
             }
         },
         // 安装状态
@@ -1888,6 +1876,14 @@ export default {
                 if(!isCurrent()) return;
                 installation = response.data;
                 if(reference.uid && installation.metadata?.uid !== reference.uid){throw new Error('应用关联的安装记录已变化')}
+                const ref = installation.status?.appGroup;
+                if(ref?.namespace && ref.namespace !== this.namespaceActive) throw new Error('应用安装空间不匹配');
+                // 由分组反查的声明只能确认当前分组，首次提交则允许回执指定实际单例。
+                if(reference.uid && ref?.name && ref.name !== name) throw new Error('安装声明与当前应用分组不匹配');
+                name = ref?.name || name;
+                if(!reference.uid && installation.spec?.releaseName){
+                    this.pendingReleaseName = installation.spec.releaseName;
+                }
                 const generation = installation.metadata?.generation;
                 const current = installation.status?.observedGeneration === generation
                     && (!complete.previousGeneration || generation > complete.previousGeneration);
@@ -1897,8 +1893,6 @@ export default {
                 if(previousAttempt && (phase === 'Installing' || phase === 'Ready')) phase = '';
                 this.complete.status = phase === 'Ready' ? 1 : phase === 'Failed' ? 2 : 3;
                 this.complete.message = ['Blocked', 'Failed', 'Ready'].includes(phase) ? (installation.status?.message || '') : '';
-                name = installation.status?.appGroup?.releaseName || name;
-                this.releaseName = name;
             };
             try {
                 if(reference){await readInstallation()}
@@ -1908,12 +1902,18 @@ export default {
                     this.interval = setTimeout(()=>this.getStatus(name), 1000);
                     return;
                 }
-                this.appGroup = name;
-                const ref = installation?.status?.appGroup;
-                if (ref?.namespace && ref.namespace !== this.namespaceActive) throw new Error('应用安装空间不匹配');
-                const path = ref?.name ? getAppGroupApi() + '/' + encodeURIComponent(ref.name) : groupPath(this.namespaceActive, name);
+                const path = getAppGroupApi(name);
                 const res = await k8sproxy.get(path, {noAlert:true});
                 if(!isCurrent()) return;
+                const identity = appGroupIdentity(res.data, name);
+                if(identity.namespace !== this.namespaceActive) throw new Error('应用安装空间不匹配');
+                this.appGroup = identity.groupName;
+                if(!this.is_component && this.installationName){
+                    this.info.title = getAppGroupTitle(res.data);
+                    this.info.icon = res.data?.spec?.info?.icon;
+                    this.identifie = getAppGroupIdentifie(res.data);
+                    this.path = res.data?.spec?.install?.zpkUrl || this.path;
+                }
                 const source = res?.data?.metadata?.annotations?.['w7panel.com/addon-record'];
                 if(!reference && source){
                     reference = JSON.parse(source);
@@ -1980,10 +1980,10 @@ export default {
         async getStatusApp(){
             const item = this.complete.job;
             if(!item) return;
-            const releaseName = this.appGroup;
+            const groupName = this.appGroup;
             const namespace = item.namespace || this.namespaceActive;
             const update = values => {
-                if (this.appGroup !== releaseName || this.complete.job !== item) return;
+                if (this.appGroup !== groupName || this.complete.job !== item) return;
                 Object.assign(item, values);
             };
             try {

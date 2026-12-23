@@ -248,7 +248,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                 name: 'group-helm',
                 component: ()=>import('@/views/app/apps/detail.vue'),
                 redirect: (route)=>{
-                    return {name:'group-helm-detail', params:route.params}
+                    return {name:'group-helm-detail', params:route.params, query:route.query, hash:route.hash}
                 },
                 meta: {
                     locale: '资源概览',
@@ -290,7 +290,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                 name: 'app-detail',
                 component: () => import('@/views/app/apps/detail.vue'),
                 redirect: (route)=>{
-                    return {name:'app-detail-detail', params:route.params, query:route.query}
+                    return {name:'app-detail-detail', params:route.params, query:route.query, hash:route.hash}
                 },
                 meta: {
                     locale: {key:'id'},

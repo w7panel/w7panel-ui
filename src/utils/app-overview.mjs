@@ -1,4 +1,4 @@
-import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, logicalGroupName } from './appgroup.ts';
+import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi } from './appgroup.ts';
 
 export const workloadKinds = {
     Deployment: '无状态应用', StatefulSet: '有状态应用', DaemonSet: '守护进程应用',
@@ -42,7 +42,7 @@ export function formatResource(key, value) {
     return text + ' ' + unit;
 }
 
-export function collectResources(manifest, group, services, namespace) {
+export function collectResources(manifest, group, services, namespace, microApps = []) {
     const rows = new Map();
     const runtime = group?.status?.runtime?.items || [];
     function add({ apiVersion, kind, metadata }) {
@@ -56,17 +56,21 @@ export function collectResources(manifest, group, services, namespace) {
         const id = [apiVersion, kind, ns, name].join('/');
         const path = isApp ? '/apis/apps/v1/namespaces/' + encodeURIComponent(ns) + '/'
             + kind.toLowerCase() + 's/' + encodeURIComponent(name) : '';
-        rows.set(id, { id, name, namespace: ns, api: apiVersion, kind, isApp, path });
+        rows.set(id, { id, name, namespace: ns, api: apiVersion, kind, isApp, path, uid: metadata.uid });
     }
-    manifest.forEach(resource => {
-        if (resource?.kind === 'List') resource.items?.forEach(add);
-        else if (resource) add(resource);
-    });
+    // Helm keeps a snapshot. Services and MicroApps must still belong to this group.
+    function addManifest(resource) {
+        if (!resource || resource.kind === 'Service' || resource.kind === 'MicroApp') return;
+        if (resource.kind === 'List') resource.items?.forEach(addManifest);
+        else add(resource);
+    }
+    manifest.forEach(addManifest);
     for (const item of runtime) {
         const kind = Object.keys(workloadKinds).find(k => k.toLowerCase() === item.kind?.toLowerCase());
         if (kind) add({ kind, apiVersion: 'apps/v1', metadata: { name: item.name, namespace: item.namespace || namespace } });
     }
-    services.forEach(service => add({ ...service, kind: 'Service', apiVersion: 'v1' }));
+    services.forEach(service => add({ metadata: service.metadata, kind: 'Service', apiVersion: 'v1' }));
+    microApps.forEach(item => add({ metadata: item.metadata, kind: 'MicroApp', apiVersion: 'w7panel.com/v1alpha1' }));
     return [...rows.values()].sort((a, b) => Number(b.isApp) - Number(a.isApp));
 }
 
@@ -331,12 +335,11 @@ function groupNamespace(group) {
 }
 
 function installReference(group) {
-    const { annotations } = group.metadata;
-    const name = logicalGroupName(group);
+    const { name, annotations } = group.metadata;
     const namespace = groupNamespace(group);
     const raw = annotations?.['w7panel.com/addon-record'];
     if (!name || !namespace) throw new Error('应用组信息不完整，请刷新后重试');
-    // Older applications use the normalized release name as their Install name.
+    // Legacy default-space installations used the AppGroup name for the Install.
     if (raw == null) return { resource: 'installs', name, namespace };
     let ref;
     try { ref = JSON.parse(raw); } catch { throw new Error('应用组的安装记录引用无效'); }
@@ -352,8 +355,8 @@ function installOptionIndex(options, row, group) {
     const label = 'w7panel.com/identifie';
     const legacy = 'w7.cc/identifie';
     const podLabels = spec.template.metadata?.labels;
-    const isMain = row.name === logicalGroupName(group);
     const root = group.spec?.identifie || group.spec?.addon?.name;
+    const isMain = root && normalizeIdentifie(row.name) === normalizeIdentifie(root);
     const panelId = metadata.labels?.[label] || metadata.annotations?.[label] || podLabels?.[label]
         || metadata.labels?.[legacy] || metadata.annotations?.[legacy] || podLabels?.[legacy]
         || group.status?.install?.items?.find(item => item.resources?.some(resource =>
@@ -398,7 +401,7 @@ function configurationRepoUrl(repoUrl) {
 async function storeStartParams(panelApi, repoUrl, namespace, module) {
     if (!panelApi || !repoUrl) return [];
     try {
-        // Request the installation schema. Passing releaseName would lock current values for upgrade.
+        // Request the installation schema without binding it to the existing group.
         const { data } = await panelApi.get('/zpk/config', {
             params: { repoUrl: configurationRepoUrl(repoUrl), namespace }, noAlert: true, timeout: 10000,
         });
@@ -453,16 +456,16 @@ const bootstrapListPath = addonApi + '/bootstrapinstalls';
 const declarationPath = ref => (ref.resource === 'bootstrapinstalls' ? bootstrapListPath : installListPath(ref.namespace))
     + '/' + encodeURIComponent(ref.name);
 
-function matchesGroup(group, record, bootstrap) {
+function matchesGroup(group, record, bootstrap, ref) {
     const { metadata, spec, status } = record;
     const namespace = groupNamespace(group);
     const target = bootstrap ? spec?.target : spec;
     if (!target || (bootstrap ? (target.namespace || 'default') : metadata?.namespace) !== namespace) return false;
     const actual = status?.appGroup;
     if (actual?.namespace && actual.namespace !== namespace) return false;
-    // The installer may resolve a singleton to a different release than the requested one.
     if (actual?.name) return actual.name === group.metadata.name;
-    return (actual?.releaseName || target.releaseName) === logicalGroupName(group);
+    // A same-name Install can target a different application.
+    return namespace === 'default' && !!ref?.uid && ref.uid === metadata?.uid;
 }
 
 function declarationRecord(group, data, ref) {
@@ -471,7 +474,7 @@ function declarationRecord(group, data, ref) {
     if (!metadata?.name || !metadata.uid || !metadata.resourceVersion || metadata.deletionTimestamp ||
         metadata.name !== ref.name || (metadata.namespace || '') !== (ref.namespace || '') ||
         (ref.uid && metadata.uid !== ref.uid) || (!bootstrap && spec?.namespace && spec.namespace !== ref.namespace) ||
-        !matchesGroup(group, data, bootstrap)) {
+        !matchesGroup(group, data, bootstrap, ref)) {
         throw new Error('安装声明与当前应用组不匹配或已变化，请刷新后重试');
     }
     return {
@@ -514,12 +517,13 @@ export async function loadLifecycle(client, group, discoverUnlinked = false) {
             if (unlinked && err.response?.status === 404) return null;
             throw err;
         });
+        if (unlinked && response && !response.data?.status?.appGroup?.name) return null;
         if (unlinked && (response === null || !matchesGroup(group, response.data, false))) {
             return await unlinkedRecord(client, group);
         }
         const { data } = response;
         const record = declarationRecord(group, data, ref);
-        record.configurable = record.kind === 'Install' && data.spec.releaseName === logicalGroupName(group);
+        record.configurable = record.kind === 'Install';
         return record;
     } catch {
         // A failed lookup cannot establish that the group is unmanaged.
@@ -533,7 +537,6 @@ export async function loadInstallConfig(client, group, row, chart, apps, panelAp
     const { data } = await client.get(declarationPath(ref), { noAlert: true });
     const { spec } = data;
     const record = declarationRecord(group, data, ref);
-    if (spec.releaseName !== logicalGroupName(group)) throw new Error('Install 与当前应用组不匹配，请刷新后重试');
     const { path, uid, resourceVersion, quotaResources } = record;
     const quotas = apps ? quotaRows(group, apps, quotaResources) : null;
     const index = installOptionIndex(spec.installOptions, row, group);
@@ -549,7 +552,7 @@ export async function loadInstallConfig(client, group, row, chart, apps, panelAp
     });
     const module = normalizeIdentifie(option.identifie);
     const root = normalizeIdentifie(chart?.app?.identify || group.spec?.identifie || group.spec?.addon?.name);
-    const isRoot = !module || module === root || (!root && (spec.installOptions.length === 1 || row.name === logicalGroupName(group)));
+    const isRoot = !module || module === root || (!root && spec.installOptions.length === 1);
     const values = isRoot ? chart : chart?.[module];
     // An AppGroup-level resource declaration describes the root, not every child chart.
     const params = startParams(row.app, quotas && !isRoot ? null : group);

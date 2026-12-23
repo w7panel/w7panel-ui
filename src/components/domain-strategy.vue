@@ -299,7 +299,7 @@
 </template>
 
 <script>
-import { logicalGroupName, groupListPath } from '@/utils/appgroup';
+import { getAppGroupTitle, groupListPath, listIngressServices } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { useNamespaceStore } from '@/store';
 import { panelApi } from '@/utils/api';
@@ -307,7 +307,7 @@ import domainStrategyPlugin from './domain-strategy-plugin.vue';
 import axios from 'axios';
 
 export default {
-    props: ['title', 'show', 'data', 'hideRewrite','multiple','isMicroComponents'],
+    props: ['namespace', 'title', 'show', 'data', 'hideRewrite','multiple','isMicroComponents'],
     emits: ['cancel', 'submit', 'refresh'],
 
     data() {
@@ -406,7 +406,7 @@ export default {
         }
     },
     created(){
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.namespace || useNamespaceStore().namespace;
         this.inRvproxy = this.$route.name == 'gateway-rvproxy-domain';
         this.showDrower = this.show;
         this.activeName = this.hideRewrite? 'header' : 'rewrite';
@@ -454,8 +454,8 @@ export default {
         },
 
         changeGroup(v){
-            return panelApi.get(`/namespaces/${encodeURIComponent(this.namespaceActive)}/appgroups/${encodeURIComponent(v)}/services`).then(res=>{
-                this.appList = (res.data?.data || res.data || []).map(i=>({title: i.metadata.name, name: i.metadata.name}));
+            return listIngressServices(panelApi, this.namespaceActive, v).then(items=>{
+                this.appList = items.map(i=>({title: i.metadata.name, name: i.metadata.name}));
             });
         },
         getGroups(){
@@ -463,8 +463,8 @@ export default {
                 let items = res?.data?.items;
                 this.groupList =items?.map(i=>{
                     return {
-                        title: i.metadata?.annotations?.title || logicalGroupName(i),
-                        name: logicalGroupName(i),
+                        title: i.metadata?.annotations?.title || getAppGroupTitle(i),
+                        name: i.metadata.name,
                         kind: i.kind?.toLowerCase()+'s',
                     }
                 });
