@@ -46,6 +46,11 @@ export function getAppGroupTitle(group: any) {
     return group?.spec?.info?.title || group?.spec?.info?.name || group?.metadata?.name || '';
 }
 
+export function getOverviewTitle(group: any) {
+    const { info, addon } = group?.spec || {};
+    return info?.title?.trim() || addon?.title?.trim() || info?.name?.trim() || group?.metadata?.name || '';
+}
+
 export function getAppGroupIdentifie(group: any) {
     return group?.spec?.identifie || group?.metadata?.labels?.['w7panel.com/identifie'] || '';
 }

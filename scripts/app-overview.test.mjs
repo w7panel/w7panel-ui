@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, readInstall, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
-    groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit, setInstallEnabled,
+    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
 
 async function snapshotFor(client, group, panel) {
@@ -92,7 +92,7 @@ test('quota summary only shows configured limits and ignores allocation and usag
     const { group } = fixture();
     const summary = quotaSummary(group);
     assert.deepEqual(summary.map(item => [item.name, item.total == null ? null : formatResource(item.key, item.total)]),
-        [['CPU', '4 核'], ['内存', '8 GB'], ['GPU', null], ['带宽', '100 Mbps']]);
+        [['CPU', '4 核'], ['内存', '8 GB'], ['带宽', '100 Mbps'], ['系统盘', null], ['并发数', null]]);
     group.status = { scheduling: { resources: {
         allocated: { memory: '1Gi', 'egress-bandwidth': '8M' }, used: { cpu: '500m' },
     } } };
@@ -286,7 +286,7 @@ test('zero and missing group quotas allow setting or clearing limits while posit
     limits.resources = {cpu:'0m',memory:'8Gi','egress-bandwidth':0,'ingress-bandwidth':'0M'};
     const {config,client,calls} = await resourceEditor(row,group);
     const [cpu, memory, gpu, bandwidth] = config.fields;
-    assert.deepEqual(quotaSummary(group).map(q=>q.total),[null,quantity('8Gi'),null,null]);
+    assert.deepEqual(quotaSummary(group).map(q=>q.total),[null,quantity('8Gi'),null,null,null]);
     cpu.value='100';
     memory.value='5';
     gpu.value='2';
@@ -305,7 +305,7 @@ test('a single bandwidth parameter enforces both ingress and egress quotas', asy
     const { row, group } = fixture();
     group.spec.scheduling.resourceLimits.resources['ingress-bandwidth']='60M';
     group.spec.scheduling.resourceLimits.resources['egress-bandwidth']='0';
-    assert.equal(quotaSummary(group).find(q=>q.name==='带宽').total,60e6);
+    assert.deepEqual(quotaSummary(group).filter(q=>q.name.includes('带宽')).map(q=>[q.name,q.total]), [['上行带宽',null],['下行带宽',60e6]]);
     const {config,client,calls} = await resourceEditor(row, group);
     const up=config.fields.find(f=>f.key==='egress-bandwidth');
     assert.deepEqual(config.fields.filter(f=>f.key.includes('bandwidth')).map(f=>[f.name,f.param,f.unit]),
@@ -957,7 +957,7 @@ async function overviewFixture(auth = {}) {
     new Function('require','exports',output.outputText)(id=>deps[id] || {},mod);
     const component = mod.default;
     const ctx = {
-        ...component.methods, request:0, tab:'resources', editable:false,
+        ...component.methods, request:0, editable:false,
         $modal:{confirm(dialog) { ctx.dialog = dialog; }},
         $route:{params:{group:'team.store'}, query:{}},
         groupIdentity: groupApi.appGroupIdentity(group,group.metadata.name),
@@ -967,62 +967,68 @@ async function overviewFixture(auth = {}) {
     return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi};
 }
 
-test('group quota editor converts units and merges only edited Install limits, including explicit clears', async () => {
-    const {group, client, record, calls} = installFixture();
-    const resources = {
-        memory:'1024Mi', cpu:'1500m', 'egress-bandwidth':'50M', 'ingress-bandwidth':'50M', 'vendor.io/device':'2', pods:'3',
-    };
+test('Install quota edits preserve untouched resources and only clear unchecked limits', async () => {
+    const {group, client, calls} = installFixture();
+    const resources = {memory:'1024Mi', cpu:'1500m', 'egress-bandwidth':'50M', 'ingress-bandwidth':'50M',
+        'vendor.io/device':'2', 'nvidia.com/gpu':'2', pods:'1k'};
     group.spec.scheduling.resourceLimits = {coveredResources:Object.keys(resources), resources};
-    record.spec.scheduling = {resourceLimits:{resources:{cpu:'6', memory:'8Gi'}}};
     const lifecycle = await loadLifecycle(client,group);
-    const fields = groupQuotaFields(group);
-    const byKey = Object.fromEntries(fields.map(f=>[f.key,f]));
-    assert.equal(byKey.memory.unit,'GB');
-    assert.equal(byKey.memory.value,'1');
-    assert.equal(byKey.cpu.value,'1.5');
-    assert.deepEqual(fields.filter(f=>f.key.includes('bandwidth')).map(f=>[f.name,f.value,f.unit]), [['带宽','50','Mbps']]);
-    changeMemoryUnit(byKey.memory, 'MB');
-    assert.equal(byKey.memory.value,'1024');
-    await saveGroupQuotas(client,lifecycle,fields);
+    const form = groupQuotaForm(group, lifecycle.kind);
+    const q = form.quotas;
+    assert.equal(q.memory.unit,'Mi');
+    assert.equal(q.cpu.value,'1500');
+    assert.equal(q.pods.value,'1000');
+    assert.equal(q['nvidia.com/gpu'],undefined);
+    assert.equal(form.splitBandwidth,false);
+    await saveGroupQuotas(client,lifecycle,form);
     assert.equal(calls.length,1);
-    byKey.memory.value='512';
-    byKey.cpu.value='0.75';
-    byKey['egress-bandwidth'].value='12.5';
-    byKey.pods.value='0';
-    byKey['nvidia.com/gpu'].value='2';
-    await saveGroupQuotas(client,lifecycle,fields);
+    q.memory.value='512';
+    q.cpu.value='750';
+    q['egress-bandwidth'].value='12.5';
+    q.pods.checked=false;
+    Object.assign(q['ephemeral-storage'], {checked:true,value:'20'});
+    await saveGroupQuotas(client,lifecycle,form);
     assert.equal(calls[1].path,'/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config');
     assert.equal(calls[1].options.headers['Content-Type'],'application/merge-patch+json');
     assert.deepEqual(calls[1].body,{
         metadata:{uid:'install-id',resourceVersion:'98'},
         spec:{scheduling:{resourceLimits:{resources:{
-            cpu:'750m', memory:'512Mi', 'nvidia.com/gpu':'2', pods:'0', 'ingress-bandwidth':'12500000', 'egress-bandwidth':'12500000',
+            cpu:'750m', memory:'512Mi', 'ephemeral-storage':'20Gi', pods:'0', 'ingress-bandwidth':'12.5M', 'egress-bandwidth':'12.5M',
         }}}},
     });
+    resources.pods = '0';
+    const reopened = groupQuotaForm(group, lifecycle.kind);
+    assert.equal(reopened.quotas.pods.checked,false);
+    assert.equal(reopened.quotas.pods.value,'');
 });
 
-test('one bandwidth input sets and clears both group quotas without changing other resources', async () => {
+test('combined and split bandwidth edits preserve the other direction unless explicitly merged', async () => {
     const {group, client, calls} = installFixture();
     const lifecycle = await loadLifecycle(client,group);
-    for (const [value, expected] of [['25','25M'],['','0'],['0','0']]) {
-        const fields = groupQuotaFields(group);
-        fields.find(f=>f.name==='带宽').value=value;
-        await saveGroupQuotas(client,lifecycle,fields);
-        const resources = calls.at(-1).body.spec.scheduling.resourceLimits.resources;
-        assert.deepEqual(resources,{'egress-bandwidth':expected,'ingress-bandwidth':expected});
-        assert.equal(quotaSummary(group).find(q=>q.name==='带宽').total,100e6);
+    const form = groupQuotaForm(group, lifecycle.kind);
+    form.quotas['egress-bandwidth'].checked=false;
+    await saveGroupQuotas(client,lifecycle,form);
+    assert.deepEqual(calls.at(-1).body.spec.scheduling.resourceLimits.resources,{'egress-bandwidth':'0','ingress-bandwidth':'0'});
+    group.spec.scheduling.resourceLimits.resources['ingress-bandwidth']='25M';
+    const split = groupQuotaForm(group, lifecycle.kind);
+    assert.equal(split.splitBandwidth,true);
+    split.quotas['ingress-bandwidth'].value='15';
+    assert.deepEqual(groupQuotaChanges(split,lifecycle.kind),{resources:{'ingress-bandwidth':'15M'}});
+    split.splitBandwidth=false;
+    assert.deepEqual(groupQuotaChanges(split,lifecycle.kind),{resources:{'ingress-bandwidth':'100M'}});
+});
+
+test('invalid checked quotas cannot issue a partial patch', async () => {
+    const {group, client, calls} = installFixture();
+    const lifecycle = await loadLifecycle(client,group);
+    const form = groupQuotaForm(group, lifecycle.kind);
+    form.quotas.cpu.value='5';
+    for (const [key,value] of [['pods','1.2'],['memory','-1'],['egress-bandwidth','0'],['ephemeral-storage','']]) {
+        Object.assign(form.quotas[key], {checked:true,value});
+        await assert.rejects(saveGroupQuotas(client,lifecycle,form),/大于 0|正整数/);
+        form.quotas[key].checked=false;
     }
-});
-
-test('invalid quota fields cannot issue a partial patch', async () => {
-    const {group, client, calls} = installFixture();
-    const lifecycle = await loadLifecycle(client,group);
-    const fields = groupQuotaFields(group);
-    const values = {cpu:'0.0001',memory:'-1','nvidia.com/gpu':'1.2','egress-bandwidth':'0.0000001'};
-    for (const field of fields) field.value=values[field.key];
-    assert.equal(Object.keys(groupQuotaChanges(fields).errors).length,4);
-    await assert.rejects(saveGroupQuotas(client,lifecycle,fields),/配额输入/);
-    await assert.rejects(saveGroupQuotas(client,{kind:'workload'},fields),/配额来源/);
+    await assert.rejects(saveGroupQuotas(client,{kind:'workload'},form),/配额来源/);
     assert.equal(calls.length,1);
 });
 
@@ -1051,13 +1057,13 @@ test('quota editing requires founder, edit permission and a verified target, inc
     ctx.openQuota();
     assert.equal(ctx.canEditQuota,true);
     assert.equal(ctx.quotaChanged,false);
-    ctx.editQuota.fields[0].value='5';
+    ctx.editQuota.form.quotas.cpu.value='5';
     auth['w7.cc/role']='normal';
     assert.equal(await ctx.saveQuota(),false);
     assert.equal(patches.length,0);
     auth['w7.cc/role']='founder';
     ctx.openQuota();
-    ctx.editQuota.fields[0].value='5';
+    ctx.editQuota.form.quotas.cpu.value='5';
     await ctx.saveQuota();
     assert.deepEqual(patches[0].body.spec,{scheduling:{resourceLimits:{resources:{cpu:'5'}}}});
     assert.equal(ctx.editQuota,null);
@@ -1093,10 +1099,10 @@ test('BootstrapInstall receives quota writes while the summary and editor use Ap
     assert.equal(ctx.canBatch('stop'),false);
     assert.equal(ctx.canEditQuota,true);
     assert.equal(ctx.quotaSummary[0].total,4);
-    assert.equal(ctx.editQuota.fields[0].value,'4');
+    assert.equal(ctx.editQuota.form.quotas.cpu.value,'4');
     await ctx.checkQuotas();
-    ctx.editQuota.fields[0].value='';
-    ctx.editQuota.fields.find(f=>f.name==='带宽').value='15';
+    ctx.editQuota.form.quotas.cpu.checked=false;
+    ctx.editQuota.form.quotas['egress-bandwidth'].value='15';
     assert.equal(await ctx.saveQuota(),true);
     await ctx.load();
     assert.deepEqual(patches,[{path,body:{
@@ -1119,8 +1125,8 @@ test('bootstrap default namespace, resolved release and CRD pruning are checked'
     assert.equal(target.enabled,false);
     client.patch = async () => undefined;
     await assert.rejects(setInstallEnabled(client,target,true),/未确认 BootstrapInstall 启停结果/);
-    const fields=groupQuotaFields(group);
-    fields[0].value='3';
+    const fields=groupQuotaForm(group,target.kind);
+    fields.quotas.cpu.value='3';
     client.patch = async (path,body,options) => {
         calls.push({path,options});
         return {data:{spec:{target:record.spec.target}}};
@@ -1176,17 +1182,19 @@ test('unmanaged groups edit only the changed limits and covered keys on the exis
     ctx.openQuota();
     assert.equal(ctx.canConfigure,false);
     assert.equal(ctx.editQuota.record.kind,'AppGroup');
-    const fields=Object.fromEntries(ctx.editQuota.fields.map(f=>[f.key,f]));
+    const fields=ctx.editQuota.form.quotas;
     fields.cpu.value='1.5';
-    fields.memory.value='';
-    fields['egress-bandwidth'].value='0';
-    fields['nvidia.com/gpu'].value='1';
+    fields.memory.checked=false;
+    fields['egress-bandwidth'].checked=false;
+    assert.equal(fields.pods.value,'5');
+    assert.equal(fields.pods.checked,false);
+    fields.pods.checked=true;
     assert.equal(await ctx.saveQuota(),true);
     assert.deepEqual(patches,[{path:groupPath,body:{
         metadata:{uid:'g-id',resourceVersion:'11'},
         spec:{scheduling:{resourceLimits:{
-            coveredResources:['cpu','vendor.io/device','nvidia.com/gpu'],
-            resources:{cpu:'1500m',memory:null,'nvidia.com/gpu':'1','egress-bandwidth':null,'ingress-bandwidth':null},
+            coveredResources:['cpu','vendor.io/device','pods'],
+            resources:{cpu:'1.5'},
         }}},
     }}]);
     assert.deepEqual(policy,before);
@@ -1199,8 +1207,8 @@ test('an AppGroup without scheduling activates the two bandwidth keys on first e
     const target=await loadLifecycle(k8sproxy,group,true);
     await assert.rejects(setInstallEnabled(k8sproxy,target,false),/安装声明启停参数无效/);
     assert.equal(patches.length,0);
-    const fields=groupQuotaFields(group);
-    fields.find(f=>f.name==='带宽').value='50';
+    const fields=groupQuotaForm(group,target.kind);
+    Object.assign(fields.quotas['egress-bandwidth'], {value:'50',checked:true});
     await saveGroupQuotas(k8sproxy,target,fields);
     assert.deepEqual(patches[0].body.spec.scheduling,{
         queueingStrategy:'BestEffortFIFO',placementStrategy:'spread',
@@ -1239,10 +1247,10 @@ test('quota version conflict keeps changes visible and never retries against App
     ctx.editable=true;
     await ctx.load();
     ctx.openQuota();
-    ctx.editQuota.fields[0].value='5';
+    ctx.editQuota.form.quotas.cpu.value='5';
     assert.equal(await ctx.saveQuota(),false);
     assert.equal(ctx.editQuota.stale,true);
-    assert.equal(ctx.editQuota.fields[0].value,'5');
+    assert.equal(ctx.editQuota.form.quotas.cpu.value,'5');
     assert.equal(await ctx.saveQuota(),false);
     assert.deepEqual(writes,['/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config']);
 });
@@ -1290,12 +1298,13 @@ test('overview loads and edits the cluster group, keeps the release namespace an
         ['/namespaces/team/appgroups/team.store/services'], '/apis/w7panel.com/v1alpha1/namespaces/team/microapps', workloadPath,
         '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/team.store']);
     assert.equal(ctx.info.当前版本, '1.0');
-    assert.equal(ctx.info.目标版本, '2.0');
-    assert.equal(ctx.info.应用标题, '商店');
+    assert.equal(ctx.info.目标版本, undefined);
+    assert.equal(ctx.info.应用名称, '商店');
     assert.equal(ctx.apps[0].app, app);
     ctx.navigate(ctx.apps[0], 'files');
     assert.deepEqual(routes[0].query, {resourceNamespace:'worker-space'});
     assert.equal(routes[0].params.group, 'team.store');
+    ctx.editable = true;
     ctx.openInfo();
     ctx.editInfo.title = '新标题';
     await ctx.saveInfo();
@@ -1326,7 +1335,7 @@ test('overview uses live group membership for Services and MicroApps, including 
         {apiVersion:'v1',kind:'ConfigMap',metadata:{name:'config'}},
     ]});
     panelApi.get = async path => path === '/namespaces/team/appgroups/team.store/services'
-        ? {data:{data:[web]}} : {data:{manifest}};
+        ? {data:{data:[web]}} : {data:{manifest,chart:{values:{replicas:2}}}};
     const get = k8sproxy.get;
     let selector;
     k8sproxy.get = async (path, opts) => {
@@ -1337,7 +1346,7 @@ test('overview uses live group membership for Services and MicroApps, including 
     await ctx.load();
     assert.equal(selector, 'w7panel.com/group-name=team.store');
     assert.deepEqual(ctx.resources.map(r => r.namespace + '/' + r.name), ['worker-space/api','team/config','shared/web','team/ui']);
-    assert.equal(ctx.release.manifest, manifest);
+    assert.deepEqual(ctx.chartValues, {replicas:2});
     ctx.apis = {core:{v1:{Service:{resource:'services',scope:'Namespaced'}}}};
     ctx.$message.warning = msg => { ctx.warning = msg; };
     k8sproxy.get = async () => ({data:{metadata:{...web.metadata,uid:'replacement'}}});
@@ -1376,7 +1385,7 @@ test('read-only overview ignores conflicting and additional Install quotas', asy
     await ctx.load();
     assert.equal(ctx.canConfigure, false);
     assert.deepEqual(ctx.quotaSummary.map(q => [q.name, formatResource(q.key, q.total)]), [
-        ['CPU','4 核'], ['内存','8 GB'], ['GPU','—'], ['带宽','100 Mbps'],
+        ['CPU','4 核'], ['内存','8 GB'], ['带宽','100 Mbps'], ['系统盘','—'], ['并发数','—'],
     ]);
     assert.equal(ctx.quotas[0].total, 4);
     assert.equal(ctx.quotas[0].used, 0.8);
@@ -1407,7 +1416,7 @@ test('batch config uses AppGroup totals, rechecks them and still verifies the In
     await ctx.load();
     ctx.openQuota();
     assert.equal(ctx.quotaSummary[0].total,4);
-    assert.equal(ctx.editQuota.fields[0].value,'4');
+    assert.equal(ctx.editQuota.form.quotas.cpu.value,'4');
     const [{resources:config}] = await loadInstallConfigs(k8sproxy,group,ctx.apps);
     const cpu = config.fields.find(f=>f.key==='cpu');
     assert.equal(cpu.total,4);
@@ -1960,4 +1969,34 @@ test('document shows referenced storage and domain but never patches them or the
         {op:'test',path:'/spec/installOptions/1/envkv/3/name',value:'PORT'},
         {op:'add',path:'/spec/installOptions/1/envkv/3/value',value:'9090'},
     ]);
+});
+
+test('overview uses per-field addon fallbacks and only patches the instance title', async () => {
+    const {ctx, group, patches} = await overviewFixture();
+    group.spec.info = {name:' ', title:'  ', description:'local description', icon:''};
+    group.spec.addon = {name:'demo', title:'Demo', description:'addon description', iconUrl:'demo.svg', repoUrl:'repo'};
+    await ctx.load();
+    assert.equal(ctx.appIcon, 'demo.svg');
+    assert.deepEqual(ctx.info, {应用名称:'Demo',当前版本:'1.0',应用描述:'local description',应用标识:'demo',命名空间:'team'});
+    ctx.editable=true;
+    ctx.openInfo();
+    assert.deepEqual(ctx.editInfo,{title:'Demo'});
+    ctx.editInfo.title='  ';
+    assert.equal(await ctx.saveInfo(),false);
+    ctx.editInfo.title='  My App  ';
+    await ctx.saveInfo();
+    assert.equal(patches.length,1);
+    assert.deepEqual(patches[0].body.spec,{info:{title:'My App'}});
+});
+
+test('direct group changes can update coverage alone without deleting values or unknown fields', async () => {
+    const {group} = fixture();
+    const limits = group.spec.scheduling.resourceLimits;
+    limits.coveredResources.push('nvidia.com/gpu','ephemeral-storage','pods');
+    Object.assign(limits.resources,{'nvidia.com/gpu':'2','ephemeral-storage':'1024Mi',pods:'6'});
+    const form = groupQuotaForm(group,'AppGroup');
+    assert.deepEqual(quotaSummary(group).slice(-2).map(q => [q.name,formatResource(q.key,q.total)]),[['系统盘','1 GB'],['并发数','6 个']]);
+    form.quotas.pods.checked=false;
+    assert.deepEqual(groupQuotaChanges(form,'AppGroup'), {coveredResources:limits.coveredResources.filter(k=>k!=='pods')});
+    assert.equal(limits.resources.pods,'6');
 });

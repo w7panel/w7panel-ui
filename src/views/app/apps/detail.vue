@@ -220,7 +220,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, getAppGroupApi, appGroupIdentity } from '@/utils/appgroup';
+import { getAppGroupTitle, getOverviewTitle, getAppGroupApi, appGroupIdentity } from '@/utils/appgroup';
 import { namespaceMicroAppBackend } from '@/utils/app-instance';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
@@ -2015,7 +2015,10 @@ export default {
         },
         // 只刷新data
         applyGroupInfo(group){
-            this.groupTitle = getAppGroupTitle(group);
+            if (this.resolvedGroup && this.resolvedGroup.groupName === group.metadata?.name) {
+                this.resolvedGroup.resource = group;
+            }
+            this.groupTitle = group?.spec?.install?.isHelm ? getOverviewTitle(group) : getAppGroupTitle(group);
             const { helmTab, list } = this.arrangeList(group);
             this.isHelmApp = Boolean(helmTab?.length);
             this.applist = helmTab.concat(list);
@@ -2082,7 +2085,7 @@ export default {
             let items = filterAppGroupWorkloadItems(data?.status?.runtime?.items || []);
             if(data?.spec?.install?.isHelm){
                 helmTab.push({
-                    title: getAppGroupTitle(data) + '资源概览',
+                    title: getOverviewTitle(data) + ' 资源概览',
                     isHelm: true,
                     groupName: this.$route.params.group,
                     key: 'helm-' + this.$route.params.group,

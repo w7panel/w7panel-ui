@@ -136,3 +136,5 @@ src/api/*
 !src/views/app/pages/workload-config.vue
 !scripts/app-overview.test.mjs
 !scripts/store-install-capture.test.cjs
+!src/components/resource-quota-form.vue
+!src/utils/resource-quota.mjs

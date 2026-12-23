@@ -1,5 +1,13 @@
 <template>
     <div class="overview">
+        <div v-if="editable" class="batch">
+            <a-button :type="groupStatus === '已停用' ? 'secondary' : 'primary'" :disabled="!canBatch('restart')" @click="confirmBatch('restart')"><template #icon><icon-refresh /></template>全部重启</a-button>
+            <a-button v-if="canBatch('start')" :type="groupStatus === '已停用' ? 'primary' : 'secondary'" @click="confirmBatch('start')"><template #icon><icon-play-arrow /></template>全部启动</a-button>
+            <a-button v-if="canBatch('stop')" @click="confirmBatch('stop')"><template #icon><icon-poweroff /></template>全部停用</a-button>
+            <a-button v-if="canConfigure" :disabled="loading || batching || !apps.some(row => row.app)" @click="configure">
+                <template #icon><icon-settings /></template>应用配置
+            </a-button>
+        </div>
         <div class="summary">
             <section class="quota-card">
                 <header>
@@ -11,12 +19,12 @@
                     </a-button>
                 </header>
                 <dl class="quota-grid">
-                    <div v-for="item in quotaSummary" :key="item.key">
+                    <template v-for="item in quotaSummary" :key="item.key">
                         <dt>{{ item.name }}</dt>
-                        <dd v-if="!appGroup" class="quota-empty">—</dd>
-                        <dd v-else-if="item.total == null" class="quota-empty">不限制</dd>
+                        <dd v-if="!appGroup">—</dd>
+                        <dd v-else-if="item.total == null">不限制</dd>
                         <dd v-else>{{ formatResource(item.key, item.total) }}</dd>
-                    </div>
+                    </template>
                 </dl>
                 <div class="ready">
                     <span>应用　<b>{{ apps.filter(a => a.status === '运行中').length }} / {{ apps.length }}</b></span>
@@ -26,116 +34,86 @@
             <section>
                 <header>
                     <h3>基础信息</h3>
-                    <a-button v-if="editable && appGroup" class="hint" type="text" size="small" @click="openInfo">
+                    <a-button v-if="editable && appGroup" class="hint" type="text" size="small" aria-label="编辑应用名称" @click="openInfo">
                         <template #icon><icon-edit /></template>编辑
                     </a-button>
                 </header>
-                <dl class="info-grid">
-                    <template v-for="(value, label) in info" :key="label">
-                        <dt>{{ label }}</dt><dd><a-typography-text :ellipsis="{ rows: 1, showTooltip: true }">{{ value || '—' }}</a-typography-text></dd>
-                    </template>
-                </dl>
+                <div class="app-info">
+                    <img v-if="appIcon && appIcon !== failedIcon" :key="appIcon" class="app-icon" :src="appIcon" alt="应用图标" @error="failedIcon = appIcon" />
+                    <div v-else class="app-icon fallback-icon" aria-label="默认应用图标"><icon-apps /></div>
+                    <dl class="info-grid">
+                        <template v-for="(value, label) in info" :key="label">
+                            <dt>{{ label }}</dt>
+                            <dd><a-typography-text :ellipsis="{ rows: label === '应用描述' ? 2 : 1, showTooltip: true }">{{ value || '—' }}</a-typography-text></dd>
+                        </template>
+                    </dl>
+                </div>
             </section>
         </div>
-        <a-alert v-if="warning" class="mt-10" type="warning">{{ warning }}</a-alert>
-        <div v-if="editable" class="batch">
-            <a-button :type="groupStatus === '已停用' ? 'secondary' : 'primary'" :disabled="!canBatch('restart')" @click="confirmBatch('restart')"><template #icon><icon-refresh /></template>全部重启</a-button>
-            <a-button v-if="canBatch('start')" :type="groupStatus === '已停用' ? 'primary' : 'secondary'" @click="confirmBatch('start')"><template #icon><icon-play-arrow /></template>全部启动</a-button>
-            <a-button v-if="canBatch('stop')" @click="confirmBatch('stop')"><template #icon><icon-poweroff /></template>全部停用</a-button>
-            <a-button v-if="canConfigure" :disabled="loading || batching || !apps.some(row => row.app)" @click="configure">
-                <template #icon><icon-settings /></template>应用配置
-            </a-button>
+        <a-alert v-if="warning" class="mb-20" type="warning">{{ warning }}</a-alert>
+        <div class="toolbar">
+            <a-select v-model="filter" aria-label="资源类型">
+                <a-option value="apps">应用（Apps）</a-option>
+                <a-option value="all">全部资源</a-option>
+                <a-option v-for="kind in kinds" :key="kind" :value="kind">{{ kind }}</a-option>
+            </a-select>
+            <a-input-search v-model="keyword" allow-clear placeholder="请输入资源名称" />
+            <a-tooltip content="刷新资源"><a-button aria-label="刷新资源" :loading="loading" :disabled="batching" @click="load()"><template #icon><icon-sync /></template></a-button></a-tooltip>
         </div>
-        <a-tabs v-model:active-key="tab" class="helm-detail-tabs">
-            <a-tab-pane key="resources" title="Resources">
-                <div class="toolbar">
-                    <a-select v-model="filter" aria-label="资源类型">
-                        <a-option value="apps">应用（Apps）</a-option>
-                        <a-option value="all">全部资源</a-option>
-                        <a-option v-for="kind in kinds" :key="kind" :value="kind">{{ kind }}</a-option>
-                    </a-select>
-                    <a-input-search v-model="keyword" allow-clear placeholder="请输入资源名称" />
-                    <a-tooltip content="刷新资源"><a-button aria-label="刷新资源" :loading="loading" :disabled="batching" @click="load()"><template #icon><icon-sync /></template></a-button></a-tooltip>
-                </div>
-                <a-table :data="filtered" class="cptable" row-key="id" :loading="loading" :pagination="false" :bordered="false" :scroll="{ x: 730 }">
-                    <template #columns>
-                        <a-table-column title="资源名称">
-                            <template #cell="{record}">
-                                <button v-if="record.isApp" class="resource-name" @click="navigate(record,'detail')">{{ record.name }}</button>
-                                <span v-else>{{ record.name }}</span>
-                                <small>{{ workloadKinds[record.kind] || record.kind }}{{record.namespace !== namespace ? ' · ' + record.namespace : ''}}</small>
-                            </template>
-                        </a-table-column>
-                        <a-table-column title="状态" :width="108">
-                            <template #cell="{record}">
-                                <a-badge v-if="record.isApp" :status="statusColor(record.status)" :text="record.status || '未知'" />
-                                <span v-else>—</span>
-                            </template>
-                        </a-table-column>
-                        <a-table-column title="就绪" :width="84">
-                            <template #cell="{record}">
-                                <span v-if="record.app" :title="record.stopped ? '启动时将恢复 ' + record.targetReplicas + ' 个副本' : undefined">{{ record.ready }} / {{ record.targetReplicas }}</span>
-                                <span v-else>—</span>
-                            </template>
-                        </a-table-column>
-                        <a-table-column title="单副本限制">
-                            <template #cell="{record}">{{ limitsText(record) }}</template>
-                        </a-table-column>
-                        <a-table-column title="操作" :width="176" fixed="right">
-                            <template #cell="{record}">
-                                <div class="actions">
-                                    <template v-if="record.app">
-                                        <a-tooltip v-if="webshell" content="命令行"><button class="opt-icon" aria-label="命令行" :disabled="record.stopped" @click="tool={record,view:'terminal'}"><icon-code-square /></button></a-tooltip>
-                                        <a-tooltip v-if="fileEditor" content="文件管理"><button class="opt-icon" aria-label="文件管理" :disabled="record.stopped" @click="navigate(record,'files')"><icon-folder /></button></a-tooltip>
-                                        <a-tooltip content="查看日志"><button class="opt-icon" aria-label="查看日志" @click="tool={record,view:'logs'}"><icon-file /></button></a-tooltip>
-                                        <a-tooltip content="域名管理"><button class="opt-icon" aria-label="域名管理" @click="navigate(record,'domain')"><icon-link /></button></a-tooltip>
-                                    </template>
-                                    <a-tooltip v-if="debug" content="YAML"><button class="opt-icon" aria-label="YAML" @click="openYaml(record)"><icon-code /></button></a-tooltip>
-                                </div>
-                            </template>
-                        </a-table-column>
+        <a-table :data="filtered" class="cptable" row-key="id" :loading="loading" :pagination="false" :bordered="false" :scroll="{ x: 730 }">
+            <template #columns>
+                <a-table-column title="资源名称">
+                    <template #cell="{record}">
+                        <button v-if="record.isApp" class="resource-name" @click="navigate(record,'detail')">{{ record.name }}</button>
+                        <span v-else>{{ record.name }}</span>
+                        <small>{{ workloadKinds[record.kind] || record.kind }}{{record.namespace !== namespace ? ' · ' + record.namespace : ''}}</small>
                     </template>
-                </a-table>
-            </a-tab-pane>
-            <a-tab-pane key="manifests" title="Manifests">
-                <div ref="manifest"></div>
-            </a-tab-pane>
-            <a-tab-pane key="notes" title="Notes">
-                <pre class="helm-notes">{{ release.info?.notes || '暂无说明' }}</pre>
-            </a-tab-pane>
-        </a-tabs>
-        <a-modal v-if="editQuota && canEditQuota" visible title="编辑资源配额" width="min(460px, 96vw)"
+                </a-table-column>
+                <a-table-column title="状态" :width="108">
+                    <template #cell="{record}">
+                        <a-badge v-if="record.isApp" :status="statusColor(record.status)" :text="record.status || '未知'" />
+                        <span v-else>—</span>
+                    </template>
+                </a-table-column>
+                <a-table-column title="就绪" :width="84">
+                    <template #cell="{record}">
+                        <span v-if="record.app" :title="record.stopped ? '启动时将恢复 ' + record.targetReplicas + ' 个副本' : undefined">{{ record.ready }} / {{ record.targetReplicas }}</span>
+                        <span v-else>—</span>
+                    </template>
+                </a-table-column>
+                <a-table-column title="单副本限制">
+                    <template #cell="{record}">{{ limitsText(record) }}</template>
+                </a-table-column>
+                <a-table-column title="操作" :width="176" fixed="right">
+                    <template #cell="{record}">
+                        <div class="actions">
+                            <template v-if="record.app">
+                                <a-tooltip v-if="webshell" content="命令行"><button class="opt-icon" aria-label="命令行" :disabled="record.stopped" @click="tool={record,view:'terminal'}"><icon-code-square /></button></a-tooltip>
+                                <a-tooltip v-if="fileEditor" content="文件管理"><button class="opt-icon" aria-label="文件管理" :disabled="record.stopped" @click="navigate(record,'files')"><icon-folder /></button></a-tooltip>
+                                <a-tooltip content="查看日志"><button class="opt-icon" aria-label="查看日志" @click="tool={record,view:'logs'}"><icon-file /></button></a-tooltip>
+                                <a-tooltip content="域名管理"><button class="opt-icon" aria-label="域名管理" @click="navigate(record,'domain')"><icon-link /></button></a-tooltip>
+                            </template>
+                            <a-tooltip v-if="debug" content="YAML"><button class="opt-icon" aria-label="YAML" @click="openYaml(record)"><icon-code /></button></a-tooltip>
+                        </div>
+                    </template>
+                </a-table-column>
+            </template>
+        </a-table>
+        <a-modal v-if="editQuota && canEditQuota" visible title="编辑资源配额" width="min(600px, 96vw)"
             :mask-closable="false" :closable="!editQuota.saving" :esc-to-close="!editQuota.saving"
             :cancel-button-props="{disabled: editQuota.saving}" :ok-loading="editQuota.saving"
             :ok-button-props="{disabled: !quotaChanged || editQuota.stale}" :on-before-ok="saveQuota" @cancel="editQuota=null">
-            <div class="quota-form">
-                <div v-for="field in editQuota.fields" :key="field.key" class="quota-field">
-                    <span>{{ field.name }}</span>
-                    <a-input v-model="field.value" :input-attrs="{'aria-label': field.name, inputmode: 'decimal'}" placeholder="不限制" allow-clear
-                        :disabled="editQuota.saving || editQuota.stale" :error="!!quotaChanges.errors[field.key]">
-                        <template #append>
-                            <a-select v-if="field.unit === 'GB' || field.unit === 'MB'" :model-value="field.unit"
-                                @change="changeMemoryUnit(field, $event)"
-                                :aria-label="field.name + '单位'" class="quota-unit" :bordered="false"
-                                :disabled="editQuota.saving || editQuota.stale" :options="['MB','GB']" />
-                            <template v-else>{{ field.unit }}</template>
-                        </template>
-                    </a-input>
-                    <small aria-live="polite">{{ quotaChanges.errors[field.key] }}</small>
-                </div>
-                <span class="quota-help">配额由整个应用组共享，留空或填 0 取消限制。</span>
-                <a-alert v-if="editQuota.error" type="error" class="mt-10">{{ editQuota.error }}</a-alert>
-            </div>
+            <resource-quota-form :quotas="editQuota.form.quotas" v-model:split-bandwidth="editQuota.form.splitBandwidth"
+                :clear-on-disable="editQuota.record.kind !== 'AppGroup'" :disabled="editQuota.saving || editQuota.stale" />
+            <a-alert v-if="editQuota.error" type="error" class="mt-10">{{ editQuota.error }}</a-alert>
         </a-modal>
-        <a-modal v-if="editInfo" visible title="编辑应用信息" :on-before-ok="saveInfo" @cancel="editInfo=null">
-            <a-form :model="editInfo">
-                <a-form-item label="名称"><a-input v-model="editInfo.name" /></a-form-item>
-                <a-form-item label="标题"><a-input v-model="editInfo.title" /></a-form-item>
-                <a-form-item label="描述"><a-input v-model="editInfo.description" /></a-form-item>
-                <a-form-item label="图标"><a-input v-model="editInfo.icon" /></a-form-item>
+        <a-modal v-if="editInfo" visible title="编辑应用名称" :on-before-ok="saveInfo" @cancel="editInfo=null"
+            :ok-button-props="{disabled: !editInfo.title.trim() || editInfo.title.trim() === info.应用名称}">
+            <a-form :model="editInfo" auto-label-width>
+                <a-form-item label="应用名称" required><a-input v-model="editInfo.title" placeholder="请输入应用名称" /></a-form-item>
             </a-form>
         </a-modal>
-        <workload-config v-if="config && canConfigure" :group="appGroup" :chart="release.chart?.values"
+        <workload-config v-if="config && canConfigure" :group="appGroup" :chart="chartValues"
             :apps="apps" :check-quotas="checkQuotas"
             @close="config=null" @saved="onConfigSaved" />
         <a-modal v-if="tool" visible :title="tool.record.name + (tool.view==='terminal' ? ' · 命令行' : ' · 日志')"
@@ -147,33 +125,32 @@
 </template>
 
 <script>
-import { markRaw, defineAsyncComponent } from 'vue';
+import { defineAsyncComponent } from 'vue';
 import { panelApi, k8sproxy } from '@/utils/api';
-import { basicSetup, EditorView } from 'codemirror';
-import { yaml } from '@codemirror/lang-yaml';
 import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
+import ResourceQuotaForm from '@/components/resource-quota-form.vue';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
-import { appGroupRuntimeStatus, getAppGroupTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
+import { appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
 import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatResource, perPod,
-    groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit,
+    groupQuotaForm, groupQuotaChanges, saveGroupQuotas,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
     props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
     components: {
-        yamlDrawer,
+        yamlDrawer, ResourceQuotaForm,
         WorkloadConfig: defineAsyncComponent(() => import('./workload-config.vue')),
         SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
     },
     data() {
         return {
-            tab: 'resources', resources: [], keyword: '', filter: 'apps', workloadKinds,
-            loading: false, batching: false, warning: '', request: 0, apis: {}, editor: null,
-            release: {}, appGroup: null, lifecycle: null, editInfo: null, config: null, tool: null, yamlData: null,
-            editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
+            resources: [], keyword: '', filter: 'apps', workloadKinds,
+            loading: false, batching: false, warning: '', request: 0, apis: {},
+            chartValues: undefined, appGroup: null, lifecycle: null, editInfo: null, config: null, tool: null, yamlData: null,
+            failedIcon: '', editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
             debug: getUserInfo()?.['w7.cc/debug'] === 'true',
             editable: !!getPermission()?.includes('app/apps/edit'),
             fileEditor: getFileEditor() === 'true', webshell: getWebshell() === 'true',
@@ -186,28 +163,27 @@ export default {
             return resource ? logicalGroupName(resource) : helmReleaseName(namespace, groupName);
         },
         groupPath() { return getAppGroupApi(this.groupIdentity.groupName); },
+        appIcon() {
+            const { info, addon } = this.appGroup?.spec || {};
+            return info?.icon?.trim() || addon?.iconUrl?.trim();
+        },
         info() {
-            const { info, addon, install, identifie } = this.appGroup?.spec || {};
-            const version = this.appGroup?.status?.install?.version;
-            const meta = this.release.chart?.metadata;
+            const { info, addon, identifie } = this.appGroup?.spec || {};
             return {
-                应用标题: getAppGroupTitle(this.appGroup) || meta?.name || this.groupIdentity.groupName,
-                当前版本: version,
-                ...(install?.version && install.version !== version ? { 目标版本: install.version } : {}),
-                ...(addon ? { 制品名称: addon.title } : {}),
-                制品标识: addon?.name || identifie || meta?.name,
-                ...(addon?.repoUrl ? { 制品库: addon.repoUrl } : {}),
+                应用名称: getOverviewTitle(this.appGroup),
+                当前版本: this.appGroup?.status?.install?.version,
+                应用描述: info?.description?.trim() || addon?.description?.trim(),
+                应用标识: info?.name?.trim() || addon?.name?.trim() || identifie,
                 命名空间: this.namespace,
-                描述: info?.description ?? addon?.description ?? meta?.description,
             };
         },
         apps() { return this.resources.filter(r => r.isApp); },
         canConfigure() { return !!this.editable && !!this.appGroup && !!this.lifecycle?.configurable; },
         canEditQuota() { return this.isFounder && !!this.editable && !!this.appGroup && !!this.lifecycle; },
-        quotaChanges() { return groupQuotaChanges(this.editQuota?.fields || []); },
-        quotaChanged() {
-            return Object.keys(this.quotaChanges.resources).length > 0 && !Object.keys(this.quotaChanges.errors).length;
+        quotaChanges() {
+            return this.editQuota ? groupQuotaChanges(this.editQuota.form, this.editQuota.record.kind) : {};
         },
+        quotaChanged() { return Object.keys(this.quotaChanges).length > 0; },
         quotaSummary() { return quotaSummary(this.appGroup); },
         quotas() { return quotaRows(this.appGroup, this.apps); },
         groupStatus() {
@@ -237,15 +213,14 @@ export default {
     watch: {
         groupPath: { immediate: true, handler() {
             this.editQuota = null;
+            this.failedIcon = '';
             this.appGroup = this.lifecycle = this.editInfo = this.config = this.tool = this.yamlData = null;
             this.resources = [];
-            this.release = {};
-            this.tab = 'resources';
+            this.chartValues = undefined;
             this.keyword = '';
             this.filter = 'apps';
             this.load();
         } },
-        tab() { this.$nextTick(this.updateEditor); },
     },
     mounted() {
         window.addEventListener('w7panel-k8sinfo-change', this.refreshQuotaRole);
@@ -254,11 +229,9 @@ export default {
         window.removeEventListener('w7panel-k8sinfo-change', this.refreshQuotaRole);
         this.request++;
         clearTimeout(this.lifecycleTimer);
-        this.editor?.destroy();
     },
     methods: {
         formatResource,
-        changeMemoryUnit,
         statusColor(status) {
             if (status === '运行中') return 'success';
             if (['未就绪','未全部就绪','启动中','停用中'].includes(status)) return 'warning';
@@ -283,7 +256,7 @@ export default {
             this.refreshQuotaRole();
             if (!this.canEditQuota || this.loading || this.batching) return;
             this.editQuota = {
-                record: this.lifecycle, fields: groupQuotaFields(this.appGroup),
+                record: this.lifecycle, form: groupQuotaForm(this.appGroup, this.lifecycle.kind),
                 saving: false, stale: false, error: '',
             };
         },
@@ -291,11 +264,15 @@ export default {
             this.refreshQuotaRole();
             const edit = this.editQuota;
             if (!this.canEditQuota || !edit || edit.saving || edit.stale || !this.quotaChanged) return false;
-            const expected = Object.entries(this.quotaChanges.resources);
+            if (this.quotaChanges.error) {
+                this.$message.error(this.quotaChanges.error);
+                return false;
+            }
+            const expected = Object.entries(this.quotaChanges.resources || {});
             edit.saving = true;
             edit.error = '';
             try {
-                await saveGroupQuotas(k8sproxy, edit.record, edit.fields);
+                await saveGroupQuotas(k8sproxy, edit.record, edit.form);
                 if (this.editQuota === edit) {
                     this.editQuota = null;
                     this.$message.success('资源配额已保存到 ' + edit.record.kind);
@@ -316,14 +293,16 @@ export default {
             }
         },
         openInfo() {
-            this.editInfo = { ...this.appGroup.spec.info };
+            this.editInfo = { title: this.info.应用名称 };
         },
         async saveInfo() {
+            const title = this.editInfo.title.trim();
+            if (!this.editable || !title || title === this.info.应用名称) return false;
             const group = this.appGroup;
             const id = this.request;
             const res = await k8sproxy.patch(this.groupPath, {
                 metadata: { resourceVersion: group.metadata.resourceVersion, uid: group.metadata.uid },
-                spec: { info: this.editInfo },
+                spec: { info: { title } },
             }, { headers: { 'Content-Type': 'application/merge-patch+json' } });
             if (id === this.request && this.appGroup === group) {
                 this.appGroup = res.data;
@@ -332,17 +311,6 @@ export default {
                 this.$message.success('应用信息已更新');
             }
             return true;
-        },
-        updateEditor() {
-            if (this.tab !== 'manifests' || !this.$refs.manifest) return;
-            const doc = this.release.manifest || '';
-            if (!this.editor || this.editor.dom.parentNode !== this.$refs.manifest) {
-                this.editor?.destroy();
-                this.editor = markRaw(new EditorView({ doc, parent: this.$refs.manifest,
-                    extensions: [basicSetup, yaml(), EditorView.editable.of(false)] }));
-            } else {
-                this.editor.dispatch({ changes: { from: 0, to: this.editor.state.doc.length, insert: doc } });
-            }
         },
         onConfigSaved(rows) {
             const pending = () => rows.some(row => this.resources.some(r => r.id === row.id && r.app &&
@@ -383,12 +351,11 @@ export default {
                 if (appGroup && this.editable && !lifecycle) {
                     warnings.push('无法确认应用来源，请检查安装声明和读取权限');
                 }
-                this.release = release || {};
+                this.chartValues = release?.chart?.values;
                 this.appGroup = appGroup;
                 this.lifecycle = lifecycle;
                 this.resources = resources;
                 this.warning = warnings.join('，');
-                this.updateEditor();
                 // The installation controller applies switches and resource changes asynchronously.
                 if (rechecks > 0 && (pending ? pending() : ['启动中', '停用中'].includes(this.groupStatus))) {
                     this.lifecycleTimer = setTimeout(() => {
@@ -629,29 +596,26 @@ export default {
 
 <style scoped>
 .overview { padding: 20px; container-type: inline-size; }
-.summary { display: grid; grid-template-columns: 1.06fr 1fr; gap: 20px; margin-bottom: 18px; }
-section { min-width: 0; border: 1px solid var(--color-border-2); border-radius: 8px; padding: 18px 20px; }
+.summary { display: grid; grid-template-columns: 1fr 1px 1fr; gap: 40px; margin-bottom: 24px; color: var(--color-text-1); }
+.summary::before { content: ''; grid-column: 2; grid-row: 1; background: var(--color-border-2); }
+section { min-width: 0; }
 header,.batch,.toolbar,.ready,.actions { display: flex; align-items: center; gap: 12px; }
 header { min-height: 28px; }
-h3 { margin: 0; font-size: 16px; font-weight: 600; }
-.hint { margin-left: auto; font-size: 13px; }
-dt,small { color: var(--color-text-3); }
-.quota-card { display: flex; flex-direction: column; padding-bottom: 0; }
-.quota-field { display: grid; grid-template-columns: 84px minmax(0,1fr); align-items: center; }
-.quota-field small { grid-column: 2; margin: 0; min-height: 20px; line-height: 20px; color: rgb(var(--danger-6)); }
-.quota-unit { width: 72px; margin: 0 -12px; }
-.quota-help { color: var(--color-text-3); font-size: 13px; }
-.quota-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px 24px; margin: 20px 0; overflow-wrap: anywhere; }
-.quota-grid dt { font-size: 13px; }
-.quota-grid dd { font-size: 18px; font-weight: 600; margin-top: 6px; line-height: 24px; }
-.quota-grid .quota-empty { font-size: 14px; font-weight: 400; color: var(--color-text-3); }
-.ready { margin-top: auto; flex: 0 0 48px; box-sizing: border-box; border-top: 1px solid var(--color-border-2); font-size: 13px; line-height: 18px; gap: 20px; }
-.ready b { white-space: nowrap; }
-dl { display: grid; grid-template-columns: 72px minmax(0,1fr); gap: 10px 12px; margin: 16px 0 0; }
-.info-grid { align-items: baseline; }
-dd { min-width: 0; margin: 0; }
-dd :deep(.arco-typography) { margin: 0; }
-.batch { flex-wrap: wrap; margin: 16px 0; }
+h3 { margin: 0; font-size: 18px; font-weight: 500; }
+.hint { margin-left: auto; }
+.quota-card { display: flex; flex-direction: column; }
+.ready { margin-top: auto; flex: 0 0 48px; box-sizing: border-box; border-top: 1px solid var(--color-border-2); font-size: 14px; gap: 20px; }
+dt, .ready { color: var(--color-text-2); }
+.ready b { white-space: nowrap; color: var(--color-text-1); }
+.app-info { display: flex; align-items: flex-start; gap: 24px; margin-top: 20px; }
+.app-icon { width: 64px; height: 64px; flex: none; object-fit: contain; border-radius: 10%; }
+.fallback-icon { display: grid; place-items: center; background: var(--color-fill-2); color: var(--color-text-3); font-size: 32px; }
+dl { display: grid; grid-template-columns: 6em minmax(0,1fr); grid-auto-rows: minmax(32px,auto); align-items: center; gap: 20px 16px; margin: 0; font-size: 14px; line-height: 22px; }
+.quota-grid { margin: 20px 0; }
+.info-grid { flex: 1; min-width: 0; }
+dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+dd :deep(.arco-typography) { margin: 0; color: inherit; font: inherit; }
+.batch { flex-wrap: wrap; gap: 20px; margin: 10px 0 40px; }
 .toolbar { margin-bottom: 16px; gap: 8px; }
 .toolbar :deep(.arco-select) { width: 160px; max-width: 40%; }
 .toolbar :deep(.arco-input-wrapper) { max-width: 240px; min-width: 0; margin-left: auto; }
@@ -660,11 +624,14 @@ dd :deep(.arco-typography) { margin: 0; }
 .actions { gap: 4px; }
 .actions .opt-icon + .opt-icon { margin-left: 0; }
 .actions button:disabled { cursor: not-allowed; opacity: .45; }
-small { display: block; margin-top: 4px; font-size: 12px; }
-.helm-notes { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+small { display: block; margin-top: 4px; font-size: 12px; color: var(--color-text-3); }
 @container (max-width: 700px) {
-    .summary { grid-template-columns: minmax(0,1fr); gap: 12px; }
-    section { padding: 14px; }
+    .batch { gap: 12px; margin-bottom: 24px; }
+    .summary { grid-template-columns: minmax(0,1fr); gap: 20px; }
+    dl { grid-template-columns: 4em minmax(0,1fr); }
+    .summary::before { grid-column: 1; grid-row: 2; height: 1px; }
+    .app-info { gap: 12px; }
+    .app-icon { width: 44px; height: 44px; }
     header { flex-wrap: wrap; }
 }
 </style>
