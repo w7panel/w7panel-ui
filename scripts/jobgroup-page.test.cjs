@@ -756,6 +756,65 @@ test('resource group warns about explicit cleanup and reports over-quota status'
 });
 
 const plannedPage = 'views/app/cronjob/cronjob';
+test('only periodic task rows expose the policy selector, immediately before status', () => {
+  const drawer = fs.readFileSync('src/' + plannedPage + '-drawer.vue', 'utf8');
+  assert.doesNotMatch(drawer.split('</template>\n\n<script')[0], /label="并发策略"|form\.concurrencyPolicy/);
+  const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
+  const columns = source.split(`<template v-if="activekey === '1'">`)[1].split('<template v-else>')[0];
+  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态">/);
+});
+
+test('policy changes patch only the current CronJob, guard permissions and retain the last saved value on error', async () => {
+  global.window = {formatDate:()=>''};
+  const currentGroup = groupsApi.newBatchGroup('team','suite');
+  const live = {
+    metadata:{uid:'original',resourceVersion:'42',name:'daily',namespace:'team',annotations:{'w7panel.com/group-name':'team.suite'}},
+    spec:{schedule:'0 1 * * *',suspend:true,jobTemplate:{}},
+  };
+  const path = '/apis/batch/v1/namespaces/team/cronjobs/daily';
+  const writes = [], errors = [];
+  let reads = 0;
+  const view = vueMethods(plannedPage, {
+    get:async url=>{ reads++; assert.equal(url,path); return {data:structuredClone(live)}; },
+    patch:async (url,body,options)=>{
+      writes.push({url,body,headers:options.headers});
+      if (body.spec.concurrencyPolicy === 'Replace') throw new Error('conflict');
+      return {data:{spec:body.spec}};
+    },
+  }, {query:{group:'team.suite'}});
+  Object.assign(view,{currentGroup,$message:{error:msg=>errors.push(msg),success() {}}});
+  view.setTasks([], [structuredClone(live)]);
+  const row = view.list[0];
+  assert.deepEqual(view.concurrencyPolicies.map(v=>[v.value,v.label]), [
+    ['Allow','允许并发'],['Forbid','禁止并发'],['Replace','替换执行'],
+  ]);
+  await view.changeConcurrencyPolicy(row,'Forbid');
+  view.permission = ['app/cronjob/edit'];
+  currentGroup.metadata.labels['w7panel.com/core-app'] = 'true';
+  await view.changeConcurrencyPolicy(row,'Forbid');
+  delete currentGroup.metadata.labels['w7panel.com/core-app'];
+  await view.changeConcurrencyPolicy({...row,type:'jobs'},'Forbid');
+  await view.changeConcurrencyPolicy({...row,readOnly:true},'Forbid');
+  await view.changeConcurrencyPolicy(row,'Allow');
+  await view.changeConcurrencyPolicy(row,'invalid');
+  assert.equal(reads,0);
+  const saving = view.changeConcurrencyPolicy(row,'Forbid');
+  assert.equal(view.canChangePolicy(row),false);
+  await view.changeConcurrencyPolicy(row,'Replace');
+  await saving;
+  assert.deepEqual(writes,[{url:path,headers:{'Content-Type':'application/merge-patch+json'},
+    body:{metadata:{uid:'original',resourceVersion:'42'},spec:{concurrencyPolicy:'Forbid'}}}]);
+  assert.equal(row.dataItem.spec.concurrencyPolicy,'Forbid');
+  await view.changeConcurrencyPolicy(row,'Replace');
+  assert.deepEqual(errors,['conflict']);
+  assert.equal(row.dataItem.spec.concurrencyPolicy,'Forbid');
+  assert.equal(view.canChangePolicy(row),true);
+  live.metadata.uid = 'recreated';
+  await view.changeConcurrencyPolicy(row,'Allow');
+  assert.equal(writes.length,2);
+  assert.match(errors[1],/任务已变化/);
+});
+
 function applicationGroup(name) {
   const group = groupsApi.newBatchGroup('team',name);
   group.metadata.labels['w7panel.com/resource-type'] = 'apps';

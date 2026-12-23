@@ -17,13 +17,6 @@
                     </div>
                 </a-form-item>
 
-                <a-form-item v-if="form.runtype=='1'" label="并发策略" field="concurrencyPolicy">
-                    <a-select v-model="form.concurrencyPolicy">
-                        <a-option value="Forbid">禁止并发（上一轮未结束时不启动）</a-option>
-                        <a-option value="Allow">允许并发</a-option>
-                        <a-option value="Replace">替换上一轮任务</a-option>
-                    </a-select>
-                </a-form-item>
                 <a-form-item label="超时（秒）" field="activeDeadlineSeconds"
                     :rules="[{type:'number', min:1, message:'请输入大于 0 的整数'}]">
                     <a-input-number v-model="form.activeDeadlineSeconds" :min="1" :precision="0" placeholder="留空表示不限制" />
@@ -156,7 +149,6 @@ export default {
                 runtype: '1',
                 schedule: '0 0 1 * ?',
                 sequence: 1,
-                concurrencyPolicy: 'Forbid',
                 activeDeadlineSeconds: 300,
                 backoffLimit: undefined,
             },
@@ -199,7 +191,6 @@ export default {
                 runtype: '1',
                 schedule: '0 0 1 * ?',
                 sequence: 1,
-                concurrencyPolicy: 'Forbid',
                 activeDeadlineSeconds: 300,
                 backoffLimit: undefined,
             }
@@ -407,7 +398,6 @@ export default {
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
                     this.form.template = data?.spec?.jobTemplate;
                     this.form.schedule = data?.spec?.schedule;
-                    this.form.concurrencyPolicy = data.spec?.concurrencyPolicy || 'Allow';
                     this.form.activeDeadlineSeconds = data.spec?.jobTemplate?.spec?.activeDeadlineSeconds;
                     this.form.backoffLimit = data.spec?.jobTemplate?.spec?.backoffLimit;
                     this.containerEditor.data = this.data?.spec?.jobTemplate;
@@ -544,7 +534,6 @@ export default {
             }
             const previousMetadata = data.spec?.jobTemplate?.metadata;
             const cronjobSpec = {
-                concurrencyPolicy: this.form.concurrencyPolicy,
                 jobTemplate: {
                     metadata: {
                         ...previousMetadata,
@@ -569,6 +558,7 @@ export default {
             data.kind = this.form.runtype=='1'? 'CronJob' : 'Job';
             if(this.form.runtype=='1'){
                 data.spec = { ...data.spec, ...cronjobSpec };
+                if (!this.id) data.spec.concurrencyPolicy = 'Forbid';
                 if(group) data.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'] = group;
                 data.spec.jobTemplate.metadata.labels['w7.cc/job-source'] = 'cronjob';
                 data.spec.schedule = this.form.schedule;

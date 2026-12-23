@@ -58,6 +58,13 @@
                         <a-table-column title="执行周期" data-index="schedule_txt" />
                         <a-table-column title="上次执行时间" data-index="last_schedule" />
                         <a-table-column title="创建时间" data-index="create" />
+                        <a-table-column title="并发策略" :width="144">
+                            <template #cell="{record}">
+                                <a-select :model-value="record.dataItem.spec.concurrencyPolicy || 'Allow'" size="small"
+                                    :options="concurrencyPolicies" :loading="savingPolicies.has(record.key)"
+                                    :disabled="!canChangePolicy(record)" @change="value=>changeConcurrencyPolicy(record,value)" />
+                            </template>
+                        </a-table-column>
                         <a-table-column title="状态">
                             <template #cell="{record}">
                                 <a-switch :model-value="!record.suspend" :disabled="readOnly(record) || !permission.includes('app/cronjob/edit')" @change="value=>changeSuspend(record,!value)" />
@@ -122,6 +129,12 @@ export default {
             namespaceActive: '', groups: [], taskCounts: new Map(), currentGroup: null, list: [], joblist: [], allJobs: [],
             loading: false, refreshing: false, error: '', request: null, refreshTimer: null,
             activekey: '1', permission: [], debug: false,
+            concurrencyPolicies: [
+                { value: 'Allow', label: '允许并发' },
+                { value: 'Forbid', label: '禁止并发' },
+                { value: 'Replace', label: '替换执行' },
+            ],
+            savingPolicies: new Set(),
             yamlData: { show: false }, jobLogModal: { show: false },
             form: { show: false },
         };
@@ -362,12 +375,13 @@ export default {
         readOnly(row){
             return row.readOnly || this.systemGroup || isInstallationJob(row.dataItem);
         },
-        async currentTask(row, type){
+        async currentTask(row, type, options){
             if (this.readOnly(row)) return;
             const name = this.selectedName;
+            const signal = this.request?.signal;
             const path = '/apis/batch/v1/namespaces/'+this.namespaceActive+'/'+type+'/'+row.name;
-            const { data } = await k8sproxy.get(path);
-            if (name !== this.selectedName || this.request?.signal.aborted || isInstallationJob(data)) return;
+            const { data } = await k8sproxy.get(path, options);
+            if (name !== this.selectedName || signal?.aborted || isInstallationJob(data)) return;
             if (row.dataItem && (row.dataItem.metadata.uid !== data.metadata.uid ||
                 taskGroupName(data,this.namespaceActive,type === 'jobs' ? 'Job' : 'CronJob') !== this.currentGroup.metadata.name)) {
                 this.$message.error('任务已变化，请刷新后重试');
@@ -441,6 +455,31 @@ export default {
             if(res?.data){
                 this.$message.success('操作成功');
                 this.getData();
+            }
+        },
+        canChangePolicy(row){
+            return row.type === 'cronjobs' && this.inBatchGroup && !this.readOnly(row) &&
+                this.permission.includes('app/cronjob/edit') && !this.savingPolicies.has(row.key);
+        },
+        async changeConcurrencyPolicy(row, value){
+            if (!this.canChangePolicy(row) || !this.concurrencyPolicies.some(option=>option.value === value) ||
+                value === (row.dataItem.spec.concurrencyPolicy || 'Allow')) return;
+            this.savingPolicies.add(row.key);
+            try {
+                const data = await this.currentTask(row, 'cronjobs', { noAlert: true });
+                if (!data) return;
+                const { uid, resourceVersion } = data.metadata;
+                const path = '/apis/batch/v1/namespaces/'+this.namespaceActive+'/cronjobs/'+row.name;
+                const result = await k8sproxy.patch(path, {
+                    metadata: { uid, resourceVersion }, spec: { concurrencyPolicy: value },
+                }, { headers: { 'Content-Type': 'application/merge-patch+json' }, noAlert: true });
+                if (result?.data?.spec?.concurrencyPolicy !== value) throw new Error('保存并发策略失败');
+                row.dataItem.spec.concurrencyPolicy = value;
+                this.$message.success('并发策略已更新');
+            } catch (error) {
+                this.$message.error(error?.response?.data?.message || error.message || '保存并发策略失败');
+            } finally {
+                this.savingPolicies.delete(row.key);
             }
         },
         async changeSuspend(row, suspend){

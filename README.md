@@ -233,6 +233,8 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 ### 计划任务
 
+新建周期任务固定写入 `spec.concurrencyPolicy: Forbid`，编辑表单保留原策略。“周期执行”列表在“状态”前提供策略下拉框。具备 `app/cronjob/edit` 权限的用户可对可编辑任务选择允许并发、禁止并发或替换执行。页面校验任务归属后，携带 UID 和资源版本定向 PATCH。旧任务缺省显示允许并发，单次执行不显示该列。
+
 `/app/cronjob` 按空间和 `w7panel.com/resource-type=batch` 查询 AppGroup，空组直接显示，清理最后一个任务后组仍保留。存在任务组时，首页通过 `readTasks` 并行分页读取本空间的 Job、CronJob，每页 200 条，按 `taskGroupName` 计数。首页可见时每 15 秒刷新。旧入口 `/app/jobgroups` 只做重定向，原有分组操作权限沿用。通过 `?group=完整分组名` 打开详情时再次校验空间和类型。周期执行记录只归入原任务。首页只提供新增分组，保存后进入分组详情。自定义组详情的“关联任务”提供新增任务，表单直接使用当前组的 metadata.name 和放置策略，无需再选组。镜像构建组不提供此操作。迁移得到的默认任务组按普通自定义组管理，可以删除，页面不会自动创建或重建。运行 `LOCAL_MOCK=true node --test scripts/jobgroup-page.test.cjs` 回归。
 
 ### AppGroup 展示和编辑
