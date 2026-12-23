@@ -510,6 +510,12 @@ export default {
             if(!this.$route.name?.startsWith('app-detail-') || !this.$route.params.kind || !this.$route.params.id){ return ''; }
             return JSON.stringify([this.groupName, this.$route.params.kind, this.$route.params.id, this.$route.query.resourceNamespace]);
         },
+        routeWorkload(){
+            const {kind, id} = this.$route.params;
+            const {resourceNamespace} = this.$route.query;
+            return this.applist.find(item => item.kind === kind && item.name === id
+                && (!resourceNamespace || item.namespace === resourceNamespace));
+        },
         nativePageData(){
             if(!this.nativeWorkloadKey){ return this.data; }
             const {kind, id} = this.$route.params;
@@ -1965,9 +1971,7 @@ export default {
                     this.$message.error('部分或全部应用删除失败');
                 }
                 if(this.groupName !== group || this.namespaceActive !== namespace){return}
-                const {id, kind} = this.$route.params;
-                const resourceNamespace = this.$route.query.resourceNamespace || namespace;
-                const activeAppDeleted = deletedApps.some(item => item.name === id && item.kind === kind && (item.namespace || namespace) === resourceNamespace);
+                const activeAppDeleted = deletedApps.some(item => item.key === this.routeWorkload?.key);
                 this.resetAppOperations();
                 if(activeAppDeleted){
                     this.appname = '';
@@ -2029,8 +2033,7 @@ export default {
             if(!this.$route.params.kind || !this.$route.params.id){return Promise.resolve({}); }
             const {kind, id} = this.$route.params;
             const group = this.groupName;
-            const selected = this.applist.find(item => item.kind === kind && item.name === id
-                && (!this.$route.query.resourceNamespace || item.namespace === this.$route.query.resourceNamespace));
+            const selected = this.routeWorkload;
             if(!this.namespaceActive || (this.$route.query.resourceNamespace && !selected)) return Promise.resolve({});
             const namespace = selected?.namespace || this.namespaceActive;
             if(selected) this.appname = selected.key;

@@ -56,6 +56,7 @@
                 <app-form-container
                     ref="appformcontainer"
                     layout="cronjob"
+                    @task-limits-change="hasTaskLimits = $event"
                     :data="containerEditor.data"
                     :volumes="containerEditor.volumes || []"
                     @addVolumes="addVolumes"
@@ -140,6 +141,7 @@ export default {
         return {
             visible: false,
             saving: false,
+            hasTaskLimits: false,
             bandwidth: taskBandwidth(),
             namespaceActive: '',
             data: {},
@@ -208,7 +210,12 @@ export default {
         this.namespaceActive = useNamespaceStore().namespace;
     },
     methods: {
+        countsPodsOnly() {
+            const covered = this.group?.spec?.scheduling?.resourceLimits?.coveredResources || [];
+            return !this.hasTaskLimits && (covered.includes('cpu') || covered.includes('memory'));
+        },
         bandwidthRequired(key) {
+            if (this.countsPodsOnly()) return false;
             if (!this.group?.spec?.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
             // 暂停的周期计划允许先保存。单次任务另建 Job 时会取消原有的挂起。
             const spec = this.data?.spec;
