@@ -686,7 +686,21 @@ export default{
             this.getEnvFromResources();
         }
     },
+    computed: {
+        taskLimitsDeclared(){
+            if (this.layout !== 'cronjob') return;
+            const limits = this.data?.spec?.template?.spec?.resources?.limits;
+            if (limits?.cpu != null || limits?.memory != null) return true;
+            return this.fl.some(form => [form.cpu, form.memory].some(value => value != null && value !== ''));
+        },
+    },
     watch: {
+        taskLimitsDeclared: {
+            immediate: true,
+            handler(value){
+                if (value !== undefined) this.$emit('task-limits-change', value);
+            },
+        },
         data: 'init',
         showExtra(v){
             this.$emit('showExtra',v)
@@ -978,9 +992,9 @@ export default{
                 keyid: name + this.createName(),
                 name: name,
                 customName: name,
-                cpu: '0',
+                cpu: this.layout === 'cronjob' ? '' : '0',
                 cpuDw: '',
-                memory: '0',
+                memory: this.layout === 'cronjob' ? '' : '0',
                 memoryDw: 'Gi',
                 headless: this.data?.metadata?.annotations?.['w7.cc/create-headless-svc'] == 'true',
                 ports: [],
@@ -1326,6 +1340,12 @@ export default{
                         cpu: (Number(form.cpu) || 0) + form.cpuDw,
                     },
                     requests: {},
+                }
+                // 任务的空输入表示未声明上限。显式填写的 0 保留给准入校验。
+                if (this.layout === 'cronjob') {
+                    for (const key of ['cpu', 'memory']) {
+                        if (form[key] == null || form[key] === '') delete resources.limits[key];
+                    }
                 }
                 if(form.gpuEnabled){
                     resources.limits['nvidia.com/gpu'] = form.gpuNumber;

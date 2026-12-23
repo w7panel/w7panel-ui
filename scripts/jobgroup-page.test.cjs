@@ -2,7 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const groupsApi = require('../src/utils/appgroup.ts');
-const { quantity } = require('../src/utils/app-overview.mjs');
+const quotaApi = require('../src/utils/resource-quota.mjs');
+const { quantity } = quotaApi;
 
 const page = fs.readFileSync('src/views/app/cronjob/jobgroup.vue', 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -17,7 +18,7 @@ const api = {
   get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/group-name': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'quantity', 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, quantity, () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaForm', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];
@@ -756,6 +757,65 @@ test('resource group warns about explicit cleanup and reports over-quota status'
 });
 
 const plannedPage = 'views/app/cronjob/cronjob';
+test('only periodic task rows expose the policy selector, immediately before status', () => {
+  const drawer = fs.readFileSync('src/' + plannedPage + '-drawer.vue', 'utf8');
+  assert.doesNotMatch(drawer.split('</template>\n\n<script')[0], /label="并发策略"|form\.concurrencyPolicy/);
+  const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
+  const columns = source.split(`<template v-if="activekey === '1'">`)[1].split('<template v-else>')[0];
+  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态">/);
+});
+
+test('policy changes patch only the current CronJob, guard permissions and retain the last saved value on error', async () => {
+  global.window = {formatDate:()=>''};
+  const currentGroup = groupsApi.newBatchGroup('team','suite');
+  const live = {
+    metadata:{uid:'original',resourceVersion:'42',name:'daily',namespace:'team',annotations:{'w7panel.com/group-name':'team.suite'}},
+    spec:{schedule:'0 1 * * *',suspend:true,jobTemplate:{}},
+  };
+  const path = '/apis/batch/v1/namespaces/team/cronjobs/daily';
+  const writes = [], errors = [];
+  let reads = 0;
+  const view = vueMethods(plannedPage, {
+    get:async url=>{ reads++; assert.equal(url,path); return {data:structuredClone(live)}; },
+    patch:async (url,body,options)=>{
+      writes.push({url,body,headers:options.headers});
+      if (body.spec.concurrencyPolicy === 'Replace') throw new Error('conflict');
+      return {data:{spec:body.spec}};
+    },
+  }, {query:{group:'team.suite'}});
+  Object.assign(view,{currentGroup,$message:{error:msg=>errors.push(msg),success() {}}});
+  view.setTasks([], [structuredClone(live)]);
+  const row = view.list[0];
+  assert.deepEqual(view.concurrencyPolicies.map(v=>[v.value,v.label]), [
+    ['Allow','允许并发'],['Forbid','禁止并发'],['Replace','替换执行'],
+  ]);
+  await view.changeConcurrencyPolicy(row,'Forbid');
+  view.permission = ['app/cronjob/edit'];
+  currentGroup.metadata.labels['w7panel.com/core-app'] = 'true';
+  await view.changeConcurrencyPolicy(row,'Forbid');
+  delete currentGroup.metadata.labels['w7panel.com/core-app'];
+  await view.changeConcurrencyPolicy({...row,type:'jobs'},'Forbid');
+  await view.changeConcurrencyPolicy({...row,readOnly:true},'Forbid');
+  await view.changeConcurrencyPolicy(row,'Allow');
+  await view.changeConcurrencyPolicy(row,'invalid');
+  assert.equal(reads,0);
+  const saving = view.changeConcurrencyPolicy(row,'Forbid');
+  assert.equal(view.canChangePolicy(row),false);
+  await view.changeConcurrencyPolicy(row,'Replace');
+  await saving;
+  assert.deepEqual(writes,[{url:path,headers:{'Content-Type':'application/merge-patch+json'},
+    body:{metadata:{uid:'original',resourceVersion:'42'},spec:{concurrencyPolicy:'Forbid'}}}]);
+  assert.equal(row.dataItem.spec.concurrencyPolicy,'Forbid');
+  await view.changeConcurrencyPolicy(row,'Replace');
+  assert.deepEqual(errors,['conflict']);
+  assert.equal(row.dataItem.spec.concurrencyPolicy,'Forbid');
+  assert.equal(view.canChangePolicy(row),true);
+  live.metadata.uid = 'recreated';
+  await view.changeConcurrencyPolicy(row,'Allow');
+  assert.equal(writes.length,2);
+  assert.match(errors[1],/任务已变化/);
+});
+
 function applicationGroup(name) {
   const group = groupsApi.newBatchGroup('team',name);
   group.metadata.labels['w7panel.com/resource-type'] = 'apps';
@@ -1217,6 +1277,44 @@ test('node label picker keeps missing labels, supports switching values and leav
   assert.deepEqual(selector.ns.podAffinity,{custom:'keep'});
   assert.deepEqual(selector.ns.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
     [{key:'pool',operator:'In',values:['a','b']}]);
+});
+
+test('tasks without compute limits keep blank inputs absent and follow the group policy', () => {
+  const editor = vueMethods('components/app-form-container', {}, {});
+  editor.layout = 'cronjob';
+  editor.handleAdd();
+  editor.handleAdd();
+  editor.fl[1].isInitContainers = true;
+  const view = vueMethods('views/app/cronjob/cronjob-drawer', {});
+  const coveredResources = ['pods', 'ingress-bandwidth'];
+  view.group = group({ resourceLimits: { coveredResources } });
+  view.$refs = { appformcontainer: editor };
+  view.hasTaskLimits = editor.taskLimitsDeclared;
+  assert.equal(view.countsPodsOnly(), false);
+  assert.equal(view.bandwidthRequired('ingress-bandwidth'), true);
+  coveredResources.push('memory');
+  assert.equal(view.countsPodsOnly(), true);
+  assert.equal(view.bandwidthRequired('ingress-bandwidth'), false);
+  for (const runtype of ['1', '2']) {
+    view.form.runtype = runtype;
+    const task = view.formTodata();
+    const spec = (task.spec.jobTemplate?.spec || task.spec).template.spec;
+    for (const c of [...spec.containers, ...spec.initContainers]) {
+      assert.deepEqual(c.resources.limits, {});
+    }
+  }
+  editor.fl[1].cpu = '0';
+  assert.equal(editor.taskLimitsDeclared, true);
+  assert.deepEqual(editor.formToData().initContainers[0].resources.limits, {cpu:'0'});
+  editor.fl[1].cpu = '';
+  editor.fl[0].memory = '2';
+  assert.equal(editor.taskLimitsDeclared, true);
+  assert.deepEqual(editor.formToData().containers[0].resources.limits, {memory:'2Gi'});
+  editor.fl[0].memory = '';
+  editor.data = {spec:{template:{spec:{resources:{limits:{memory:'1Gi'}}}}}};
+  view.hasTaskLimits = editor.taskLimitsDeclared;
+  assert.equal(view.countsPodsOnly(), false);
+  assert.equal(view.bandwidthRequired('ingress-bandwidth'), true);
 });
 
 test('both task types require only covered bandwidth and write the Pod template in Mbps', async () => {

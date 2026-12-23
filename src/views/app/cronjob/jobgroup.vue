@@ -131,44 +131,9 @@
             <div class="hint">仅用于在此分组新增的任务。已有任务和制品任务保留原配置。</div>
           </div>
         </a-form-item>
-        <a-form-item label="配额限制"
-          ><div class="field-list">
-            <template v-for="field in quotaFields" :key="field.key">
-              <div class="quota-row">
-                <a-checkbox v-model="form.quotas[field.key].checked">{{
-                  field.key === 'egress-bandwidth' && form.splitBandwidth ? '上行带宽' : field.label
-                }}</a-checkbox>
-                <a-input
-                  v-model="form.quotas[field.key].value"
-                  :disabled="!form.quotas[field.key].checked"
-                  :placeholder="field.key === 'pods' ? '正整数' : '数量'"
-                />
-                <a-select
-                  v-if="field.units"
-                  v-model="form.quotas[field.key].unit"
-                  :disabled="!form.quotas[field.key].checked"
-                >
-                  <a-option v-for="unit in form.quotas[field.key].units" :key="unit" :value="unit">{{ unit }}</a-option>
-                </a-select>
-                <template v-else-if="field.key === 'egress-bandwidth'">
-                  <span>{{ form.quotas[field.key].unit }}bps</span>
-                  <a-checkbox v-model="form.splitBandwidth">上下行</a-checkbox>
-                </template>
-                <span v-else>{{ field.unit }}</span>
-              </div>
-              <div v-if="field.key === 'egress-bandwidth' && form.splitBandwidth" class="quota-row">
-                <a-checkbox v-model="form.quotas['ingress-bandwidth'].checked">下行带宽</a-checkbox>
-                <a-input
-                  v-model="form.quotas['ingress-bandwidth'].value"
-                  :disabled="!form.quotas['ingress-bandwidth'].checked"
-                  placeholder="数量"
-                />
-                <span>{{ form.quotas['ingress-bandwidth'].unit }}bps</span>
-              </div>
-            </template>
-            <span class="hint">仅勾选的资源参与配额限制，取消勾选会保留数值。取消区分上下行时，两个方向均使用上行配置。</span>
-          </div></a-form-item
-        >
+        <a-form-item label="配额限制">
+          <resource-quota-form :quotas="form.quotas" v-model:split-bandwidth="form.splitBandwidth" />
+        </a-form-item>
         <a-form-item label="节点标签">
           <node-select v-if="form.show" class="field-list" :labels="form.nodeLabels" @select="form.nodeLabels = $event" />
         </a-form-item>
@@ -196,37 +161,11 @@
   import { getAppGroupApi, getSchedulingGroup, newBatchGroup, isBatchGroup, isSystemBatchGroup, hasAppGroupAttribute } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
   import nodeSelect from '@/components/node/node-select.vue';
-  import { quantity } from '@/utils/app-overview.mjs';
+  import { quotaFields, createQuotaForm, buildQuotaLimits } from '@/utils/resource-quota.mjs';
+  import ResourceQuotaForm from '@/components/resource-quota-form.vue';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
 
-  const quotaFields = [
-    { key: 'cpu', label: 'CPU', units: ['核', 'm'] },
-    { key: 'memory', label: '内存', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
-    { key: 'egress-bandwidth', label: '带宽' },
-    { key: 'ephemeral-storage', label: '系统盘', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
-    { key: 'pods', label: '并发数', unit: '个' },
-  ];
-  const quotaKeys = [
-    ...quotaFields.map((item) => item.key),
-    'ingress-bandwidth',
-  ];
-  // Keep the Kubernetes quantity intact, including decimal vs binary units.
-  // A quantity without a suffix is bytes for memory/disk and bits/s for bandwidth.
-  function quotaInput(key, raw = '', checked = false) {
-    // Kubernetes 可能把 1000 个 Pod 规范化为 1k，输入框统一显示实际个数。
-    if (key === 'pods' && raw !== '' && Number.isFinite(quantity(raw))) raw = String(quantity(raw));
-    const units = quotaFields.find((field) => field.key === key)?.units;
-    const match = String(raw).match(/^(\d+(?:\.\d+)?)([a-zA-Z]*)$/);
-    const value = match ? match[1] : String(raw);
-    let unit = match?.[2] || '';
-    if (key.includes('bandwidth') && value === '') unit = 'M';
-    if (units && !unit) unit = value === '' ? units[0] : key === 'cpu' ? '核' : 'B';
-    return {
-      checked, value, unit,
-      units: units && !units.includes(unit) ? [...units, unit] : units,
-    };
-  }
   const nodeTolerations = [
     { key: 'node.kubernetes.io/unreachable', operator: 'Exists', effect: 'NoExecute' },
     { key: 'node.kubernetes.io/unschedulable', operator: 'Exists', effect: 'NoSchedule' },
@@ -264,13 +203,12 @@
       tasks: { type: Array, default: () => [] },
     },
     emits: ['refresh', 'saved', 'deleted', 'log'],
-    components: { yamlDrawer, nodeSelect },
+    components: { yamlDrawer, nodeSelect, ResourceQuotaForm },
     data() {
       return {
         namespaceActive: '',
         permission: [],
         resourcesVisible: false,
-        quotaFields,
         yamlData: { show: false, title: '', data: {}, editable: false },
         form: {
           show: false,
@@ -279,10 +217,7 @@
           queueing: true,
           strategy: 'BestEffortFIFO',
           placementStrategy: 'binpack',
-          quotas: Object.fromEntries(
-            quotaKeys.map((key) => [key, quotaInput(key)])
-          ),
-          splitBandwidth: false,
+          ...createQuotaForm(),
           nodeLabels: {},
           tolerateNodes: false,
         },
@@ -422,15 +357,6 @@
       editGroup(group) {
         if (isSystemBatchGroup(group)) return;
         const limits = group?.spec?.scheduling?.resourceLimits || {};
-        const values = { ...(limits.resources || {}) };
-        const covered = limits.coveredResources || [];
-        const quotas = {};
-        for (const key of quotaKeys) {
-          quotas[key] = quotaInput(key, values[key], covered.includes(key));
-        }
-        const splitBandwidth =
-          covered.includes('ingress-bandwidth') !== covered.includes('egress-bandwidth') ||
-          values['ingress-bandwidth'] !== values['egress-bandwidth'];
         this.form = {
           show: true,
           exists: Boolean(group),
@@ -439,8 +365,7 @@
           queueing: group?.spec?.scheduling?.queueingStrategy !== 'Disabled',
           strategy: group?.spec?.scheduling?.queueingStrategy || 'BestEffortFIFO',
           placementStrategy: group?.spec?.scheduling?.placementStrategy || 'binpack',
-          quotas,
-          splitBandwidth,
+          ...createQuotaForm(limits),
           nodeLabels: { ...group?.spec?.scheduling?.nodeLabels },
           tolerateNodes: missingNodeTolerations(group?.spec?.scheduling?.tolerations || []).length === 0,
         };
@@ -468,38 +393,10 @@
           return;
         }
         const limits = old?.spec?.scheduling?.resourceLimits;
-        const values = { ...limits?.resources };
-        // Keep the original order and any resource types not exposed in the form.
-        const covered = new Set(limits?.coveredResources || []);
-        for (const key of quotaKeys) {
-          const row = this.form.quotas[key];
-          if (key === 'ingress-bandwidth' && !this.form.splitBandwidth)
-            continue;
-          if (row.checked) covered.add(key);
-          else covered.delete(key);
-          const suffix = ['核', 'B'].includes(row.unit) ? '' : row.unit;
-          const input = row.value + suffix;
-          const changed = input !== String(values[key] ?? '');
-          // 未选中的合法输入也要保存。禁用空输入时不清空已有值。
-          if (!row.checked && (!row.value || !changed)) continue;
-          if (key === 'pods' && (!/^\d+$/.test(row.value) || Number(row.value) < 1 || !Number.isSafeInteger(Number(row.value)))) {
-            if (!row.checked) continue;
-            this.$message.error('并发数必须为正整数');
-            return;
-          }
-          if (!changed && row.value && quantity(input) > 0) continue;
-          if (!/^\d+(\.\d+)?$/.test(row.value) || !Number.isFinite(Number(row.value)) || Number(row.value) <= 0) {
-            if (!row.checked) continue;
-            this.$message.error('请填写大于 0 的配额值');
-            return;
-          }
-          values[key] = input;
-        }
-        if (!this.form.splitBandwidth) {
-          if (covered.has('egress-bandwidth')) covered.add('ingress-bandwidth');
-          else covered.delete('ingress-bandwidth');
-          if (values['egress-bandwidth'] === undefined) delete values['ingress-bandwidth'];
-          else values['ingress-bandwidth'] = values['egress-bandwidth'];
+        const resourceLimits = buildQuotaLimits(this.form, limits);
+        if (resourceLimits.error) {
+          this.$message.error(resourceLimits.error);
+          return;
         }
         const path = getAppGroupApi();
         group.spec.scheduling = {
@@ -508,7 +405,7 @@
             ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
             : 'Disabled',
           placementStrategy: this.form.placementStrategy,
-          resourceLimits: { coveredResources: [...covered], resources: values },
+          resourceLimits,
           nodeLabels: { ...this.form.nodeLabels },
         };
         // 只在切换开关时增删对应规则，保留原有顺序和 tolerationSeconds。
@@ -599,21 +496,6 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-  }
-  .quota-row {
-    display: grid;
-    grid-template-columns: 110px minmax(0, 1fr) 90px 96px;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-  }
-  @media (max-width: 600px) {
-    .quota-row {
-      grid-template-columns: 100px minmax(0, 1fr) 76px;
-    }
-    .quota-row > :nth-child(4) {
-      grid-column: 2 / -1;
-    }
   }
   @media (max-width: 800px) {
     .summary {

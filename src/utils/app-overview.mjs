@@ -1,7 +1,10 @@
+import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity } from './resource-quota.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
 import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName } from './appgroup.ts';
+
+export { quantity };
 
 export const workloadKinds = {
     Deployment: '无状态应用', StatefulSet: '有状态应用', DaemonSet: '守护进程应用',
@@ -15,19 +18,6 @@ const desiredKey = 'w7panel.com/desired-replicas';
 const pausedKey = 'w7panel.com/replicas-before-stop';
 const MB = 1024 ** 2;
 const isBandwidth = key => key === ingress || key === egress;
-
-// Keep Kubernetes quantities in base units (bytes, cores, bits/s) until display.
-export function quantity(raw) {
-    if (raw == null || raw === '') return 0;
-    const match = String(raw).trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+))([a-zA-Z]+|[eE][+-]?\d+)?$/);
-    if (!match) return NaN;
-    const [, number, suffix = ''] = match;
-    if (/^[eE][+-]?\d+$/.test(suffix)) return Number(number + suffix);
-    const factors = { '': 1, n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6,
-        G: 1e9, T: 1e12, P: 1e15, E: 1e18, Ki: 1024, Mi: MB, Gi: MB * 1024,
-        Ti: 1024 ** 4, Pi: 1024 ** 5, Ei: 1024 ** 6 };
-    return Number(number) * factors[suffix];
-}
 
 export function displayUnit(key, value) {
     if (key === 'memory' || key === 'ephemeral-storage') {
@@ -130,78 +120,67 @@ function configuredLimits(group) {
     });
 }
 
-// 带宽启动参数同时设置两个方向，概览和配额表单共用一项。
+// Keep the five visible quota fields separate from scheduling and per-pod limits.
 export function quotaSummary(group) {
-    const limits = configuredLimits(group);
-    const bandwidth = limits.find(row => row.key === egress);
-    bandwidth.total ??= limits.find(row => row.key === ingress).total;
-    return limits.filter(row => row.key !== ingress);
-}
-
-export function groupQuotaFields(group) {
-    return quotaSummary(group).filter(({ key }) => Object.hasOwn(names, key)).map(({ key, name, total }) => {
-        const [unit, factor] = displayUnit(key, total);
-        const value = total > 0 ? String(total / factor) : '';
-        return { key, name, unit, factor, original: total, value, initial: value };
+    const totals = new Map(configuredLimits(group).map(row => [row.key, row.total]));
+    const down = totals.get(ingress);
+    return quotaFields.flatMap(({ key, label }) => {
+        const total = totals.get(key) ?? null;
+        if (key === egress && total !== down) {
+            return [{ key, name: '上行带宽', total }, { key: ingress, name: '下行带宽', total: down }];
+        }
+        return [{ key, name: label, total }];
     });
 }
 
-export function changeMemoryUnit(field, unit) {
-    const factor = unit === 'GB' ? MB * 1024 : MB;
-    if (field.value && Number.isFinite(Number(field.value))) {
-        field.value = String(Number(field.value) * field.factor / factor);
+export function groupQuotaForm(group, kind) {
+    const limits = group.spec?.scheduling?.resourceLimits || {};
+    const resources = { ...limits.resources };
+    const coveredResources = (limits.coveredResources || []).filter(key =>
+        !quotaKeys.includes(key) || quantity(resources[key]) !== 0);
+    // Install has no independent enable flags. Zero clears the value on reconciliation.
+    for (const key of quotaKeys) {
+        if (quantity(resources[key]) === 0 || (kind !== 'AppGroup' && !coveredResources.includes(key))) {
+            delete resources[key];
+        }
     }
-    field.factor = factor;
-    field.unit = unit;
-    field.initial = field.original ? String(field.original / factor) : '';
+    const initial = { coveredResources, resources };
+    return { initial, ...createQuotaForm(initial) };
 }
 
-export function groupQuotaChanges(fields) {
-    const resources = {}, errors = {};
-    for (const { key, unit, factor, value, initial } of fields) {
-        const input = (value ?? '').trim();
-        if (input === initial) continue;
-        const amount = Number(input);
-        const scaled = amount * (key === 'cpu' ? 1000 : factor);
-        const integer = Math.round(scaled);
-        if (input && !/^\d+(\.\d+)?$/.test(input)) errors[key] = '请输入非负数字';
-        else if (!Number.isSafeInteger(integer)) errors[key] = '配额超出范围';
-        else if ((amount > 0 && !integer) || Math.abs(scaled - integer) > 1e-6) {
-            errors[key] = key === 'cpu' ? 'CPU 最多保留三位小数' : isBandwidth(key) ? '带宽最多保留六位小数'
-                : factor === 1 ? '请输入整数' : '请填写能换算成整数字节的数值';
-        } else if (!integer) {
-            if (initial) resources[key] = '0';
-        } else if (key === 'cpu') resources[key] = integer % 1000 ? integer + 'm' : String(amount);
-        else if (isBandwidth(key)) resources[key] = integer % 1e6 ? String(integer) : amount + 'M';
-        else if (factor === MB || factor === MB * 1024) {
-            resources[key] = integer % factor ? String(integer) : amount + (unit === 'GB' ? 'Gi' : 'Mi');
-        } else resources[key] = String(integer);
+export function groupQuotaChanges(form, kind) {
+    const { initial } = form;
+    const next = buildQuotaLimits(form, initial);
+    if (next.error) return next;
+    const resources = {};
+    const direct = kind === 'AppGroup';
+    for (const key of quotaKeys) {
+        const enabled = next.coveredResources.includes(key);
+        const previouslyEnabled = initial.coveredResources.includes(key);
+        if (!direct && !enabled) {
+            if (previouslyEnabled) resources[key] = '0';
+        } else if (next.resources[key] !== initial.resources[key]) {
+            resources[key] = next.resources[key] ?? null;
+        }
     }
-    if (Object.hasOwn(resources, egress)) resources[ingress] = resources[egress];
-    return { resources, errors };
+    const changes = {};
+    if (Object.keys(resources).length) changes.resources = resources;
+    if (direct && quotaKeys.some(key => initial.coveredResources.includes(key) !== next.coveredResources.includes(key))) {
+        changes.coveredResources = next.coveredResources;
+    }
+    return changes;
 }
 
-export async function saveGroupQuotas(client, record, fields) {
+export async function saveGroupQuotas(client, record, form) {
     if (!['Install', 'BootstrapInstall', 'AppGroup'].includes(record?.kind) ||
         !record.path || !record.uid || !record.resourceVersion) throw new Error('请刷新后确认配额来源');
-    const { resources, errors } = groupQuotaChanges(fields);
-    if (Object.keys(errors).length) throw new Error('请检查配额输入');
-    if (!Object.keys(resources).length) return;
-    const scheduling = { resourceLimits: { resources } };
-    if (record.kind === 'AppGroup') {
-        // Direct edits must also activate the keys normally managed by ZPK.
-        const covered = new Set(record.scheduling?.resourceLimits?.coveredResources);
-        for (const [key, value] of Object.entries(resources)) {
-            if (value === '0') {
-                covered.delete(key);
-                resources[key] = null;
-            } else covered.add(key);
-        }
-        scheduling.resourceLimits.coveredResources = [...covered];
-        if (!record.scheduling) {
-            scheduling.placementStrategy = 'spread';
-            scheduling.queueingStrategy = 'BestEffortFIFO';
-        }
+    const resourceLimits = groupQuotaChanges(form, record.kind);
+    if (resourceLimits.error) throw new Error(resourceLimits.error);
+    if (!Object.keys(resourceLimits).length) return;
+    const scheduling = { resourceLimits };
+    if (record.kind === 'AppGroup' && !record.scheduling) {
+        scheduling.placementStrategy = 'spread';
+        scheduling.queueingStrategy = 'BestEffortFIFO';
     }
     const response = await client.patch(record.path, {
         metadata: { uid: record.uid, resourceVersion: record.resourceVersion },
@@ -209,6 +188,7 @@ export async function saveGroupQuotas(client, record, fields) {
     }, { headers: { 'Content-Type': 'application/merge-patch+json' }, params: { fieldValidation: 'Strict' }, noAlert: true });
     if (!response?.data) throw new Error('未收到配额保存结果，请刷新后核对');
     if (record.kind !== 'AppGroup') {
+        const { resources } = resourceLimits;
         const saved = response.data.spec?.scheduling?.resourceLimits?.resources;
         if (Object.keys(resources).some(key => saved?.[key] == null || quantity(saved[key]) !== quantity(resources[key]))) {
             throw new Error('配额未保存，请检查 ' + record.kind + ' CRD 是否已更新');
