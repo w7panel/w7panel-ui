@@ -44,8 +44,8 @@ async function checkInstalledAppUpgrade(options = {}) {
         const response = await panelApi.get('/zpk/upgrade-info', {
             noAlert: true,
             params: {
-                namespace: useNamespaceStore().namespace,
-                releaseName: appIdentify,
+                namespace: options.namespace || useNamespaceStore().namespace,
+                groupName: appIdentify,
                 thirdpartyCDToken: context.thirdparty_cd_token || '',
             },
         });
@@ -70,7 +70,8 @@ async function openInstalledAppUpgrade(options = {}) {
         const context = await getUpgradeContext();
         const query = {
             path: upgrade.zpkUrl,
-            releasename: appIdentify,
+            groupName: appIdentify,
+            installNamespace: options.namespace || useNamespaceStore().namespace,
         };
         if (options.domain) { query.domain = options.domain; }
         if (context.thirdparty_cd_token) { query.thirdpartyCDToken = context.thirdparty_cd_token; }
@@ -94,7 +95,7 @@ export async function uninstallInstalledApp(options = {}) {
     const confirm = async (plan) => {
         const checks = await Promise.all(plan.items.map(async item => {
             const response = await panelApi.post('/zpk/crds/uninstall-check', {
-                namespace, releaseName: item.name,
+                namespace, groupName: item.name,
             }, { noAlert: true });
             return response?.data || {};
         }));
@@ -146,8 +147,8 @@ export async function uninstallInstalledApp(options = {}) {
         if(deleteCrds){
             await panelApi.post('/zpk/crds/prepare-uninstall', {
                 namespace,
-                releaseName: plan.rootName,
-                releaseNames: plan.items.map(item => item.name),
+                groupName: plan.rootName,
+                groupNames: plan.items.map(item => item.name),
                 forceSharedCrds,
             }, { noAlert: true });
         }
@@ -164,7 +165,7 @@ export async function uninstallInstalledApp(options = {}) {
                 deleteItem: async (item, choice) => {
                     await panelApi.post('/zpk/crds/uninstall', {
                         namespace,
-                        releaseName: item.name,
+                        groupName: item.name,
                         preservePrepared: choice.deleteCrds && item.name === appIdentify,
                     }, { noAlert: true });
                 },

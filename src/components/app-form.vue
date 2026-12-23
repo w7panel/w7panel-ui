@@ -114,6 +114,7 @@
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import axios from 'axios'
+import { clusterGroupName } from '@/utils/appgroup';
 import { useNamespaceStore } from '@/store';
 import nodeSelect from '@/components/node/node-select.vue';
 
@@ -165,7 +166,7 @@ const dataTemplate = {
 }
 
 export default {
-    props: ['id', 'kind', 'defaultData', 'parent', 'afterName','groupname','templateMode'],
+    props: ['id', 'kind', 'defaultData', 'parent', 'afterName','groupname','resourceNamespace','templateMode'],
     data(){
         return {
             namespaceActive: '',
@@ -213,7 +214,7 @@ export default {
         }
     },
     async created(){
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.resourceNamespace || useNamespaceStore().namespace;
         this.userInfo = getUserInfo();
 
         if (!this.templateMode) await this.getMirror();
@@ -471,7 +472,7 @@ export default {
             if(!this.id && !this.templateMode){
                 data.metadata.name = this.form.name;
                 data.metadata.labels = data.metadata.labels || {};
-                data.metadata.labels['w7panel.com/group-name'] = this.groupname || this.afterName;
+                data.metadata.labels['w7panel.com/group-name'] = this.groupname || clusterGroupName(this.namespaceActive, this.afterName);
                 
                 data.metadata.labels.app = this.form.name;
                 data.spec.selector.matchLabels.app = this.form.name;

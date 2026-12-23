@@ -1,85 +1,56 @@
 <template>
-    <a-modal visible :title="resources ? '资源配置' : '应用配置'" width="min(620px, 96vw)" :mask-closable="false"
-        :closable="!saving" :esc-to-close="!saving" :cancel-button-props="{disabled: saving}"
-        :ok-loading="saving" :ok-button-props="{disabled: !changed || stale || invalid}"
-        :on-before-ok="save" @cancel="$emit('close')">
-        <a-spin v-if="loading" tip="读取 Install 配置中…" />
-        <a-empty v-else-if="config && !config.fields.length" :description="resources ? '此模块没有可编辑的资源参数' : '此模块没有可编辑的启动参数'" />
-        <template v-else-if="config && resources">
-            <a-alert>单副本限制将保存到 Install「{{ config.namespace }}/{{ config.name }}」{{ config.module ? ' 的 ' + config.module + ' 模块' : '' }}，由控制器更新工作负载。</a-alert>
-            <div class="limits heading"><span>资源</span><span>单副本限制</span><span>应用组配额</span></div>
-            <div v-for="field in config.fields" :key="field.key" class="limits limit-row">
-                <span>{{ field.name }}</span>
-                <div>
-                    <a-input v-model="field.value" :aria-label="field.name" :disabled="saving || stale"
-                        :error="!!errors[field.key]" :placeholder="field.key === 'nvidia.com/gpu' ? '未申请' : '不限制'">
-                        <template #append>
-                            <a-select v-if="field.key === 'memory'" aria-label="内存单位" class="unit" :bordered="false"
-                                :model-value="field.unit" :disabled="saving || stale" @change="changeUnit(field, $event)">
-                                <a-option value="MB">MB</a-option>
-                                <a-option value="GB">GB</a-option>
-                            </a-select>
-                            <template v-else>{{ field.unit }}</template>
-                        </template>
-                    </a-input>
-                </div>
-                <span>{{ quotaText(field) }}</span>
-                <small class="error" aria-live="polite">{{ errors[field.key] }}</small>
+    <store-install-drawer show title="应用配置" width="min(768px, 100vw)" :params="params" :saving="saving" :disabled="stale"
+        :validation="validation" @capture-change="draft = $event" @configured="save" @close="cancel">
+        <template #placeholder>
+            <a-spin v-if="loading" tip="读取 Install 配置中…" />
+            <a-empty v-else :description="failure || '当前应用组没有对应的 Install 模块'" />
+        </template>
+        <template #footer="{ submit }">
+            <a-alert v-if="failure && items.length" type="error" class="failure">{{ failure }}</a-alert>
+            <div class="footer">
+                <a-button :disabled="saving" @click="cancel">取消</a-button>
+                <a-button v-if="items.length" type="primary" :loading="saving" :disabled="!validation.size || stale || hasErrors" @click="submit">保存并应用</a-button>
             </div>
         </template>
-        <a-form v-else-if="config" :model="config" class="startup-form" label-align="left"
-            :label-col-props="{span: 8}" :wrapper-col-props="{span: 16}" :disabled="saving || stale">
-            <a-form-item v-for="(field,index) in config.fields" :key="field.name" :field="'fields[' + index + '].value'"
-                :label="field.label" :required="field.required" :validate-trigger="[]" :extra="field.description"
-                :validate-status="errors[field.name] ? 'error' : undefined" :help="errors[field.name]">
-                <div class="param-control">
-                    <a-input-password v-if="field.password" v-model="field.value" :aria-label="field.label"
-                        placeholder="请输入" autocomplete="new-password" />
-                    <a-textarea v-else-if="field.type === 'textarea'" v-model="field.value" :aria-label="field.label"
-                        placeholder="请输入" :spellcheck="false" :auto-size="{minRows:2, maxRows:20}" />
-                    <a-select v-else-if="field.type === 'multiselect'" multiple :aria-label="field.label"
-                        :model-value="field.value ? field.value.split(',') : []" :allow-clear="!field.required"
-                        :options="field.options" placeholder="请选择" @update:model-value="values => field.value = values.join(',')" />
-                    <a-select v-else-if="field.type === 'select'" :aria-label="field.label" :model-value="field.value"
-                        :options="field.options" :allow-clear="!field.required" placeholder="请选择"
-                        @update:model-value="value => field.value = value ?? ''" />
-                    <a-input v-else v-model="field.value" :aria-label="field.label" :spellcheck="false" placeholder="请输入" />
-                    <span v-if="field.unit" class="param-unit">{{ field.unit }}</span>
-                </div>
-            </a-form-item>
-        </a-form>
-        <a-alert v-if="failure" type="error" class="mt-10">{{ failure }}</a-alert>
-    </a-modal>
+    </store-install-drawer>
 </template>
 
 <script>
-import { changeMemoryUnit, formatResource, loadInstallConfig, saveInstallConfig, previewResource } from '@/utils/app-overview.mjs';
-import { k8sproxy, panelApi } from '@/utils/api';
+import StoreInstallDrawer from '@/components/store-install-drawer.vue';
+import { readInstall, matchInstallConfigs, saveInstallConfig, installChanges, bindInstalledModules, capturedConfigs } from '@/utils/app-overview.mjs';
+import { k8sproxy } from '@/utils/api';
 
 export default {
-    props: ['row', 'chart', 'group', 'resources', 'apps', 'checkQuotas'],
+    components: { StoreInstallDrawer },
+    props: ['chart', 'group', 'apps', 'checkQuotas'],
     emits: ['close', 'saved'],
     data() {
-        return { config: null, loading: true, saving: false, stale: false, failure: '' };
+        return { items: [], params: {}, draft: { installOptions: [] }, loading: true, saving: false, stale: false, failure: '' };
     },
     computed: {
-        changed() {
-            return this.config?.fields.some(f => f.initial !== f.value);
-        },
-        errors() {
-            if (!this.config) return {};
-            if (!this.resources) {
-                return Object.fromEntries(this.config.fields
-                    .filter(field => field.required && field.value !== field.initial && !field.value.trim())
-                    .map(field => [field.name, '内容不能为空']));
+        validation() {
+            const result = new Map();
+            for (const { config, name, error } of installChanges(capturedConfigs(this.items, this.draft.installOptions, this.draft))) {
+                if (!result.has(config.identifie)) result.set(config.identifie, new Map());
+                if (error) result.get(config.identifie).set(name, error);
             }
-            return Object.fromEntries(this.config.fields.map(field => [field.key, previewResource(field, this.row).error]));
+            return result;
         },
-        invalid() { return Object.values(this.errors).some(Boolean); },
+        hasErrors() { return [...this.validation.values()].some(errors => errors.size); },
     },
     async created() {
         try {
-            this.config = await loadInstallConfig(k8sproxy, this.group, this.row, this.chart, this.resources ? this.apps : null, panelApi);
+            const snapshot = await readInstall(k8sproxy, this.group);
+            if (!snapshot.repoUrl) throw new Error('缺少制品地址，无法读取安装配置');
+            this.params = {
+                mode: 'capture', unlockVisibleParams: true, repoUrl: snapshot.repoUrl,
+                namespace: snapshot.record.namespace, releaseName: snapshot.spec.releaseName,
+                bindInstall: modules => {
+                    this.items = matchInstallConfigs({ ...snapshot, modules }, this.group, this.apps, this.chart);
+                    if (!this.items.length) throw new Error('当前应用组没有对应的 Install 模块');
+                    return bindInstalledModules(this.items);
+                },
+            };
         } catch (err) {
             this.failure = err.response?.status === 404 ? '找不到此应用的 Install 安装记录'
                 : err.response?.status === 403 ? '没有读取 Install 的权限'
@@ -89,25 +60,33 @@ export default {
         }
     },
     methods: {
-        quotaText(field) { return field.total == null ? '未配置' : formatResource(field.key, field.total); },
-        changeUnit: changeMemoryUnit,
-        async save() {
-            if (this.saving || this.stale || !this.changed || this.invalid) return false;
+        cancel() {
+            if (this.saving) return;
+            if (!this.validation.size) return this.$emit('close');
+            this.$modal.confirm({
+                title: '放弃修改？', content: '关闭后将丢失本次尚未保存的配置。',
+                okText: '放弃修改', cancelText: '继续编辑', onOk: () => this.$emit('close'),
+            });
+        },
+        async save({ spec }) {
+            if (this.saving || this.stale || !this.validation.size || this.hasErrors) return;
             this.saving = true;
             this.failure = '';
             try {
-                if (this.resources) await this.checkQuotas(this.config);
-                await saveInstallConfig(k8sproxy, this.config);
-                this.$message.success(this.resources ? '资源配置已保存到 Install，等待控制器更新' : '启动参数已保存到 Install');
-                this.$emit('saved');
-                return true;
+                const changes = installChanges(capturedConfigs(this.items, spec.installOptions, spec));
+                if (!changes.length) return;
+                const configs = [...new Set(changes.map(change => change.config))];
+                const resources = configs.filter(config => config.resourceRow);
+                if (resources.length) await this.checkQuotas(resources);
+                await saveInstallConfig(k8sproxy, configs);
+                this.$message.success('已提交 ' + this.validation.size + ' 个应用的配置，等待控制器更新');
+                this.$emit('saved', resources.map(config => config.resourceRow));
             } catch (err) {
                 const status = err.response?.status;
                 this.stale = [404, 409, 422].includes(status);
                 this.failure = this.stale ? 'Install 已变化或参数校验失败，请刷新后重新编辑'
                     : status === 403 ? '没有操作 Install 的权限'
                     : err.response?.data?.message || err.message || '保存失败，请刷新重试';
-                return false;
             } finally {
                 this.saving = false;
             }
@@ -116,18 +95,7 @@ export default {
 };
 </script>
 <style scoped>
-.startup-form{overflow-wrap:anywhere}
-.startup-form :deep(.arco-form-item:last-child){margin-bottom:0}
-.param-control{display:flex;align-items:center;gap:8px;width:100%;min-width:0}
-.param-control > :first-child{flex:1;min-width:0}
-.param-unit{flex-shrink:0;color:var(--color-text-2)}
-@media (max-width:520px){
-    .startup-form :deep(.arco-form-item-label-col),.startup-form :deep(.arco-form-item-wrapper-col){flex:0 0 100%;max-width:100%}
-    .startup-form :deep(.arco-form-item-label-col){margin-bottom:6px}
-}
-.limits{display:grid;grid-template-columns:1fr minmax(144px,2.4fr) 1.3fr;align-items:center;gap:10px;padding:9px 8px;font-size:13px;overflow-wrap:anywhere}
-.limits .unit{width:70px;margin:0 -10px}
-.limit-row{row-gap:2px;padding-block:6px 0}
-.limit-row .error{grid-column:2 / -1;min-height:16px;font-size:12px;line-height:16px;color:rgb(var(--danger-6))}
-.heading{margin-top:16px;background:var(--color-fill-2);font-weight:500}
+.failure{margin-bottom:12px;text-align:left;overflow-wrap:anywhere}
+.footer{display:flex;justify-content:flex-end;align-items:center;gap:12px}
+@media (max-width:520px){.footer{gap:6px;flex-wrap:wrap}}
 </style>

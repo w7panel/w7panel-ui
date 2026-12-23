@@ -30,7 +30,7 @@
     </main>
 </template>
 <script>
-import { groupPath } from '@/utils/appgroup';
+import { getAppGroupApi } from '@/utils/appgroup';
 import AppFiles from './files.vue';
 import PodTerminal from '@/components/pod-terminal.vue';
 import PodInstanceSelect from '@/components/pod-instance-select.vue';
@@ -135,18 +135,23 @@ export default {
             try {
                 if (!SITE_PANEL_VIEWS.includes(view)) throw new Error('不支持的站点工具');
                 if (!groupName || !namespace) throw new Error('缺少站点或命名空间');
-                if (view === 'files') {
-                    const target = resolveSiteFileTarget(groupName);
-                    this.fileData = { kind: target.kind, id: target.appname, namespace, path: decodeURIComponent(target.path) };
-                    this.loadedScope = scope;
-                    return;
-                }
                 let application = this.workload;
                 if (!application) {
-                    const appGroup = (await k8sproxy.get(groupPath(namespace, groupName), { noAlert: true })).data;
-                    const main = (appGroup.status?.runtime?.items || []).filter(item => item.kind === 'Deployment' && item.name === groupName);
+                    const appGroup = (await k8sproxy.get(getAppGroupApi(groupName), { noAlert: true })).data;
+                    if (requestId !== this.requestId) return;
+                    const deployments = (appGroup.status?.runtime?.items || []).filter(item => item.kind === 'Deployment');
+                    const sameName = deployments.filter(item => item.name === groupName);
+                    const main = deployments.length === 1 ? deployments : sameName.length ? sameName
+                        : deployments.filter(item => item.name === appGroup.spec?.info?.name);
                     if (main.length !== 1) throw new Error('未找到唯一的站点主应用');
-                    const ns = encodeURIComponent(main[0].namespace || namespace);
+                    const owner = main[0].namespace || appGroup.metadata?.labels?.['w7panel.com/namespace'] || namespace;
+                    if (view === 'files') {
+                        const target = resolveSiteFileTarget(groupName);
+                        this.fileData = { kind: target.kind, id: main[0].name, namespace: owner, path: decodeURIComponent(target.path) };
+                        this.loadedScope = scope;
+                        return;
+                    }
+                    const ns = encodeURIComponent(owner);
                     application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main[0].name)}`, { noAlert: true })).data;
                 }
                 const ns = encodeURIComponent(application.metadata?.namespace || namespace);

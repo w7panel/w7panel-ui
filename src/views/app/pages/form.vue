@@ -259,9 +259,9 @@
 </template>
 
 <script>
-import { k8sproxy } from '@/utils/api';
-
-import axios from 'axios'
+import { k8sproxy, panelApi } from '@/utils/api';
+import { clusterGroupName } from '@/utils/appgroup';
+import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { useNamespaceStore } from '@/store';
 
 import yamlView from '@/components/yaml-view.vue'
@@ -335,7 +335,6 @@ export default {
             storages: [],
             configmap: [],
             mirror: [],
-            services: [],
 
             envedit:{
                 show: false,
@@ -346,12 +345,13 @@ export default {
         }
     },
     created(){
-        this.namespaceActive = useNamespaceStore().namespace;
+        const workload = this.$attrs.data;
+        this.namespaceActive = workload?.metadata?.namespace || useNamespaceStore().namespace;
+        if (workload?.kind) this.apptype = workload.kind.toLowerCase() + 's';
 
         this.getConfigmap();
         this.getStorage();
         this.getMirror();
-        this.getService();
 
         if(this.$route?.params?.id){
             this.getData();
@@ -367,18 +367,6 @@ export default {
     },
     components: { yamlView },
     methods: {
-        getService(){
-            k8sproxy.get("/api/v1/namespaces/"+ this.namespaceActive +"/services").then(res=>{
-                let list = res?.data?.items || [];
-                list = list.map(i=>({
-                    name: i?.metadata?.name,
-                    createTime: window.formatDate(i?.metadata?.creationTimestamp),
-                    creationTimestamp: new Date(i?.metadata?.creationTimestamp || 0).getTime(),
-                }))
-                list.sort((a,b)=>(b.creationTimestamp - a.creationTimestamp));
-                this.services = list;
-            })
-        },
         getMirror(){
             k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/secrets?fieldSelector=type=kubernetes.io/dockerconfigjson').then(res=>{
                 let list = res?.data?.items || [];
@@ -446,7 +434,7 @@ export default {
         getData(){
             k8sproxy.get("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.apptype +"/"+this.$route.params.id).then(res=>{
                 this.data = res.data;
-                let cpu = this?.data?.spec?.template?.spec?.containers[0]?.resources?.limits?.cpu;
+                let cpu = String(this.data?.spec?.template?.spec?.containers[0]?.resources?.limits?.cpu || '');
                 let cpuDw = /m$/.test(cpu)? 'm' : '';
                 cpu = Number(cpu.replace('m',''));
                 
@@ -598,62 +586,29 @@ export default {
                 data.metadata.name = this.form.name;
                 ctn.name = this.form.name;
                 data.metadata.labels.app = this.form.name;
+                data.metadata.labels[RESOURCE_GROUP_LABEL] = this.$route.params.group || clusterGroupName(this.namespaceActive, this.form.name);
                 data.spec.selector.matchLabels.app = this.form.name;
                 data.spec.template.metadata.labels.app = this.form.name;
             }
             return data;
         },
 
-        submit(){
-            let data = this.formTodata();
-            if(this.$route.params.id){
-                k8sproxy.put("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.apptype +"/"+this.$route.params.id, data).then(async res=>{
-                    if(!res.data){return;}
-                    await this.setService(false);
-                    this.$message.success("修改成功");
-                    setTimeout(()=>{
-                        this.$router.push({name:this.apptype, params:{namespaces:this.namespaceActive}})
-                    },1000);
-                })
-            }else{
-                k8sproxy.post("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.apptype, data).then(async res=>{
-                    if(!res.data){return;}
-                    await this.setService(true);
-                    this.$message.success("创建成功");
-                    setTimeout(()=>{
-                        this.$router.push({name:this.apptype, params:{namespaces:this.namespaceActive}})
-                    },1000);
-                })
-            }
+        async submit(){
+            const data = this.formTodata();
+            const {id, group} = this.$route.params;
+            const path = `/apis/apps/v1/namespaces/${encodeURIComponent(this.namespaceActive)}/${this.apptype}`;
+            const res = id ? await k8sproxy.put(path + '/' + encodeURIComponent(id), data) : await k8sproxy.post(path, data);
+            if (!res.data) return;
+            await this.setService(res.data.metadata.name);
+            this.$message.success(id ? '修改成功' : '创建成功');
+            return this.$router.push(group ? {
+                name: 'app-detail-detail',
+                params: {group, kind: this.apptype, id: res.data.metadata.name},
+                query: {resourceNamespace: this.namespaceActive},
+            } : {name: 'app-apps'});
         },
-        // 服务
-        async setService(create){
-            // 创建服务
-            let ports = this.form.ports?.filter(i=>i.containerPort)?.map(v=>({
-                port: Number(v.containerPort),
-                targetPort: Number(v.containerPort),
-                name: "port-"+v.containerPort,
-                protocol: v.protocol,
-            }))
-            let find = this.services.find(i=>i.name==this.form.name);
-
-            let service = {
-                metadata:{
-                    apiVersion: 'v1',
-                    kind: 'Service',
-                    name: this.form.name,
-                    namespace: this.namespaceActive,
-                },
-                spec: {
-                    ports: ports,
-                    selector: {app:this.form.name},
-                }
-            }
-            if(find){
-                return k8sproxy.put("/api/v1/namespaces/"+ this.namespaceActive +"/services/"+ this.form.name, service)
-            } else {
-                return k8sproxy.post("/api/v1/namespaces/"+ this.namespaceActive +"/services", service)
-            }
+        setService(name){
+            return panelApi.post(`/namespaces/${encodeURIComponent(this.namespaceActive)}/workloads/${this.apptype}/${encodeURIComponent(name)}/panel-service`);
         },
         // 挂载信息
         extractVolumeMounts(data) {

@@ -96,3 +96,8 @@ test('a missing application cannot produce a site file target', () => {
     assert.throws(() => resolveSiteFileTarget(group), /未获取到当前应用/);
   }
 });
+
+test('explicit workload namespace is retained even without a source menu', () => {
+  const route = nativeFileRoute({appgroup:'shop.v2',kind:'deployments',appname:'api',resourceNamespace:'worker',path:'%252Fwww'});
+  assert.equal(route,'/app/appgroup/shop.v2/deployments/api/files?resourceNamespace=worker#path=%252Fwww');
+});

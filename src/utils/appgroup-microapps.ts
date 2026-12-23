@@ -3,8 +3,7 @@ import { APPGROUP_DEPENDENCY_LABEL_PREFIX, APP_PLUGIN_APPLICATION_TYPE } from '.
 import {
   MICROAPP_PRESENTATION_KEY_LABEL,
   MICROAPP_PRESENTATION_MODE_ANNOTATION,
-  RESOURCE_GROUP_LABEL,
-  W7PANEL_RESOURCE_NAMESPACE,
+  getResourceGroupName,
   loadResourcesByGroupNames,
   resourceListWithLabelSelector,
 } from './w7panel-resource';
@@ -27,14 +26,9 @@ function getMicroAppApplicationType(microApp: any) {
   return microApp?.metadata?.annotations?.[MICROAPP_MANIFEST_TYPE_ANNOTATION] || '';
 }
 
-function getMicroAppGroupName(microApp: any) {
-  return microApp?.metadata?.labels?.[RESOURCE_GROUP_LABEL]
-    || String(microApp?.metadata?.name || '').replace(/-root$/, '');
-}
-
 function toReverseDependentAppItem(microApp: any): ReverseDependentAppItem {
   const metadata = microApp?.metadata || {};
-  const appgroup = getMicroAppGroupName(microApp);
+  const appgroup = getResourceGroupName(microApp);
   return {
     appgroup,
     identifie: metadata?.labels?.['w7panel.com/identifie'] || '',
@@ -59,8 +53,7 @@ async function loadAppGroupMicroAppContext(
   namespace: string,
   appGroupName: string,
 ) {
-  const resolvedNamespace = namespace || W7PANEL_RESOURCE_NAMESPACE;
-  if(!appGroupName){
+  if(!/^[a-z0-9][a-z0-9.-]{0,62}$/.test(appGroupName)){
     return {
       ownMicroApps: [],
       dependentMicroApps: [],
@@ -68,11 +61,13 @@ async function loadAppGroupMicroAppContext(
       reverseDependentApps: [] as ReverseDependentAppItem[],
     };
   }
-  const microAppApi = `/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(resolvedNamespace)}/microapps`;
+  const microAppApi = namespace
+    ? `/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/microapps`
+    : '/apis/w7panel.com/v1alpha1/microapps';
   const selector = `${APPGROUP_DEPENDENCY_LABEL_PREFIX}${appGroupName}=true`;
   const [ownResources, dependentResponse] = await Promise.all([
-    loadResourcesByGroupNames(k8sClient, microAppApi, [appGroupName], true),
-    k8sClient.get(
+    loadResourcesByGroupNames(k8sClient, microAppApi, [appGroupName]),
+    appGroupName.length > 55 ? null : k8sClient.get(
       resourceListWithLabelSelector(microAppApi, selector),
       { noAlert: true },
     ).catch(()=>null),
@@ -82,14 +77,14 @@ async function loadAppGroupMicroAppContext(
   ));
   const ownMicroApps = activeResources(ownResources);
   const dependentMicroApps = activeResources(dependentResponse?.data?.items || []).filter(item => (
-    getMicroAppGroupName(item) && getMicroAppGroupName(item) !== appGroupName
+    getResourceGroupName(item) && getResourceGroupName(item) !== appGroupName
   ));
   const visibleDependentMicroApps = dependentMicroApps.filter(item => (
     getMicroAppApplicationType(item) === APP_PLUGIN_APPLICATION_TYPE
   ));
   const resourceMap = new Map<string, any>();
   [...ownMicroApps, ...visibleDependentMicroApps].forEach(item => {
-    resourceMap.set(item.metadata.name, item);
+    resourceMap.set(`${item.metadata.namespace || namespace}/${item.metadata.name}`, item);
   });
 
   return {
@@ -167,7 +162,7 @@ export function resolvePresentedMicroApps<T>(microApps: T[] = [], primaryGroupNa
 
 export const sortVisibleAppGroupMicroApps = <T>(microApps: T[] = [], primaryGroupName = '') => microApps
   .map((microApp, index) => {
-    const groupName = getMicroAppGroupName(microApp);
+    const groupName = getResourceGroupName(microApp);
     const microAppName = String((microApp as any)?.metadata?.name || '');
     const isDependentPlugin = Boolean(primaryGroupName && groupName && groupName !== primaryGroupName);
     const order = getMicroAppOrder(microApp);

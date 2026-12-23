@@ -59,7 +59,7 @@ export function createAppLicenseInfoGetter(options: AppLicenseInfoGetterOptions)
 
     const pending = panelApi.get('/zpk/config', {
       params: {
-        releaseName: target,
+        groupName: target,
         runtimeContext: true,
         ...(options.namespace ? {namespace:options.namespace} : {}),
       },

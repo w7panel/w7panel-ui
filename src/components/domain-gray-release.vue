@@ -113,7 +113,7 @@
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupTitle, groupListPath } from '@/utils/appgroup';
+import { getAppGroupTitle, groupListPath, listGroupIngresses, listIngressServices } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 import { panelApi } from '@/utils/api';
@@ -122,7 +122,7 @@ import { useNamespaceStore } from '@/store';
 import CryptoJS  from 'crypto-js';
 
 export default {
-    props: ['show','appList','appPorts','parentName','parentPath','checkList','multiple'],
+    props: ['show','namespace','groupName','appList','appPorts','parentName','parentPath','checkList','multiple'],
     data(){
         return {
             namespaceActive: '',
@@ -164,7 +164,7 @@ export default {
     },
     created(){
         this.inRvproxy = this.$route.name == 'gateway-rvproxy-domain';
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.namespace || useNamespaceStore().namespace;
     },
     methods: {
         multipleAsync(){
@@ -182,8 +182,8 @@ export default {
         },
         async loadServices(group){
             if(!group){ this.serviceList=[]; this.servicePorts={}; return []; }
-            const response = await panelApi.get(`/namespaces/${encodeURIComponent(this.namespaceActive)}/appgroups/${encodeURIComponent(group)}/services`);
-            const services = (response.data?.data || response.data || []).map(item=>({
+            const items = await listIngressServices(panelApi, this.namespaceActive, group);
+            const services = items.map(item=>({
                 name: item.metadata.name,
                 ports: (item.spec?.ports || []).filter(port=>(port.protocol || 'TCP')==='TCP').map(port=>port.port),
             })).filter(item=>item.ports.length);
@@ -199,10 +199,10 @@ export default {
                 let list = (res?.data?.items || []);
                 list.map(item=>{
                     allGroup.push({
-                        name: logicalGroupName(item),
+                        name: item.metadata.name,
                         title: getAppGroupTitle(item),
                     })
-                    allAppList[logicalGroupName(item)] = [];
+                    allAppList[item.metadata.name] = [];
                 })
                 await Promise.all(allGroup.map(async group=>{
                     const services = await this.loadServices(group.name);
@@ -231,9 +231,7 @@ export default {
                     callback && callback();
                 });
             }else{
-                let search = 'group=' + this.$route.params?.group;
-                return k8sproxy.get('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses?labelSelector='+search, {loading:true}).then(res=>{
-                    let data = res?.data?.items || [];
+                return listGroupIngresses(k8sproxy, this.namespaceActive, this.groupName).then(data=>{
                     this.dataList = data;
                     callback && callback();
                 });

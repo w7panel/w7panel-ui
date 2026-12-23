@@ -7,7 +7,7 @@
                 <a-button type="primary" @click="goBackMarket">返回上一页</a-button>
             </template>
         </a-result>
-        <div v-else class="toptitle df jc-c" :style="{width:is_component?'800px':'1000px'}">
+        <div v-else-if="!batchCapture" class="toptitle df jc-c" :style="{width:is_component?'800px':'1000px'}">
             <img v-if="info.icon" :src="info.icon" alt="" class="icon" @error="info.icon=''" />
             <icon-common v-else class="icon"  />
             <div class="df df-c jc-b" style="padding:0px 10px 0px;">
@@ -18,7 +18,7 @@
                 </div>
             </div>
         </div>
-        <div v-if="!clusterInstallUnsupported" class="df ai-c progress c-00-6">
+        <div v-if="!batchCapture && !clusterInstallUnsupported" class="df ai-c progress c-00-6">
             <template v-if="registryLogin.required">
                 <div class="df ai-c" :class="{'c-blue': step !== 0}">
                     <div v-if="step === 0" class="no">1</div>
@@ -39,8 +39,12 @@
             </div>
         </div>
 
-        <div v-if="!clusterInstallUnsupported" class="mt-40" style="width:720px;">
-            <div v-if="step === 0">
+        <div v-if="!clusterInstallUnsupported" class="install-panel" :class="{ 'mt-40': !batchCapture }">
+            <a-spin v-if="loadingCapture" tip="加载配置中…" />
+            <a-result v-else-if="captureError" status="error" :title="captureError">
+                <template #extra><a-button @click="init()">重新加载</a-button></template>
+            </a-result>
+            <div v-else-if="step === 0">
                 <a-alert class="mb-20">该制品为私有，需要使用源仓库账号登录并取得拉取权限。</a-alert>
                 <a-form :model="registryLogin" layout="vertical">
                     <a-form-item label="源仓库"><a-input :model-value="registryLogin.registry" readonly /></a-form-item>
@@ -59,13 +63,14 @@
             </div>
             <div v-else-if="step==2">
                 <a-tabs v-model:active-key="form.activeIdentifie" type="card-gutter" class="zpkinstalltabs">
-                    <a-tab-pane v-for="item in form.forms" :disabled="true" :key="item.identifie">
+                    <a-tab-pane v-for="item in form.forms" :disabled="!batchCapture || formReadOnly" :key="item.identifie">
                         <template #title>
                             <span>{{item.name}}</span>
                             <!-- item.isInstall 选择是否安装 -->
                             <a-switch v-if="!item.requireInstall" v-model="item.isInstall" @click.stop size="small" class="ml-10" @change="switchChange(item.identifie)" ></a-switch>
                         </template>
-                        <div style="padding:20px 30px;">
+                        <a-empty v-if="item.error" :description="item.error" />
+                        <div v-else class="install-content">
                             <a-alert v-if="installAlert[form.activeIdentifie] && installAlert[form.activeIdentifie].length" type="warning" class="mb-20">
                                 <template #title>依赖安装检测，请及时处理未安装应用</template>
                                 <div>
@@ -119,23 +124,25 @@
                                 <button v-if="crdNotice.names.length + crdNotice.existingNames.length > 3" type="button" class="crd-notice-toggle" :aria-expanded="crdNotice.expanded" @click="crdNotice.expanded = !crdNotice.expanded">{{ crdNotice.expanded ? '收起详情 ∧' : '查看详情 ∨' }}</button>
                             </a-alert>
                             <a-alert v-if="item.identifie === form.forms[0]?.identifie && crdNotice.error" type="error" class="mb-20">{{ crdNotice.error }}</a-alert>
-                            <domain-parse-alert v-if="item.identifie==form.forms[0].identifie && form.requireDomain" class="install-domain-hint" />
-                            <a-form :ref="'form-'+item.identifie" :model="item" auto-label-width >
-                                <a-form-item v-if="!configConsole.isConsole && item.domainGroups?.[0]?.param === 'default' && configIngress.length > 1 && item.index === 0" label="域名规则">
-                                    <a-select v-model="form.ingressSeletorName" :disabled="form.ingressDisabled || item.domainGroups[0].hostLocked">
+                            <domain-parse-alert v-if="item === primaryForm && form.requireDomain" class="install-domain-hint" />
+                            <a-alert v-if="item.warning" type="error" class="mb-20">{{ item.warning }}</a-alert>
+                            <a-form :ref="'form-'+item.identifie" :model="item" auto-label-width
+                                :disabled="formReadOnly">
+                                <a-form-item v-if="!configConsole.isConsole && item.domainGroups?.[0]?.param === 'default' && configIngress.length > 1 && item === primaryForm" label="域名规则">
+                                    <a-select v-model="form.ingressSeletorName" :disabled="domainReadOnly || form.ingressDisabled || item.domainGroups[0].hostLocked">
                                         <a-option v-for="config in configIngress" :key="config.name" :value="config.name">{{config.name}}</a-option>
                                     </a-select>
                                 </a-form-item>
-                                <a-form-item v-if="configConsole.isConsole && item.index === 0 && configConsole.domains.length && configConsole.isSelect" label="选择部署域名">
-                                    <a-select v-model="form.fullDomain" placeholder="请选择" @change="selectDomain">
+                                <a-form-item v-if="configConsole.isConsole && item === primaryForm && (!batchCapture || item.domainGroups.length) && configConsole.domains.length && configConsole.isSelect" label="选择部署域名">
+                                    <a-select v-model="form.fullDomain" :disabled="domainReadOnly" placeholder="请选择" @change="selectDomain">
                                         <a-option v-for="dm in configConsole.domains" :key="dm.deployItemId" :disabled="dm.enabled===false" :label="dm.siteUrl" :value="dm.deployItemId" />
                                     </a-select>
-                                    <a-button v-if="configConsole.canInput" class="ml-10" type="primary" @click="configConsole.isSelect=false;item.domainGroups[0].hostLocked=form.ingressDisabled">解锁</a-button>
+                                    <a-button v-if="configConsole.canInput" :disabled="domainReadOnly" class="ml-10" type="primary" @click="configConsole.isSelect=false;if(item.domainGroups[0]) item.domainGroups[0].hostLocked=form.ingressDisabled">解锁</a-button>
                                 </a-form-item>
-                                <a-form-item v-if="configConsole.isConsole && item.index === 0 && configConsole.domains.length && !configConsole.isSelect && configConsole.canInput">
-                                    <a-button type="primary" @click="configConsole.isSelect=true;selectDomain()">锁定</a-button>
+                                <a-form-item v-if="configConsole.isConsole && item === primaryForm && (!batchCapture || item.domainGroups.length) && configConsole.domains.length && !configConsole.isSelect && configConsole.canInput">
+                                    <a-button type="primary" :disabled="domainReadOnly" @click="configConsole.isSelect=true;selectDomain()">锁定</a-button>
                                 </a-form-item>
-                                <install-domain-groups v-if="item.domainGroups?.length" :ref="'domains-'+item.identifie" v-model="item.domainGroups" @update:model-value="syncInheritedDomainGroups" :namespace="namespaceActive" :white-list="whiteList" :primary-locked="configConsole.isConsole && configConsole.domains.length > 0 && configConsole.isSelect && item.index === 0" />
+                                <install-domain-groups v-if="item.domainGroups?.length" :disabled="domainReadOnly" :ref="'domains-'+item.identifie" v-model="item.domainGroups" @update:model-value="syncInheritedDomainGroups" :namespace="namespaceActive" :white-list="whiteList || []" :primary-locked="configConsole.isConsole && configConsole.domains.length > 0 && configConsole.isSelect && item === primaryForm" />
                                 <div v-if="item.identifie==form.forms[0].identifie">
                                     <!-- <a-form-item v-if="ingressclassList.length > 1" label="ingressClass" field="ingressclass" :rules="[{required:true,validator:(value,cb)=>{!form.ingressclass?cb('请选择ingressclass'):cb()}}]">
                                         <template #label>
@@ -163,7 +170,7 @@
                                     </template>
                                     <div class="df df-c" style="flex:1;">
                                         <div class="df ai-c">
-                                            <a-select v-model="item.pvcname" :disabled="item.pvcDisabled" placeholder="请选择存储">
+                                            <a-select v-model="item.pvcname" :disabled="item.pvcDisabled || formReadOnly" placeholder="请选择存储">
                                                 <a-option v-for="item in storages" :key="item.name" :value="item.name">{{item.name}}</a-option>
                                             </a-select>
                                             <span v-if="item.volumesMounts?.length" class="ml-10 c-blue cursor storage-details-toggle" role="button" tabindex="0" :aria-expanded="item.storageDetailsExpanded"
@@ -185,7 +192,7 @@
                                                 <td>{{ itemVm.mountPath }}</td>
                                                 <td>
                                                     <div v-if="item.isUpgrade">{{ itemVm.subPath }}</div>
-                                                    <a-input v-else v-model="itemVm.subPath" placeholder="请输入"></a-input>
+                                                    <a-input v-else v-model="itemVm.subPath" :disabled="formReadOnly" placeholder="请输入"></a-input>
                                                 </td>
                                             </tr>
                                         </tbody></table>
@@ -205,60 +212,64 @@
                                 <a-form-item v-if="item.startParams.some(sp => isResourceParam(sp) && !sp.hidden)" label="资源配置">
                                     <div class="install-resource-fields">
                                         <div class="df ai-c install-resource-toggle">
-                                            <a-switch v-model="item.resourceNoLimit" />
+                                            <a-switch v-model="item.resourceNoLimit" :disabled="formReadOnly || (batchCapture && !item.startParams.some(p => isResourceParam(p) && !p.hidden && !p.lock))" />
                                             <span class="ml-10">不限制资源</span>
                                         </div>
                                         <div class="install-resource-hint">开启后不限制资源。关闭后可填写，留空的项目仍不限制。</div>
-                                        <template v-for="(sp,index) in item.startParams" :key="sp.name">
+                                        <!-- Reset the form item's cached validation when the limit switch changes. -->
+                                        <template v-for="(sp,index) in item.startParams" :key="(sp.param || sp.name) + ':' + item.resourceNoLimit">
                                             <a-form-item v-if="isResourceParam(sp) && !sp.hidden" :label="sp.title" :field="'startParams['+index+'].value'"
                                                 label-align="left" :label-col-props="{flex:'0 0 64px'}" :wrapper-col-props="{flex:'1'}"
-                                                :rules="[{validator: (value, callback) => callback(resourceParamError(sp, item.resourceNoLimit) || undefined)}]">
-                                                <a-input v-model="sp.value" :disabled="item.resourceNoLimit || sp.lock" placeholder="不限制">
+                                                v-bind="paramValidation(sp, item)">
+                                                <a-input v-model="sp.value" :disabled="item.resourceNoLimit || sp.lock || formReadOnly"
+                                                    :input-attrs="{'aria-label':sp.title, inputmode:'decimal'}" placeholder="不限制">
                                                     <template v-if="sp.unit" #append>{{ sp.unit }}</template>
                                                 </a-input>
                                             </a-form-item>
                                         </template>
                                     </div>
                                 </a-form-item>
-                                <div v-for="(sp,index) in item.startParams" :key="sp.name">
-                                    <a-form-item v-if="!isResourceParam(sp) && !sp.hidden && sp.values_text!='%DOMAIN_HOST%' && sp.values_text!='%DOMAIN_URL%' && sp.values_text!='%DOMAIN_SSL_URL%'" @change="testInstallStatus" :label="sp.title" :field="'startParams['+index+'].value'" :rules="[{required:sp.required,message:'内容不能为空'}, validator(sp)]">
+                                <div v-for="(sp,index) in item.startParams" :key="sp.param || sp.name">
+                                    <a-form-item v-if="!isResourceParam(sp) && !sp.hidden && ((batchCapture && sp.module_name) || !['%DOMAIN_HOST%', '%DOMAIN_URL%', '%DOMAIN_SSL_URL%'].includes(sp.values_text))" @change="testInstallStatus" :label="sp.title" :field="'startParams['+index+'].value'"
+                                        v-bind="paramValidation(sp, item)">
                                         <template #label>
                                             <span class="form-label">{{sp.title}}</span>
                                         </template>
                                         <div class="fc df df-c">
                                             <div class="df" style="align-items:center;gap:8px">
-                                                <a-input v-if="sp.type=='text'" v-model="sp.value" :disabled="sp.lock" :spellcheck="false" placeholder="请输入" />
-                                                <a-select v-if="sp.type=='pvc'" v-model="sp.value" :disabled="sp.lock" :allow-clear="!sp.required" placeholder="请选择存储分区">
+                                                <a-input-password v-if="sp.type==='password' || sp.password" :disabled="sp.lock || formReadOnly" v-model="sp.value" :aria-label="sp.title" autocomplete="new-password" placeholder="请输入" />
+                                                <a-input v-else-if="sp.type=='text'" v-model="sp.value" :input-attrs="{'aria-label':sp.title}" :disabled="sp.lock || formReadOnly" :spellcheck="false" placeholder="请输入" />
+                                                <a-select v-else-if="sp.type=='pvc'" :model-value="sp.value" @update:model-value="v => sp.value = v ?? ''" :disabled="sp.lock || formReadOnly" :allow-clear="!sp.required" placeholder="请选择存储分区">
                                                     <a-option v-for="storage in storages" :key="storage.name" :label="storage.name" :value="storage.name" />
                                                 </a-select>
-                                                <a-textarea v-if="sp.type=='textarea'" v-model="sp.value" :disabled="sp.lock" placeholder="请输入" :auto-size="{minRows: 2, maxRows: 20}"/>
-                                                <a-select v-if="sp.type=='multiselect'" :model-value="sp.value ? String(sp.value).split(',') : []" multiple :disabled="sp.lock" placeholder="请选择" @update:model-value="value => { sp.value = value.join(','); testInstallStatus(); }">
+                                                <a-textarea v-else-if="sp.type=='textarea'" v-model="sp.value" :aria-label="sp.title" :disabled="sp.lock || formReadOnly" placeholder="请输入" :auto-size="{minRows: 2, maxRows: 20}"/>
+                                                <a-select v-else-if="sp.type=='multiselect'" :aria-label="sp.title" :model-value="sp.value ? String(sp.value).split(',') : []" multiple :disabled="sp.lock || formReadOnly" placeholder="请选择" @update:model-value="value => { sp.value = value.join(','); testInstallStatus(); }">
                                                     <a-option v-for="opt in sp.options" :key="opt" :label="opt" :value="opt" />
                                                 </a-select>
-                                                <a-select v-if="sp.type=='select'" v-model="sp.value" :disabled="sp.lock" :spellcheck="false" placeholder="请选择">
+                                                <a-select v-else-if="sp.type=='select'" :aria-label="sp.title" :model-value="sp.value" @update:model-value="v => sp.value = v ?? ''" :allow-clear="sp.allowClear" :disabled="sp.lock || formReadOnly" :spellcheck="false" placeholder="请选择">
                                                     <a-option v-for="opt in sp.options" :key="opt" :label="opt" :value="opt" />
                                                 </a-select>
                                                 <span v-if="sp.unit" style="flex-shrink:0">{{ sp.unit }}</span>
                                             </div>
                                             <div v-if="sp.type=='storage'" class="df">
-                                                <a-select v-if="sp.form&&sp.form.storageClassName" v-model="sp.form.storageClassName.value" :disabled="sp.form.storageClassName.lock" @change="sp.value=sp.form.storageClassName.value+sp.form.storageSize.value" placeholder="请选择">
+                                                <a-select v-if="sp.form&&sp.form.storageClassName" v-model="sp.form.storageClassName.value" :disabled="sp.form.storageClassName.lock || formReadOnly" @change="sp.value=sp.form.storageClassName.value+(sp.form.storageSize?.value || '')" placeholder="请选择">
                                                     <a-option v-for="opt in storageClassNames" :key="opt" :label="opt" :value="opt"></a-option>
                                                 </a-select>
-                                                <a-input v-if="sp.form&&sp.form.storageSize" v-model="sp.form.storageSize.value" :disabled="sp.form.storageSize.lock" type="number" :spellcheck="false" placeholder="请填写存储大小" class="ml-20">
+                                                <a-input v-if="sp.form&&sp.form.storageSize" v-model="sp.form.storageSize.value" :disabled="sp.form.storageSize.lock || formReadOnly" type="number" :spellcheck="false" placeholder="请填写存储大小" class="ml-20">
                                                     <template #append>Gi</template>
                                                 </a-input>
-                                                <custom-checkbox v-if="sp.form&&sp.form.storageRwMode" v-model="sp.form.storageRwMode.value" :disabled="sp.form.storageRwMode.lock" checked-value="ReadWriteMany" unchecked-value="ReadWriteOnce" class="ml-20 df-s0">多写</custom-checkbox>
+                                                <custom-checkbox v-if="sp.form&&sp.form.storageRwMode" v-model="sp.form.storageRwMode.value" :disabled="sp.form.storageRwMode.lock || formReadOnly" checked-value="ReadWriteMany" unchecked-value="ReadWriteOnce" class="ml-20 df-s0">多写</custom-checkbox>
                                             </div>
                                             <div v-if="sp.description" class="mt-4 c-aa">{{sp.description}}</div>
                                         </div>
                                     </a-form-item>
                                 </div>
-                                <a-empty v-if="(!item.startParams||!item.startParams.some(sp=>!sp.hidden)) && !item.requirePvc && !item.requireBuild && !item.requireParentReleaseName" description="没有配置项" />
+                                <a-empty v-if="!item.warning && !item.domainGroups?.length && !item.startParams.some(sp=>!sp.hidden) && !item.requirePvc && !item.requireBuild && !item.requireParentReleaseName" class="install-empty" description="没有配置项" />
                             </a-form>
                         </div>
                     </a-tab-pane>
                 </a-tabs>
-                <div class="df ai-c jc-b mt-30">
+                <div v-if="!batchCapture" class="df ai-c jc-b mt-30">
                     <a-button @click="prevStep">上一步</a-button>
                     <a-button type="primary" @click="nextStep">{{ isCaptureMode && form.activeIdentifie==form.installForm?.[form.installForm.length-1] ? '保存配置' : '下一步' }}</a-button>
                 </div>
@@ -314,15 +325,18 @@
                 </div>
             </div>
         </div>
+        <template v-if="!batchCapture">
         <zone-drawer :show="sdShow" @close="closeSD"></zone-drawer>
         <jobLog installation title="安装日志" :show-tabs="false" :namespace="logs.namespace" :show="logs.show" :name="logs.name" @close="logs.show=false"></jobLog>
         <imageform-drawer :show="imgShow" @close="closeIMG"></imageform-drawer>
+        </template>
     </div>
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupTitle, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupTitle, appGroupIdentity, clusterGroupName, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
+import { installParamDefaults } from '@/utils/app-install-params';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
 import { k8sproxy } from '@/utils/api';
 import {
@@ -374,14 +388,18 @@ function installJobStatus(job, pod, events = []) {
 }
 
 export default {
-    props: ['is_component','path_identifie','version','release_name','start_params','install_params'],
-    emits: [ 'complete', 'configured', 'manifestTypeChange' ],
+    props: ['is_component','path_identifie','version','release_name','start_params','install_params','validation','disabled'],
+    emits: [ 'complete', 'configured', 'capture-change', 'manifestTypeChange' ],
     data(){
         return {
             registryAuthorization: '',
             registryCredentialHost: '',
             registryLogin: {autoLoginTarget:'',required:false, registry:'', repository:'', secrets:[], secret:'', username:'', password:'', save:false, error:'', loading:false},
             namespaceActive: '',
+            loadingCapture: false,
+            captureError: '',
+            installedOptions: [],
+            validatingCapture: false,
             infoversion: '',
             mirror: [],
             storages: [],
@@ -487,15 +505,31 @@ export default {
     },
     watch: {
         step(){this.scheduleCRDPreview()},
-        form: {deep: true, handler(){this.scheduleCRDPreview()}},
+        form: {deep: true, handler(){
+            if (this.batchCapture && this.step === 2) {
+                this.$emit('capture-change', this.buildConfigDraft());
+            }
+            this.scheduleCRDPreview();
+        }},
         'configConsole.isSelect'(){this.scheduleCRDPreview()},
         registryAuthorization(){this.scheduleCRDPreview()},
         reinstallConfirmed(){this.scheduleCRDPreview()},
     },
     computed: {
-        installIngressHost(){
-            const groups = this.form.forms?.[0]?.domainGroups;
-            return groups?.find(group=>group.host)?.host || '';
+        batchCapture(){
+            return this.isCaptureMode && typeof this.installInputParams.bindInstall === 'function';
+        },
+        formReadOnly(){
+            return !!this.disabled;
+        },
+        domainReadOnly(){
+            return this.formReadOnly || (this.batchCapture && this.whiteList === null);
+        },
+        primaryForm(){
+            return this.batchCapture ? this.form.forms.find(item => item.isRoot) : this.form.forms?.[0];
+        },
+        primaryDomainGroup(){
+            return this.primaryForm?.domainGroups?.find(group => group.host);
         },
         installInputParams(){
             return this.is_component ? (this.install_params || {}) : (this.$route.query || {});
@@ -513,6 +547,16 @@ export default {
         },
     },
     methods: {
+        paramValidation(field, item) {
+            if (this.batchCapture && field.lock) return {};
+            const rules = isResourceParam(field)
+                ? [{ validator: (value, callback) => callback(resourceParamError(field, item.resourceNoLimit) || undefined) }]
+                : [{ required: field.required, message: '内容不能为空' }, this.validator(field)];
+            const errors = this.validation?.get(item.identifie);
+            const help = field.type === 'storage' ? Object.values(field.form).map(f => errors?.get(f.name)).find(Boolean)
+                : errors?.get(field.name);
+            return help ? { rules, validateStatus: 'error', help } : { rules };
+        },
         async resolveSourceRegistryLogin(error, reinstall){
             const login = this.registryLogin;
             const detail = error.response.data.data || {};
@@ -609,7 +653,6 @@ export default {
             finally{login.loading=false}
         },
         isResourceParam,
-        resourceParamError,
         hasOwn(object, key){
             return Object.prototype.hasOwnProperty.call(object || {}, key);
         },
@@ -641,7 +684,8 @@ export default {
         },
         capturedInstallOption(identifie){
             if(!this.isCaptureMode){return null}
-            return (this.installInputParams.installOptions || []).find(item=>{
+            const options = this.batchCapture ? this.installedOptions : this.installInputParams.installOptions;
+            return (options || []).find(item=>{
                 return this.normalizeDependencyIdentifie(item?.identifie) === this.normalizeDependencyIdentifie(identifie);
             }) || null;
         },
@@ -721,7 +765,7 @@ export default {
         },
         selectDomain(){
             let url = this.configConsole.domains?.find(i=>i.deployItemId==this.form.fullDomain)?.siteUrl || '';
-            // console.log(url)
+            if (!url) return;
             this.form.ingressHostPre = url.match(/^https?:\/\//)?.[0] || '';
             this.form.ingressHost = url.replace(/^https?:\/\//,'') || '';
             this.form.auto_ssl = this.form.ingressHostPre == 'https://';
@@ -735,7 +779,12 @@ export default {
                 this.path = this.path_identifie;
                 this.releaseName = this.release_name || this.installInputParams.releaseName || this.installInputParams.releasename || '';
             }else{
-                this.releaseName = this.$route.query.releasename || '';
+                // 已收藏的旧升级地址只在 default 使用，原参数值就是该组的对象名。
+                this.appGroup = this.$route.query.groupName || this.$route.query.releasename || '';
+                this.releaseName = '';
+                if(this.$route.query.installNamespace){
+                    this.namespaceActive = this.$route.query.installNamespace;
+                }
                 this.path = decodeURIComponent(this.$route.query.path);
                 // 跳转到安装完成
                 if(this.$route.query.completeName){
@@ -743,8 +792,10 @@ export default {
                     this.installationName = this.$route.query.installationName || '';
                     this.complete.previousId = this.$route.query.previousInstallId || '';
                     this.complete.previousGeneration = Number(this.$route.query.previousGeneration) || 0;
+                    if(!this.installationName){
+                        await this.getInfo();
+                    }
                     this.getStatus(this.$route.query.completeName);
-                    this.getInfo();
                     return;
                 }
             }
@@ -756,11 +807,23 @@ export default {
                     Object.assign(this.registryLogin,{autoLoginTarget:'',required:false,username:'',password:'',secrets:[],secret:''});
                 }
             }
-            // 放前面
-            await this.getToken();
-            await this.getStorage();
-            await this.getWhiteList();
-			if(!await this.getInfo(reinstall)){return false}
+            this.loadingCapture = this.batchCapture;
+            this.captureError = '';
+            try {
+                if (!this.batchCapture) {
+                    await this.getToken();
+                    await this.getStorage();
+                    await this.getWhiteList();
+                }
+                if (!await this.getInfo(reinstall)) return false;
+            } finally {
+                this.loadingCapture = false;
+            }
+            if (this.batchCapture) {
+                this.nextStep();
+                this.form.activeIdentifie = this.form.forms.find(item => !item.error)?.identifie || this.form.activeIdentifie;
+                return true;
+            }
             await this.getMirror();
             await this.getIngressclassList();
             // 第一步域名
@@ -823,19 +886,19 @@ export default {
                 token = data.thirdparty_cd_token;
                 clusterId = data.cluster_id;
             }catch{}
-            this.$router.push({query:{
+            await this.$router.push({query:{
                 path: this.path,
-                releasename: this.releaseName,
+                groupName: this.appGroup || this.$route.query.completeName,
+                installNamespace: this.namespaceActive,
                 domain: this.domain,
                 insClusterId: clusterId,
                 thirdpartyCDToken: token,
                 zipUrl: this.$route.query.zipUrl || '',
-            }}).then(()=>{
-                this.init();
-            })
+            }});
+            return this.init();
         },
         testInstallStatus(){
-            this.installAlert[this.form.activeIdentifie].map((item,index)=>{
+            this.installAlert[this.form.activeIdentifie]?.forEach((item,index)=>{
                 if(item.required || item.isInstall){return}
                 let mn = item.name;
                 let arr = this.form.forms?.find(i=>i.identifie==this.form.activeIdentifie)?.startParams?.filter(i=>i.module_name==mn) || [];
@@ -951,9 +1014,168 @@ export default {
                 // console.log('rplist',this.rpList);
             })
         },
+        createModuleForms(modules){
+            return modules?.map((i,index)=>{
+                if(this.batchCapture ? i.isRoot : index==0){
+                    this.configIngress = i.ingress || [];
+                    if(i.ingress?.length){
+                        this.form.ingressSeletorName = i.ingress[0].name;
+                    }
+                    this.form.requireDomain = i.requireDomain;
+                    this.form.requireDomainForce = i.requireDomainForce;
+                    this.form.requireDomainHttps = i.requireDomainHttps || false;
+                    i.requireDomainHttps && (this.form.ingressHostPre = 'https://');
+                    this.form.auto_ssl = this.form.ingressHostPre == 'https://';
+                }
+                const overrides = this.startParamOverrides(i.identifie, index);
+                const capturedValues = this.capturedStartParamValues(i.identifie);
+                let startParams = [];
+                i?.startParams?.map(j=>{
+                    const defaults = installParamDefaults(j);
+                    let value = defaults.value;
+                    const hasOverride = this.hasOwn(overrides, j.name);
+                    const hasCapturedValue = this.hasOwn(capturedValues, j.name);
+                    if(hasOverride){
+                        value = String(overrides[j.name] ?? '');
+                    }else if(hasCapturedValue){
+                        value = String(capturedValues[j.name] ?? '');
+                        if(j.values_text === '%STORAGE_SIZE%'){
+                            value = value.replace(/Gi$/i,'');
+                        }
+                    }
+                    // Render the supplied PVC selector parameter without changing the parameter list.
+                    if(j.values_text=='%PVC_NAME%' && !j.module_name){
+                        startParams.push({
+                            ...j,
+                            type: 'pvc',
+                            value: hasOverride || hasCapturedValue ? value : (j.required ? (this.storages?.find(storage=>storage.isDefault)?.name || this.storages?.[0]?.name || '') : ''),
+                            lock: j.lock || hasOverride,
+                        });
+                        return;
+                    }
+                    // 存储设备
+                    if(j.values_text=='%STORAGE_SIZE%' || j.values_text=='%STORAGE_CLASS_NAME%' || j.values_text=='%STORAGE_RW_MODE%'){
+                        let find = startParams.find(i=>i.type=='storage');
+                        let names = {
+                            '%STORAGE_SIZE%': 'storageSize',
+                            '%STORAGE_CLASS_NAME%': 'storageClassName',
+                            '%STORAGE_RW_MODE%': 'storageRwMode',
+                        }
+                        let defaultVal = {
+                            '%STORAGE_SIZE%': '1',
+                            '%STORAGE_CLASS_NAME%': this.storageClassNames?.[0],
+                            '%STORAGE_RW_MODE%': 'ReadWriteOnce',
+                        }
+                        if(find){
+                            find.form[names[j.values_text]] = {
+                                name: j.name,
+                                value: hasOverride || hasCapturedValue ? value : defaultVal[j.values_text],
+                                values_text: j.values_text,
+                                lock: j.lock || hasOverride,
+                                module_name: j.module_name,
+                            }
+                            find.value = find.form?.storageClassName?.value + find.form?.storageSize?.value;
+                        }else{
+                            let form = {};
+                            form[names[j.values_text]] = {
+                                name: j.name,
+                                value: hasOverride || hasCapturedValue ? value : defaultVal[j.values_text],
+                                values_text: j.values_text,
+                                lock: j.lock || hasOverride,
+                                module_name: j.module_name,
+                            }
+                            startParams.push({
+                                ...j,
+                                name: 'storage',
+                                title: '存储设备',
+                                type: 'storage',
+                                form: form,
+                                value: form[names[j.values_text]].value,
+                                required: true,
+                                module_name: j.module_name,
+                                description: '',
+                            });
+                        }
+                        return;
+                    }
+                    startParams.push({
+                        ...j,
+                        name: j.name,
+                        title: j.title,
+                        type: defaults.type,
+                        options: defaults.options,
+                        required: j.required || false,
+                        value: value,
+                        values_text: j.values_text || '',
+                        module_name: j.module_name, // 模块名称
+                        description: j.description,
+                        lock: j.lock || hasOverride,
+                    });
+                })
+                if (this.isCaptureMode && this.installInputParams.unlockVisibleParams === true) {
+                    for (const param of startParams) {
+                        if (param.hidden) continue;
+                        // A storage group can mix local and referenced settings.
+                        const fields = param.type === 'storage' ? Object.values(param.form) : [param];
+                        for (const field of fields) field.lock = !!field.module_name;
+                        param.lock = fields.every(field => field.lock);
+                    }
+                }
+                let pvcname = i.requirePvc? (this.storages?.find(i=>i.isDefault)?.name || this.storages?.[0]?.name) : '';
+                let registry = i.requireBuild? this.mirror?.[0]?.value : '';
+
+                let volumes = i?.volumes || [];
+                let volumesMounts = i?.volumesMounts || [];
+                volumesMounts = volumesMounts.map(i=>{
+                    let find = volumes.find(v=>v.name==i.name);
+                    let type = '';
+                    if(find?.emptyDir){ type = 'emptyDir'; }
+                    if(find?.hostPath){type = 'hostPath';}
+                    if(find?.persistentVolumeClaim){type = 'pvc';}
+                    if(find?.nfs){type = 'nfs';}
+                    if(find?.configMap){type = 'configmap';}
+                    if(find?.secret){type = 'secret';}
+
+                    return { ...i, type };
+                })
+                // 勾选可选安装
+                const moduleParams = this.moduleInstallParams(i.identifie, index);
+                let isInstall = moduleParams.provided && moduleParams.enabled;
+                return {
+                    index: index,
+                    isRoot: this.batchCapture ? i.isRoot : index === 0,
+                    error: this.batchCapture && i.error,
+                    warning: this.batchCapture && i.warning,
+                    requireParentReleaseName: i.requireParentReleaseName, // 需要主应用
+                    parentReleaseName: '',
+                    parentIdentifie: i.parentIdentifie, // 主应用
+                    requireInstall: i.requireInstall, // 必须安装
+                    requirePvc: i.requirePvc, // 必须有存储
+                    requireBuild: i.requireBuild, // 必须有镜像仓库
+                    registry: registry, // 镜像仓库
+                    pvcname: this.batchCapture ? moduleParams.values.pvcName : pvcname, // 存储
+                    storageDetailsExpanded: false,
+                    volumesMounts: volumesMounts,
+                    volumes: volumes,
+                    isUpgrade: !this.batchCapture && i.isUpgrade,
+                    supportCluster: i.supportCluster || 'all',
+
+                    name: i.name, // 名称
+                    identifie: i.identifie, // 标识
+                    isInstall: isInstall, // 是否安装
+                    domainGroups: createDomainGroups(i.ingress, {...capturedValues, ...overrides},
+                        this.capturedInstallOption(i.identifie)?.domainGroups || moduleParams.values.domainGroups || [],
+                        this.whiteList, {...i, inheritDefault: !this.batchCapture && index > 0}),
+                    startParams: startParams, // 启动参数
+                    resourceNoLimit: !startParams.some(param => isResourceParam(param) && this.hasOwn(capturedValues, param.name) && capturedValues[param.name] !== ''),
+                    outModuleNames: i.outModuleNames || [], // 依赖应用
+                    dependsOnes: i.dependsOnes || [],
+                };
+            }) || [];
+        },
         async getInfo(reinstall = false){
-            if((!this.path||this.path=='undefined') && this.$route.query.completeName){
-                let {data} = await k8sproxy.get(groupPath(this.namespaceActive, this.$route.query.completeName));
+            if(!this.is_component && this.$route.query.completeName){
+                let {data} = await k8sproxy.get(getAppGroupApi(this.$route.query.completeName));
                 this.info = {
                     ...this.info,
                     title: getAppGroupTitle(data),
@@ -970,29 +1192,39 @@ export default {
                 this.identifie = getAppGroupIdentifie(data);
                 this.setAppManifestType(data);
                 this.path = data.spec.install?.zpkUrl;
-                this.releaseName = this.$route.query.completeName;
+                const identity = appGroupIdentity(data, this.$route.query.completeName);
+                this.namespaceActive = identity.namespace;
+                this.appGroup = identity.groupName;
+                this.releaseName = logicalGroupName(data);
                 return true;
             }
             return panelApi.get('/zpk/config',{headers: this.registryAuthorization ? {'X-Registry-Authorization':this.registryAuthorization} : {}, params:{
                 repoUrl: this.path,
                 thirdpartyCDToken: this.installInputParams.thirdpartyCDToken,
-                // Configuration capture describes a future installation. Do
-                // not let a same-named application in the management panel
-                // turn this request into an upgrade or conflict check.
-                releaseName: this.isCaptureMode ? '' : this.releaseName,
+                // Capture always needs the install schema, without upgrade locks.
+                namespace: this.namespaceActive,
+                groupName: this.isCaptureMode ? '' : this.appGroup,
+                releaseName: this.isCaptureMode || this.appGroup ? '' : this.releaseName,
                 reinstall,
             },noAlert:true}).then(async res=>{
-                if(!res?.data){return true}
-				if(!this.isClusterInstallSupported(res.data)){
-					this.clusterInstallUnsupported = true;
-					return false;
-				}
-				this.clusterInstallUnsupported = false;
+                let modules = res?.data;
+                let binding;
+                if (this.batchCapture) {
+                    if (!Array.isArray(modules) || !modules.length) throw new Error('未获取到制品配置，无法编辑');
+                    binding = this.installInputParams.bindInstall(modules);
+                    modules = binding.modules;
+                    this.installedOptions = binding.installOptions;
+                }
+                if (!modules) return true;
+                if (!this.isClusterInstallSupported(modules)) {
+                    this.clusterInstallUnsupported = true;
+                    return false;
+                }
+                this.clusterInstallUnsupported = false;
+                this.applyDependencyReleaseBindings(modules);
 
-                this.applyDependencyReleaseBindings(res.data);
-
-                if(res?.data?.[0]){
-                    let i = res.data?.[0];
+                const i = this.batchCapture ? modules.find(m => m.isRoot) : modules[0];
+                if (i) {
                     this.info = {
                         title: i.name,
                         icon: i.icon,
@@ -1014,7 +1246,7 @@ export default {
                             enabled: i.enabled,
                         }
                     });
-                    if(this.configConsole.isConsole){
+                    if(this.configConsole.isConsole && !this.batchCapture){
                         this.form.auto_ssl = true;
                         this.form.ingressHostPre = 'https://';
                         if(this.configConsole.domains?.length){
@@ -1022,173 +1254,42 @@ export default {
                             this.selectDomain();
                         }
                     }
-                    // console.log(this.configConsole)
                 }
                 if(this.$route.query.completeName && !this.is_component){ return; }
                 
-                try{
-                    await k8sproxy.get('/apis/storage.k8s.io/v1/storageclasses').then(res=>{
-                        let list = res?.data?.items?.filter(i=>(i.metadata?.name!=='longhorn'&&i.metadata?.name!=='longhorn-static')).map(i=>i.metadata?.name);
-                        this.storageClassNames = list || [];
-                    });
-                }catch{}
-                
-                let forms = res.data?.map((i,index)=>{
-                    if(index==0){
-                        this.configIngress = i.ingress || [];
-                        if(i.ingress?.length){
-                            this.form.ingressSeletorName = i.ingress[0].name;
-                        }
-                        this.form.requireDomain = i.requireDomain;
-                        this.form.requireDomainForce = i.requireDomainForce;
-                        this.form.requireDomainHttps = i.requireDomainHttps || false;
-                        i.requireDomainHttps && (this.form.ingressHostPre = 'https://');
-                        this.form.auto_ssl = this.form.ingressHostPre == 'https://';
+                if (this.batchCapture) {
+                    const fields = modules.flatMap(m => m.startParams || []).filter(p => !p.hidden && !p.module_name);
+                    const loads = [];
+                    if (modules.some(m => m.requirePvc) || fields.some(p => p.type === 'pvc' || p.values_text === '%PVC_NAME%')) {
+                        loads.push(this.getStorage().catch(() => { this.storages = []; }));
                     }
-                    const overrides = this.startParamOverrides(i.identifie, index);
-                    const capturedValues = this.capturedStartParamValues(i.identifie);
-                    let startParams = [];
-                    i?.startParams?.map(j=>{
-                        let options = Array.isArray(j.options) ? j.options : [];
-                        let value = j.values_text || '';
-                        // TODO: 临时兼容旧制品用 | 分隔候选项并默认选中第一项，下个版本移除。
-                        if(!Array.isArray(j.options) && (!j.type || ['text', 'select'].includes(j.type)) && /^([^\|]+\|)+[^\|]+$/.test(j.values_text)){
-                            options = j.values_text.split('|');
-                            value = options?.[0] || '';
-                            j.type = 'select';
-                        }
-                        const hasOverride = this.hasOwn(overrides, j.name);
-                        const hasCapturedValue = this.hasOwn(capturedValues, j.name);
-                        if(hasOverride){
-                            value = String(overrides[j.name] ?? '');
-                        }else if(hasCapturedValue){
-                            value = String(capturedValues[j.name] ?? '');
-                            if(j.values_text === '%STORAGE_SIZE%'){
-                                value = value.replace(/Gi$/i,'');
-                            }
-                        }
-                        // Render the supplied PVC selector parameter without changing the parameter list.
-                        if(j.values_text=='%PVC_NAME%' && !j.module_name){
-                            startParams.push({
-                                ...j,
-                                type: 'pvc',
-                                value: hasOverride || hasCapturedValue ? value : (j.required ? (this.storages?.find(storage=>storage.isDefault)?.name || this.storages?.[0]?.name || '') : ''),
-                                lock: j.lock || hasOverride,
-                            });
-                            return;
-                        }
-                        // 存储设备
-                        if(j.values_text=='%STORAGE_SIZE%' || j.values_text=='%STORAGE_CLASS_NAME%' || j.values_text=='%STORAGE_RW_MODE%'){
-                            let find = startParams.find(i=>i.type=='storage');
-                            let names = {
-                                '%STORAGE_SIZE%': 'storageSize',
-                                '%STORAGE_CLASS_NAME%': 'storageClassName',
-                                '%STORAGE_RW_MODE%': 'storageRwMode',
-                            }
-                            let defaultVal = {
-                                '%STORAGE_SIZE%': '1',
-                                '%STORAGE_CLASS_NAME%': this.storageClassNames?.[0],
-                                '%STORAGE_RW_MODE%': 'ReadWriteOnce',
-                            }
-                            if(find){
-                                find.form[names[j.values_text]] = {
-                                    name: j.name,
-                                    value: hasOverride || hasCapturedValue ? value : defaultVal[j.values_text],
-                                    values_text: j.values_text,
-                                    lock: j.lock || hasOverride,
-                                    module_name: j.module_name,
-                                }
-                                find.value = find.form?.storageClassName?.value + find.form?.storageSize?.value;
-                            }else{
-                                let form = {};
-                                form[names[j.values_text]] = {
-                                    name: j.name,
-                                    value: hasOverride || hasCapturedValue ? value : defaultVal[j.values_text],
-                                    values_text: j.values_text,
-                                    lock: j.lock || hasOverride,
-                                    module_name: j.module_name,
-                                }
-                                startParams.push({
-                                    ...j,
-                                    name: 'storage',
-                                    title: '存储设备',
-                                    type: 'storage',
-                                    form: form,
-                                    value: form[names[j.values_text]].value,
-                                    required: true,
-                                    module_name: j.module_name,
-                                    description: '',
-                                });
-                            }
-                            return;
-                        }
-                        startParams.push({
-                            ...j,
-                            name: j.name,
-                            title: j.title,
-                            type: j.type || 'text',
-                            options: options,
-                            required: j.required || false,
-                            value: value,
-                            values_text: j.values_text || '',
-                            module_name: j.module_name, // 模块名称
-                            description: j.description,
-                            lock: j.lock || hasOverride,
-                        });
-                    })
-                    let pvcname = i.requirePvc? (this.storages?.find(i=>i.isDefault)?.name || this.storages?.[0]?.name) : '';
-                    let registry = i.requireBuild? this.mirror?.[0]?.value : '';
-
-                    let volumes = i?.volumes || [];
-                    let volumesMounts = i?.volumesMounts || [];
-                    volumesMounts = volumesMounts.map(i=>{
-                        let find = volumes.find(v=>v.name==i.name);
-                        let type = '';
-                        if(find?.emptyDir){ type = 'emptyDir'; }
-                        if(find?.hostPath){type = 'hostPath';}
-                        if(find?.persistentVolumeClaim){type = 'pvc';}
-                        if(find?.nfs){type = 'nfs';}
-                        if(find?.configMap){type = 'configmap';}
-                        if(find?.secret){type = 'secret';}
-
-                        i.type = type;
-                        return i;
-                    })
-                    // 勾选可选安装
-                    const moduleParams = this.moduleInstallParams(i.identifie, index);
-                    let isInstall = moduleParams.provided && moduleParams.enabled;
-                    return {
-                        index: index,
-                        requireParentReleaseName: i.requireParentReleaseName, // 需要主应用
-                        parentReleaseName: '',
-                        parentIdentifie: i.parentIdentifie, // 主应用
-                        requireInstall: i.requireInstall, // 必须安装
-                        requirePvc: i.requirePvc, // 必须有存储
-                        requireBuild: i.requireBuild, // 必须有镜像仓库
-                        registry: registry, // 镜像仓库
-                        pvcname: pvcname, // 存储
-                        storageDetailsExpanded: false,
-                        volumesMounts: volumesMounts,
-                        volumes: volumes,
-                        isUpgrade: i.isUpgrade,
-                        supportCluster: i.supportCluster || 'all',
-                        
-                        name: i.name, // 名称
-                        identifie: i.identifie, // 标识
-                        isInstall: isInstall, // 是否安装
-                        domainGroups: createDomainGroups(i.ingress, {...capturedValues, ...overrides}, this.capturedInstallOption(i.identifie)?.domainGroups || this.moduleInstallParams(i.identifie,index).values.domainGroups || [], this.whiteList, {...i, inheritDefault: index > 0}),
-                        startParams: startParams, // 启动参数
-                        resourceNoLimit: !startParams.some(param => isResourceParam(param) && this.hasOwn(capturedValues, param.name) && capturedValues[param.name] !== ''),
-                        outModuleNames: i.outModuleNames || [], // 依赖应用
-                        dependsOnes: i.dependsOnes || [],
-                    };
-                }) || [];
+                    if (fields.some(p => p.values_text === '%STORAGE_CLASS_NAME%')) loads.push(this.getStorageClasses());
+                    if (modules.some(m => m.requireDomain || m.ingress?.length)) {
+                        loads.push(this.getWhiteList().catch(() => { this.whiteList = null; }));
+                    }
+                    await Promise.all(loads);
+                } else {
+                    await this.getStorageClasses();
+                }
+                const forms = this.createModuleForms(modules);
                 this.form.forms = forms;
-                this.syncConsoleDomainGroup();
-                syncDefaultDomainGroups(forms);
-                console.log('form.forms',this.form.forms)
-
-                if(this.form.forms.find(i=>i.requireParentReleaseName)){
+                if (binding) {
+                    this.form.ingressSeletorName = binding.ingressSeletorName || '';
+                    const group = this.primaryForm?.domainGroups[0];
+                    if (this.configConsole.isConsole && group) {
+                        const selected = this.configConsole.domains.find(d => domainHost(d.siteUrl) === group.host);
+                        this.form.fullDomain = selected?.deployItemId || '';
+                        this.configConsole.isSelect = !!selected || !this.configConsole.canInput;
+                        this.form.ingressHost = group.host;
+                        this.form.auto_ssl = group.autoSSL;
+                        this.form.dnsProfileId = group.dnsProfileId;
+                        this.form.autoResolve = group.autoResolve;
+                    }
+                }
+                this.syncInheritedDomainGroups();
+                // Installed values already include resolved dependencies and storage.
+                // Running upgrade detection would replace them with the last release.
+                if(!binding && this.form.forms.find(i=>i.requireParentReleaseName)){
                     await this.getAppgroups();
                     this.form.forms.map(i=>{
                         if(i.requireParentReleaseName){
@@ -1197,23 +1298,23 @@ export default {
                     })
                 }
                 
-                // 检测依赖
-                this.testModuleNames();
-                // 设置选中tab
+                if (!binding) this.testModuleNames();
                 this.filterInstall();
+                if (binding) return true;
 
+                const groupName = this.appGroup || clusterGroupName(this.namespaceActive, this.releaseName || res.data[0]?.releaseName);
                 for(let i in res.data){
-                    let deployName = res.data[i]?.deployName;
+                    const deployName = res.data[i]?.deployName;
                     let identifie = res.data[i]?.identifie;
                     
                     let f = this.form.forms.find(form=>form.identifie==identifie);
 
-                    if(deployName){
+                    if(groupName && deployName && !this.isCaptureMode){
                         
                         let { data } = await panelApi.get('/zpk/last-version/env',{params:{
-                            name: deployName,
+                            groupName, name: deployName,
                             namespace: this.namespaceActive,
-                        }}).catch(()=>({}));
+                        }}).catch(()=>({data:{}}));
 
                         f.isInstall = f.isInstall || (data.replicas==1);
 
@@ -1293,6 +1394,10 @@ export default {
                 if(error?.response?.data?.code === 'ZPK_REGISTRY_AUTH_REQUIRED'){
                     return this.resolveSourceRegistryLogin(error, reinstall);
                 }
+                if (this.batchCapture) {
+                    this.captureError = error?.response?.data?.error || error?.message || '获取安装配置失败';
+                    return false;
+                }
                 if(this.handleRepoNotice(error, null, true)){return false}
 				this.$message.error(error?.response?.data?.error || error?.message || '获取安装配置失败');
 				return false;
@@ -1337,32 +1442,6 @@ export default {
             this.ingressclassList = data?.items?.map(i=>i.metadata.name) || [];
             this.form.ingressclass = this.ingressclassList?.[0] || '';
         },
-        // updateRelease(){
-        //     k8sproxy.get(groupPath(this.namespaceActive, this.releaseName),{loading:true}).then(async res=>{
-        //         let apps = res?.data?.status?.runtime?.items || [];
-        //         useLoadingStore().loading = true;
-        //         for(let i in apps){
-        //             let { data } = await k8sproxy.get("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+app[i].kind.toLowerCase()+'s'+"/"+apps[i].name,{noAlert:true});
-        //             let env = data?.spec?.template?.spec?.containers[0]?.env || [];
-
-        //             this.form.forms.forEach(f=>{
-        //                 let name = f.item.identifie.replace(/\_/g,'-') + '-' + this.releaseName;
-        //                 if(name !== apps[i].name){return};
-        //                 f?.startParams?.forEach(sp=>{
-        //                     sp.value = env.find(e=>e.name==sp.name)?.value || sp.value;
-        //                 });
-        //                 this.svAnnotations[f.identifie] = {
-        //                     'w7.cc/domains': data?.metadata?.annotations?.['w7.cc/domains'] || '',
-        //                     'w7.cc/ingress-domains': data?.metadata?.annotations?.['w7.cc/ingress-domains'] || '',
-        //                     'w7.cc/ingress-selector-name': data?.metadata?.annotations?.['w7.cc/ingress-selector-name'] || '',
-        //                 }
-        //             })
-        //         }
-        //         useLoadingStore().loading = false;
-        //     }).catch(()=>{
-        //         useLoadingStore().loading = false;
-        //     })
-        // },
         switchChange(identifie){
 			const item = this.form.forms.find(i=>i.identifie==identifie);
 			if(item?.isInstall && !this.isClusterConfigSupported(item)){
@@ -1534,7 +1613,7 @@ export default {
             return panelApi.get('/zpk/out-depends/env',{
                 params:{
                     identifie: identify,
-                    releaseName: dependency.releaseName || '',
+                    groupName: dependency.releaseName ? clusterGroupName(this.namespaceActive, dependency.releaseName) : '',
                     namespace: this.namespaceActive,
                 },
                 noAlert: true,
@@ -1601,7 +1680,7 @@ export default {
             }
         },
         syncConsoleDomainGroup(){
-            const root = this.form.forms?.[0];
+            const root = this.primaryForm;
             if(!this.configConsole.isConsole || !this.configConsole.isSelect || !this.form.fullDomain || !root?.domainGroups?.length) return;
             root.domainGroups[0] = {...root.domainGroups[0],host:domainHost(this.form.ingressHost),autoSSL:!root.domainGroups[0].sslPassthrough && (root.domainGroups[0].forceSSL || this.form.auto_ssl),dnsProfileId:this.form.dnsProfileId || root.domainGroups[0].dnsProfileId,autoResolve:!!this.form.autoResolve};
         },
@@ -1613,6 +1692,10 @@ export default {
             this.syncInheritedDomainGroups();
             const forms = this.form.forms.filter(item=>(item.requireInstall || item.isInstall || item.index === 0) && (!activeOnly || item.identifie === this.form.activeIdentifie));
             for(const item of forms){
+                if (this.batchCapture && this.whiteList === null) {
+                    const initial = this.capturedInstallOption(item.identifie)?.domainGroups || [];
+                    if (JSON.stringify(domainBindings(item.domainGroups)) !== JSON.stringify(domainBindings(initial))) return false;
+                }
                 if(!(item.domainGroups || []).some(group=>domainGroupError(group))) continue;
                 this.form.activeIdentifie = item.identifie;
                 this.$nextTick(()=>{
@@ -1623,7 +1706,29 @@ export default {
             }
             return true;
         },
-        nextStep(){
+        async validateModule(identifie) {
+            const ref = this.$refs['form-' + identifie];
+            const form = Array.isArray(ref) ? ref[0] : ref;
+            if (!form || (await form.validate())) {
+                this.form.activeIdentifie = identifie;
+                return false;
+            }
+            return true;
+        },
+        async submitCapture() {
+            if (!this.isCaptureMode || this.formReadOnly || this.validatingCapture || this.step !== 2) return;
+            this.validatingCapture = true;
+            try {
+                for (const item of this.form.forms) {
+                    if (item.error || !(item.requireInstall || item.isInstall)) continue;
+                    if (!await this.validateModule(item.identifie)) return;
+                }
+                return await this.install();
+            } finally {
+                this.validatingCapture = false;
+            }
+        },
+        async nextStep(){
             if(this.step==1){
                 this.syncInheritedDomainGroups();
                 this.step = 2;
@@ -1632,38 +1737,29 @@ export default {
                 const activeIndex = this.form.forms.findIndex(item=>item.identifie==this.form.activeIdentifie);
                 if(!this.validateDomainGroups(true)){return}
                 if(!this.syncModuleStartParams(true,activeIndex)){return}
-                this.$refs['form-'+this.form.activeIdentifie][0].validate((valid)=>{
-                    if(valid){return}
-                    if(this.form.activeIdentifie==this.form.installForm?.[this.form.installForm.length-1]){
-                        if(!this.isCaptureMode){
-                            for(let i in this.installAlert[this.form.activeIdentifie]){
-                                let item = this.installAlert[this.form.activeIdentifie][i];
-                                if(item.releaseNameConflict || (!item.isInstall && item.required)){
-                                    this.$message.warning('请安装'+item.title);
-                                    return;
-                                }
+                if (!await this.validateModule(this.form.activeIdentifie)) return;
+                if(this.form.activeIdentifie==this.form.installForm?.[this.form.installForm.length-1]){
+                    if(!this.isCaptureMode){
+                        for(let i in this.installAlert[this.form.activeIdentifie]){
+                            let item = this.installAlert[this.form.activeIdentifie][i];
+                            if(item.releaseNameConflict || (!item.isInstall && item.required)){
+                                this.$message.warning('请安装'+item.title);
+                                return;
                             }
                         }
-                        this.install();
-                    }else{
-                        let index = this.form.installForm.findIndex(i=>i==this.form.activeIdentifie);
-                        const nextIdentifie = this.form.installForm[index+1];
-                        const nextIndex = this.form.forms.findIndex(item=>item.identifie==nextIdentifie);
-                        if(!this.syncModuleStartParams(true,nextIndex)){return}
-                        this.form.activeIdentifie = nextIdentifie;
                     }
-                });
+                    this.install();
+                }else{
+                    let index = this.form.installForm.findIndex(i=>i==this.form.activeIdentifie);
+                    const nextIdentifie = this.form.installForm[index+1];
+                    const nextIndex = this.form.forms.findIndex(item=>item.identifie==nextIdentifie);
+                    if(!this.syncModuleStartParams(true,nextIndex)){return}
+                    this.form.activeIdentifie = nextIdentifie;
+                }
             }
         },
-        buildInstallParams(){
-            let installOptions = this.form.forms.map(i=>{
-                let registry = this.mirror.find(m=>m.value==i.registry)
-                registry = {
-                    host: registry?.dockerconfigjson?.host || '',
-                    username: registry?.dockerconfigjson?.username || '',
-                    password: registry?.dockerconfigjson?.password || '',
-                    namespace: registry?.namespace || '',
-                }
+        buildConfigDraft(){
+            const installOptions = this.form.forms.map(i=>{
                 let envKv = [];
                 i.startParams.map(j=>{
                     if(j.type=='storage'){
@@ -1689,10 +1785,18 @@ export default {
                     ...(i.domainGroups.length ? {domainGroups:domainBindings(i.domainGroups)} : {}),
                     pvcname: i.pvcname,
                     dockerRegistrySecretName: i.registry,
-                    registry: registry,
                     parentReleaseName: i.parentReleaseName,
                     volumesMounts: volumesMounts,
                     volumes: i.volumes,
+                }
+                if (!this.isCaptureMode) {
+                    const registry = this.mirror.find(m => m.value == i.registry);
+                    o.registry = {
+                        host: registry?.dockerconfigjson?.host || '',
+                        username: registry?.dockerconfigjson?.username || '',
+                        password: registry?.dockerconfigjson?.password || '',
+                        namespace: registry?.namespace || '',
+                    };
                 }
                 if(this.releaseName && this.svAnnotations[i.identifie]){
                     o.annotations = this.svAnnotations[i.identifie];
@@ -1702,8 +1806,13 @@ export default {
                 }
                 return o;
             })
-// console.log(installOptions); return;
-            
+            return {
+                installOptions,
+                ingressSeletorName: this.form.ingressSeletorName,
+                autoResolve: this.primaryDomainGroup ? !!this.primaryDomainGroup.autoResolve : !!this.form.autoResolve,
+            };
+        },
+        buildInstallParams(){
             let repoUrl = '';
             let releaseName = '';
             if(this.configConsole.isConsole && this.configConsole.domains.length && this.configConsole.isSelect && this.form.fullDomain){
@@ -1711,21 +1820,18 @@ export default {
                 repoUrl = find?.deployUrl || '';
                 releaseName = find?.releaseName || '';
             };
-            const primaryGroup = this.form.forms?.[0]?.domainGroups?.find(group=>group.host);
-            let ingressHost = this.installIngressHost;
+            const primaryGroup = this.primaryDomainGroup;
             let params = {
+                ...this.buildConfigDraft(),
                 repoUrl: repoUrl || this.path,
                 manager: this.installInputParams.manager || undefined,
                 registryAuth: this.registryAuthorization || undefined,
                 namespace: this.namespaceActive,
                 releaseName: releaseName || this.releaseName || (this.pendingReleaseName ||= this.identifie.replaceAll('_','-') + '-' + this.createName()),
-                ingressHost: ingressHost,
+                ingressHost: primaryGroup?.host || '',
                 ingressForceHttps: primaryGroup ? Boolean(primaryGroup.autoSSL || primaryGroup.forceSSL) : this.form.auto_ssl,
                 dnsProfileId: primaryGroup ? (primaryGroup.dnsProfileId || '') : (this.form.dnsProfileId || ''),
-                autoResolve: primaryGroup ? !!primaryGroup.autoResolve : !!this.form.autoResolve,
                 ingressClass: this.form.ingressclass,
-                ingressSeletorName: this.form.ingressSeletorName,
-                installOptions: installOptions,
                 dependencies: this.collectDependencyBindings(),
                 clusterId: this.installInputParams.insClusterId || this.installInputParams.clusterId || '',
                 thirdpartyCDToken: this.installInputParams.thirdpartyCDToken || this.thirdparty_cd_token,
@@ -1765,12 +1871,14 @@ export default {
         },
         // 安装
         async install(){
+            if (this.formReadOnly) return;
             for (const item of this.form.forms.filter(item => item.requireInstall || item.isInstall)) {
-                const error = item.startParams.map(param => isResourceParam(param) ? resourceParamError(param, item.resourceNoLimit) : '').find(Boolean);
+                const error = item.startParams.filter(param => isResourceParam(param) && !(this.batchCapture && param.lock))
+                    .map(param => resourceParamError(param, item.resourceNoLimit)).find(Boolean);
                 if (error) { this.$message.error(error); return; }
             }
             if(!this.validateDomainGroups()){return}
-            if(!this.syncModuleStartParams(true)){return}
+            if(!this.batchCapture && !this.syncModuleStartParams(true)){return}
             clearTimeout(this.crdPreviewTimer);
             ++this.crdPreviewRequest;
             const params = this.buildInstallParams();
@@ -1778,11 +1886,7 @@ export default {
             if(this.isCaptureMode){
                 const allowedKeys = ['repoUrl','namespace','releaseName','ingressHost','ingressForceHttps','dnsProfileId','autoResolve','ingressClass','ingressSeletorName','isTrandition','zipUrl','dependencies','manager'];
                 const spec = Object.fromEntries(allowedKeys.filter(key=>params[key]!==undefined).map(key=>[key,params[key]]));
-                spec.installOptions = params.installOptions.map(option=>{
-                    const captured = {...option};
-                    delete captured.registry;
-                    return captured;
-                });
+                spec.installOptions = params.installOptions;
                 this.$emit('configured', {spec});
                 return;
             }
@@ -1819,7 +1923,7 @@ export default {
             if(!params.reinstall && !this.crdNotice.upgrade && !this.form.forms.some(item=>item.isUpgrade)) return {};
             const namespace = encodeURIComponent(params.namespace);
             const name = params.releaseName.toLowerCase().replaceAll('_','-');
-            const group = await k8sproxy.get(groupPath(namespace, name), {noAlert:true})
+            const group = await k8sproxy.get(this.appGroup ? getAppGroupApi(this.appGroup) : groupPath(params.namespace, name), {noAlert:true})
                 .then(res=>res.data).catch(()=>null);
             const annotations = group?.metadata?.annotations;
             const install = group?.status?.install;
@@ -1848,21 +1952,22 @@ export default {
                 this.submittingInstall = false;
             }
         },
-        showInstallProgress({releaseName, installationName, dnsResolveError}, previous){
+        showInstallProgress({groupName, namespace, installationName, dnsResolveError}, previous){
             if(dnsResolveError) this.$message.error(`应用已安装，自动解析失败：${dnsResolveError}`);
             this.installationReference = null;
             this.installationName = installationName || '';
-            this.releaseName = releaseName;
+            this.appGroup = groupName;
+            this.namespaceActive = namespace || this.namespaceActive;
             this.complete = {job:null,status:3,message:'',...previous};
             this.step = 3;
             if(this.is_component){
                 this.$emit('installed', this.identifie);
-                this.getStatus(releaseName);
+                this.getStatus(groupName);
             }else{
                 this.$router.push({query:{
-                    ...this.$route.query, completeName:releaseName, installationName,
+                    ...this.$route.query, completeName:groupName, installationName, installNamespace:this.namespaceActive,
                     previousInstallId:previous.previousId, previousGeneration:previous.previousGeneration,
-                }}).then(()=>this.getStatus(releaseName));
+                }}).then(()=>this.getStatus(groupName));
             }
         },
         // 安装状态
@@ -1888,6 +1993,14 @@ export default {
                 if(!isCurrent()) return;
                 installation = response.data;
                 if(reference.uid && installation.metadata?.uid !== reference.uid){throw new Error('应用关联的安装记录已变化')}
+                const ref = installation.status?.appGroup;
+                if(ref?.namespace && ref.namespace !== this.namespaceActive) throw new Error('应用安装空间不匹配');
+                // 由分组反查的声明只能确认当前分组，首次提交则允许回执指定实际单例。
+                if(reference.uid && ref?.name && ref.name !== name) throw new Error('安装声明与当前应用分组不匹配');
+                name = ref?.name || name;
+                if(!reference.uid && installation.spec?.releaseName){
+                    this.pendingReleaseName = installation.spec.releaseName;
+                }
                 const generation = installation.metadata?.generation;
                 const current = installation.status?.observedGeneration === generation
                     && (!complete.previousGeneration || generation > complete.previousGeneration);
@@ -1897,8 +2010,6 @@ export default {
                 if(previousAttempt && (phase === 'Installing' || phase === 'Ready')) phase = '';
                 this.complete.status = phase === 'Ready' ? 1 : phase === 'Failed' ? 2 : 3;
                 this.complete.message = ['Blocked', 'Failed', 'Ready'].includes(phase) ? (installation.status?.message || '') : '';
-                name = installation.status?.appGroup?.releaseName || name;
-                this.releaseName = name;
             };
             try {
                 if(reference){await readInstallation()}
@@ -1908,12 +2019,18 @@ export default {
                     this.interval = setTimeout(()=>this.getStatus(name), 1000);
                     return;
                 }
-                this.appGroup = name;
-                const ref = installation?.status?.appGroup;
-                if (ref?.namespace && ref.namespace !== this.namespaceActive) throw new Error('应用安装空间不匹配');
-                const path = ref?.name ? getAppGroupApi() + '/' + encodeURIComponent(ref.name) : groupPath(this.namespaceActive, name);
+                const path = getAppGroupApi(name);
                 const res = await k8sproxy.get(path, {noAlert:true});
                 if(!isCurrent()) return;
+                const identity = appGroupIdentity(res.data, name);
+                if(identity.namespace !== this.namespaceActive) throw new Error('应用安装空间不匹配');
+                this.appGroup = identity.groupName;
+                if(!this.is_component && this.installationName){
+                    this.info.title = getAppGroupTitle(res.data);
+                    this.info.icon = res.data?.spec?.info?.icon;
+                    this.identifie = getAppGroupIdentifie(res.data);
+                    this.path = res.data?.spec?.install?.zpkUrl || this.path;
+                }
                 const source = res?.data?.metadata?.annotations?.['w7panel.com/addon-record'];
                 if(!reference && source){
                     reference = JSON.parse(source);
@@ -1980,10 +2097,10 @@ export default {
         async getStatusApp(){
             const item = this.complete.job;
             if(!item) return;
-            const releaseName = this.appGroup;
+            const groupName = this.appGroup;
             const namespace = item.namespace || this.namespaceActive;
             const update = values => {
-                if (this.appGroup !== releaseName || this.complete.job !== item) return;
+                if (this.appGroup !== groupName || this.complete.job !== item) return;
                 Object.assign(item, values);
             };
             try {
@@ -2037,14 +2154,22 @@ export default {
             }
         },
         // 存储
+        async getStorageClasses(){
+            try {
+                const { data } = await k8sproxy.get('/apis/storage.k8s.io/v1/storageclasses', this.batchCapture ? { noAlert: true } : undefined);
+                this.storageClassNames = (data.items || []).map(i => i.metadata.name)
+                    .filter(name => name !== 'longhorn' && name !== 'longhorn-static');
+            } catch {}
+        },
         getStorage(selectedName){
             let customs = [];
             let defaultStorage = '';
-            return k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/configmaps/longhorn-volumes-config').then(res=>{
+            const options = this.batchCapture ? { noAlert: true } : undefined;
+            return k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/configmaps/longhorn-volumes-config', options).then(res=>{
                 customs = res?.data?.data?.customs?.split(',') || [];
                 defaultStorage = res?.data?.data?.default || '';
             }).then(()=>{
-                return k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/persistentvolumeclaims')
+                return k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/persistentvolumeclaims', options)
             }).then(res=>{
                 let data = res?.data || [];
                 let list = data.items || [];
@@ -2150,6 +2275,18 @@ export default {
 </script>
 
 <style scoped>
+.install-panel{width:720px;max-width:100%;min-width:0}
+.install-content{padding:20px 30px}
+.install-empty{padding:20px 0}
+.install-content .fc{width:100%;min-width:0}
+.install-content .fc > div:first-child{display:flex;min-width:0}
+@media(max-width:640px){
+    .install-content{padding:12px 10px 20px}
+    .install-content :deep(.arco-form-item){display:block}
+    .install-content :deep(.arco-form-item-label-col){justify-content:flex-start;width:100%!important;padding-right:0}
+    .install-content :deep(.arco-form-item-wrapper-col){width:100%;max-width:100%}
+    .install-content :deep(.arco-form-item-content){flex-wrap:wrap}
+}
 .mb-16{margin-bottom:16px;}
 .mb-20{margin-bottom:20px;}
 .toptitle{padding:10px 0 30px; border-bottom:1px solid #EFEFEF;}
@@ -2173,7 +2310,7 @@ export default {
     0% { transform: rotate(0deg); }
     100% { transform: rotate(360deg); }
 }
-.form-label{display:inline-block;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;line-height:1.5;max-width:160px;vertical-align:middle;}
+.form-label{display:inline-block;width:max-content;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;line-height:1.5;max-width:160px;vertical-align:middle;}
 .install-domain-hint :deep(.arco-alert){margin:0 0 20px;}
 .install-resource-fields{width:100%;}
 .storage-details-toggle{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;font-size:14px;line-height:20px;white-space:nowrap;}

@@ -4,6 +4,7 @@ export interface TopAppMenuItem {
   title: string;
   name: string;
   appGroupName: string;
+  namespace?: string;
   roles: string[];
 }
 

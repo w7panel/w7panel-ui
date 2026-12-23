@@ -42,7 +42,7 @@ export default {
         }
     },
     created(){
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.getList();
     },
     computed: {

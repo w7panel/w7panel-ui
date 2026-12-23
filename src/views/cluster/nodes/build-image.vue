@@ -72,7 +72,7 @@
 import { useNamespaceStore } from '@/store'
 import buildImageDrawer from '@/components/build-image-drawer.vue'
 import jobLog from '@/components/job-log.vue'
-import { getImageBuildGroup } from '@/utils/appgroup'
+import { getImageBuildGroup, logicalGroupName } from '@/utils/appgroup'
 import { k8sproxy } from '@/utils/api'
 import { getPermission, getUserInfo } from '@/utils/auth'
 
@@ -132,8 +132,10 @@ export default{
             ]);
             const phases = new Map((group?.status?.scheduling?.items || [])
                 .filter(item => item.kind === 'Job').map(item => [item.uid, item.phase]));
+            // 只在当前空间的构建记录中兼容旧 Job 保存的组内名称。
+            const names = group ? [group.metadata.name, logicalGroupName(group)] : [];
             this.list = (jobs.data.items || [])
-                .filter(job => job.metadata.annotations?.['w7panel.com/group-name'] === 'image-build')
+                .filter(job => names.includes(job.metadata.annotations?.['w7panel.com/group-name']))
                 .map(({metadata, spec, status}) => {
                     const terminal = status?.conditions?.find(condition =>
                         condition.status === 'True' && ['Complete', 'Failed'].includes(condition.type));

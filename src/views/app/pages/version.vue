@@ -126,7 +126,7 @@ export default {
     },
     created(){
         this.debug = getUserInfo()?.['w7.cc/debug']=='true';
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.getList();
         this.activeVersion = this.data?.metadata?.annotations?.['deployment.kubernetes.io/revision'];
     },

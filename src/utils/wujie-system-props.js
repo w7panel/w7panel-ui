@@ -5,10 +5,10 @@ export const MICROAPP_OIDC_ENDPOINT = `${MICROAPP_OIDC_ISSUER}/.well-known/openi
 export function normalizeWujieSystemProps(frontProps = {}, appgroup) {
   const props = frontProps || {};
   const cloudUserinfo = props.cloud_userinfo || {};
-  const group = appgroup ?? props.appgroup ?? props.group;
+  const group = appgroup ?? props.appgroup ?? props.groupName ?? props.group;
   return {
     ...props,
-    ...(group !== undefined ? { appgroup: group, group: appgroup ?? props.group ?? group } : {}),
+    ...(group !== undefined ? { appgroup: group, groupName: group, group: appgroup ?? props.group ?? group } : {}),
     cloud_userinfo: {
       uid: cloudUserinfo.uid ?? props.cloud_uid ?? '',
       openid: cloudUserinfo.openid ?? props.openid ?? '',
@@ -45,7 +45,7 @@ function resolveFrontendPropTemplates(frontendProps, systemProps) {
 // The market keeps its existing contract of exposing credentials only in frontend_props.
 export function createWujieProps(systemProps, props = {}, { frontendOnly = false, overrides = {} } = {}) {
   const normalized = normalizeWujieSystemProps(systemProps);
-  return {
+  const result = {
     ...props,
     ...(!frontendOnly ? normalized : {}),
     ...overrides,
@@ -56,8 +56,11 @@ export function createWujieProps(systemProps, props = {}, { frontendOnly = false
     ...(!frontendOnly ? {
       cloud_userinfo: normalized.cloud_userinfo,
       oidc_endpoint: normalized.oidc_endpoint,
-      ...(normalized.appgroup !== undefined ? { appgroup: normalized.appgroup, group: normalized.group } : {}),
+      ...(normalized.appgroup !== undefined ? { appgroup: normalized.appgroup, groupName: normalized.appgroup, group: normalized.group } : {}),
     } : {}),
     is_sub_cluster: normalized.is_sub_cluster === true,
   };
+  // Older ZPK menus included the Helm release in generated runtime props.
+  if (normalized.appgroup) delete result.releaseName;
+  return result;
 }

@@ -6,8 +6,7 @@
         <a-space wrap>
           <a-link v-if="permission.includes('app/jobgroups')" @click="resourcesVisible = true">关联资源（{{ resources.length }}）</a-link>
           <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openYaml()">查看 YAML</a-link>
-          <a-link v-if="canEditScheduling()" @click="openSchedulingYaml()">编辑调度 YAML</a-link>
-          <a-link v-if="selectedName !== 'image-build' && permission.includes('app/jobgroups/edit')" @click="editGroup(currentGroup)">编辑分组</a-link>
+          <a-link v-if="!isSystemBatchGroup(currentGroup) && permission.includes('app/jobgroups/edit')" @click="editGroup(currentGroup)">编辑分组</a-link>
           <a-popconfirm
             v-if="canDeleteGroup(currentGroup)"
             content="删除分组会清理显式绑定的资源，包括仅在模板中绑定的资源。仅按 Helm 发布名关联的资源会保留，因配额排队的副本和任务将恢复，手动暂停的任务保持暂停。确定继续吗？"
@@ -91,7 +90,7 @@
                 <a-link v-if="record.task" @click="$emit('log', record.task)">日志</a-link>
                 <template v-if="isBatchGroup(currentGroup) && !['Job', 'CronJob', 'Pod'].includes(record.kind)">
                   <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openResourceYaml(record, true)">编辑</a-link>
-                  <a-popconfirm v-if="permission.includes('app/jobgroups/delete')" content="确定删除该关联资源吗？" @ok="deleteResource(record)">
+                  <a-popconfirm v-if="canDeleteFromGroup(currentGroup)" content="确定删除该关联资源吗？" @ok="deleteResource(record)">
                     <a-link class="ml-10" status="danger">删除</a-link>
                   </a-popconfirm>
                 </template>
@@ -186,8 +185,7 @@
       :data="yamlData.data"
       :disabled="!yamlData.editable"
       :nofooter="!yamlData.editable"
-      :return-yaml="!!yamlData.group"
-      @submit="yamlData.group ? saveSchedulingYaml($event) : saveResourceYaml($event)"
+      @submit="saveResourceYaml"
       @cancel="yamlData.show = false"
     />
   </div>
@@ -195,10 +193,9 @@
 
 <script>
   import { k8sproxy } from '@/utils/api';
-  import { clusterGroupName, getAppGroupApi, getSchedulingGroup, groupPath, logicalGroupName, newBatchGroup, isBatchGroup, GROUP_NAMESPACE_LABEL } from '@/utils/appgroup';
+  import { getAppGroupApi, getSchedulingGroup, newBatchGroup, isBatchGroup, isSystemBatchGroup, hasAppGroupAttribute } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
   import nodeSelect from '@/components/node/node-select.vue';
-  import jsyaml from 'js-yaml';
   import { quantity } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
@@ -293,7 +290,7 @@
     },
     computed: {
       selectedName() {
-        return logicalGroupName(this.currentGroup);
+        return this.currentGroup?.metadata?.name || '';
       },
       resources() {
         const items = new Map((this.currentGroup?.status?.scheduling?.items || []).map(
@@ -304,7 +301,7 @@
           const { dataItem: raw, type } = task;
           if (raw.metadata.namespace && raw.metadata.namespace !== this.namespaceActive) continue;
           const kind = type === 'jobs' ? 'Job' : 'CronJob';
-          if (getSchedulingGroup(raw, this.namespaceActive, kind) !== this.selectedName) continue;
+          if (getSchedulingGroup(raw, this.namespaceActive, kind) !== this.currentGroup.metadata.name) continue;
           const { name, uid } = raw.metadata;
           const key = kind + '/' + name;
           const item = items.get(key);
@@ -322,9 +319,13 @@
     },
     methods: {
       isBatchGroup,
-      canDeleteGroup(group) {
+      isSystemBatchGroup,
+      canDeleteFromGroup(group) {
         return this.permission.includes('app/jobgroups/delete') && isBatchGroup(group) &&
-          logicalGroupName(group) !== 'image-build' &&
+          !hasAppGroupAttribute(group, 'deny-delete');
+      },
+      canDeleteGroup(group) {
+        return this.canDeleteFromGroup(group) &&
           !group.spec?.install && !group.spec?.addon && !group.metadata.labels?.['w7panel.com/parent'] &&
           !group.metadata.annotations?.['w7.cc/uninstall-crds'];
       },
@@ -361,7 +362,7 @@
         if (!path || (editable && (!isBatchGroup(this.currentGroup) || !this.permission.includes('app/jobgroups/edit')))) return;
         const res = await k8sproxy.get(path);
         if (!record.uid || res.data?.metadata?.uid !== record.uid ||
-            (editable && getSchedulingGroup(res.data, this.namespaceActive) !== this.selectedName)) {
+            (editable && getSchedulingGroup(res.data, this.namespaceActive) !== this.currentGroup.metadata.name)) {
           this.$message.error('关联资源已变化，请刷新后重试');
           return;
         }
@@ -371,7 +372,7 @@
         const original = this.yamlData.data;
         if (!this.yamlData.editable || data?.kind !== original.kind || data?.apiVersion !== original.apiVersion ||
             data?.metadata?.name !== original.metadata.name || data?.metadata?.namespace !== original.metadata.namespace ||
-            getSchedulingGroup(data, this.namespaceActive) !== this.selectedName) {
+            getSchedulingGroup(data, this.namespaceActive) !== this.currentGroup.metadata.name) {
           this.$message.error('不能修改资源身份或所属分组');
           return;
         }
@@ -383,9 +384,9 @@
       },
       async deleteResource(record) {
         const path = this.resourcePath(record);
-        if (!path || !record.uid || !isBatchGroup(this.currentGroup) || !this.permission.includes('app/jobgroups/delete')) return;
+        if (!path || !record.uid || !this.canDeleteFromGroup(this.currentGroup)) return;
         const current = (await k8sproxy.get(path)).data;
-        if (current.metadata?.uid !== record.uid || getSchedulingGroup(current, this.namespaceActive) !== this.selectedName) {
+        if (current.metadata?.uid !== record.uid || getSchedulingGroup(current, this.namespaceActive) !== this.currentGroup.metadata.name) {
           this.$message.error('关联资源已变化，请刷新后重试');
           return;
         }
@@ -418,47 +419,8 @@
       openYaml() {
         this.yamlData = { show: true, title: this.selectedName + ' YAML', data: this.currentGroup, editable: false };
       },
-      canEditScheduling() {
-        const group = this.currentGroup;
-        return this.permission.includes('app/jobgroups/edit') && isBatchGroup(group) &&
-          group.metadata.labels[GROUP_NAMESPACE_LABEL] === this.namespaceActive &&
-          group.metadata.name === clusterGroupName(this.namespaceActive, this.selectedName) &&
-          this.selectedName !== 'image-build' && !group.metadata.deletionTimestamp;
-      },
-      openSchedulingYaml() {
-        if (!this.canEditScheduling()) return;
-        this.yamlData = {
-          show: true, editable: true, group: this.currentGroup,
-          title: this.selectedName + ' 调度配置（spec.scheduling）',
-          data: this.currentGroup.spec?.scheduling || {},
-        };
-      },
-      async saveSchedulingYaml(text) {
-        const { group, editable } = this.yamlData;
-        if (!editable || !this.canEditScheduling() || !group?.metadata.uid || !group.metadata.resourceVersion ||
-            this.currentGroup.metadata.uid !== group.metadata.uid || group.metadata.name !== this.currentGroup.metadata.name) {
-          this.$message.error('分组已变化，请刷新后重试');
-          return;
-        }
-        let scheduling;
-        try {
-          scheduling = jsyaml.load(text, { schema: jsyaml.JSON_SCHEMA });
-          const keys = new Set(['resourceLimits', 'queueingStrategy', 'placementStrategy', 'nodeLabels', 'tolerations', ...Object.keys(this.yamlData.data)]);
-          if (!scheduling || typeof scheduling !== 'object' || Array.isArray(scheduling) ||
-              Object.keys(scheduling).some(key => !keys.has(key))) {
-            throw new Error('请仅填写 spec.scheduling 下的配置项');
-          }
-        } catch (error) {
-          this.$message.error(error.message);
-          return;
-        }
-        await k8sproxy.put(groupPath(this.namespaceActive, this.selectedName), {
-          ...group, spec: { ...group.spec, scheduling },
-        });
-        this.yamlData.show = false;
-        this.$emit('refresh');
-      },
       editGroup(group) {
+        if (isSystemBatchGroup(group)) return;
         const limits = group?.spec?.scheduling?.resourceLimits || {};
         const values = { ...(limits.resources || {}) };
         const covered = limits.coveredResources || [];
@@ -472,7 +434,7 @@
         this.form = {
           show: true,
           exists: Boolean(group),
-          name: logicalGroupName(group),
+          name: group?.metadata?.name || '',
           uid: group?.metadata?.uid,
           queueing: group?.spec?.scheduling?.queueingStrategy !== 'Disabled',
           strategy: group?.spec?.scheduling?.queueingStrategy || 'BestEffortFIFO',
@@ -489,10 +451,6 @@
           this.$message.error('请填写有效的分组名称');
           return;
         }
-        if (name === 'image-build') {
-          this.$message.error('请在镜像管理的镜像构建中配置此分组');
-          return;
-        }
         const old = this.currentGroup;
         if (this.form.exists && (!isBatchGroup(old) || this.selectedName !== name || this.form.uid !== old.metadata.uid)) {
           this.$message.error('分组已变化，请刷新后重试');
@@ -500,6 +458,13 @@
         }
         if (!this.form.exists && old) {
           this.$message.error('请返回计划任务首页新增分组');
+          return;
+        }
+        const group = old
+          ? JSON.parse(JSON.stringify(old))
+          : newBatchGroup(this.namespaceActive, name);
+        if (isSystemBatchGroup(group)) {
+          this.$message.error('系统分组由对应功能管理，请使用其他分组名称');
           return;
         }
         const limits = old?.spec?.scheduling?.resourceLimits;
@@ -537,10 +502,6 @@
           else values['ingress-bandwidth'] = values['egress-bandwidth'];
         }
         const path = getAppGroupApi();
-        const group = old
-          ? JSON.parse(JSON.stringify(old))
-          : newBatchGroup(this.namespaceActive, name);
-        group.metadata.name = clusterGroupName(this.namespaceActive, name);
         group.spec.scheduling = {
           ...group.spec.scheduling,
           queueingStrategy: this.form.queueing
@@ -561,20 +522,20 @@
           );
         }
         await (old
-          ? k8sproxy.put(groupPath(this.namespaceActive, name), group)
+          ? k8sproxy.put(getAppGroupApi(old.metadata.name), group)
           : k8sproxy.post(path, group));
         this.form.show = false;
-        this.$emit('saved', name);
+        this.$emit('saved', group.metadata.name);
       },
       async deleteGroup(group) {
         if (!this.canDeleteGroup(group)) return;
-        const name = logicalGroupName(group);
-        const path = groupPath(this.namespaceActive, name);
+        const name = group.metadata.name;
+        const path = getAppGroupApi(name);
         const { data: current } = await k8sproxy.get(path);
         const meta = current?.metadata;
         if (!this.canDeleteGroup(current) || !meta?.uid || meta.uid !== group.metadata.uid || !meta.resourceVersion ||
             meta.labels?.['w7panel.com/namespace'] !== this.namespaceActive ||
-            logicalGroupName(current) !== name || meta.deletionTimestamp) {
+            meta.name !== name || meta.deletionTimestamp) {
           this.$message.error('分组已变化，请刷新后重试');
           return;
         }

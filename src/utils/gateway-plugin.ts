@@ -33,7 +33,6 @@ export function supportsRuleConfig(plugin: any) {
 
 /**
  * 制品中的 WasmPlugin 与 MicroApp 通过 w7panel.com/group-name 归组。
- * 旧版 MicroApp 未写分组标签时，兼容使用与分组同名的 MicroApp。
  * 同组存在多个 MicroApp 时无法确定配置前端，必须回退 YAML。
  */
 export function resolvePluginMicroapp(plugin: any, microapps: any[] = []) {
@@ -41,10 +40,7 @@ export function resolvePluginMicroapp(plugin: any, microapps: any[] = []) {
   if (groupName) {
     const matches = microapps.filter(item => getResourceGroupName(item) === groupName);
     if (matches.length === 1) return matches[0];
-    if (matches.length > 1) return null;
 
-    const legacyMatches = microapps.filter(item => !getResourceGroupName(item) && item?.metadata?.name === groupName);
-    if (legacyMatches.length === 1) return legacyMatches[0];
   }
 
   return null;
@@ -81,7 +77,7 @@ function uniqueStrings(values: any[]) {
  */
 export function getGatewayPluginRuleContext(ingress: any, namespace = ''): GatewayPluginRuleContext {
   return {
-    namespace: namespace || ingress?.metadata?.namespace || '',
+    namespace: ingress?.metadata?.namespace || namespace || '',
     ingressName: ingress?.metadata?.name || '',
   };
 }

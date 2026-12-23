@@ -75,12 +75,12 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
     '@/utils/api': { panelApi, k8sproxy },
     '@/store': {
       useAppStore: () => appStore,
-      useNamespaceStore: () => ({ namespace }),
+      useNamespaceStore: () => ({ namespace, setNamespace(value) { namespace = value; } }),
       useLoadingStore: () => loadingStore,
     },
     '@/utils/auth': {
       getPermission: () => [], getFileEditor: () => 'false', getWebshell: () => 'false', getToken: () => auth.token,
-      getK8sinfo: () => ({ 'w7.cc/role': auth.role }),
+      getK8sinfo: () => ({ 'w7.cc/role': auth.role, 'w7panel.com/namespace': auth.namespace }),
     },
     wujie: {
       bus,
@@ -224,47 +224,72 @@ test('dialog fills its container without an app menu or breadcrumb by default', 
   assert.equal(renders(menu, ctx), false);
 });
 
-test('a prefixed Helm detail route uses the release name for MicroApp selectors and legacy lookup', async () => {
+test('Seller entry loads the actual MicroApp by full group name without reading AppGroup', async () => {
+  for (const restricted of [false, true]) {
+    const resource = microApp();
+    resource.metadata.name = 'console-ui';
+    resource.metadata.namespace = 'team';
+    resource.metadata.labels['w7panel.com/group-name'] = 'team.shop';
+    const {ctx, requests, starts} = harness({
+      routeName:'topapp-micro', namespace:'team', resource,
+      k8sGet(url) {
+        if (restricted && url.startsWith('/apis/w7panel.com/v1alpha1/microapps?')) {
+          throw Object.assign(new Error('forbidden'), {response:{status:403}});
+        }
+      },
+    });
+    ctx.$route.params.group = 'team.shop';
+    await ctx.getData();
+    assert.equal(ctx.namespaceActive, 'team');
+    assert.equal(ctx.activeMicroAppGroup, 'team.shop');
+    assert.equal(ctx.activeMicroAppName, 'console-ui');
+    assert.equal(starts[0].props.microappName, 'console-ui');
+    assert(requests.some(url => decodeURIComponent(url).includes('group-name in (team.shop)')));
+    assert(!requests.some(url => url.includes('/appgroups') || url.includes('/microapp/shop/')));
+  }
+});
+
+test('cluster Helm detail reads the namespace label and uses the full group name for MicroApp selectors', async () => {
   const namespace = 'k3k-admin';
   const release = 'seller-demo-94d075a67043';
-  const clusterName = namespace + '.' + release;
-  const legacyRoute = 'w7ns.' + clusterName;
+  const groupName = namespace + '.' + release;
   const base = '/apis/w7panel.com/v1alpha1/namespaces/' + namespace + '/microapps';
-  const groupPath = '/apis/w7panel.com/v1alpha1/appgroups/' + clusterName;
-  const legacy = microApp();
-  legacy.metadata = { name: release, namespace };
+  const groupPath = '/apis/w7panel.com/v1alpha1/appgroups/' + groupName;
+  const menu = microApp();
+  menu.metadata = { name: 'console-ui', namespace, labels:{'w7panel.com/group-name':groupName} };
   const { ctx, component, requests, navigations } = harness({
-    namespace, routeName: 'group-helm-detail', query: { namespace },
+    routeName: 'group-helm-detail',
     k8sGet(url) {
       if (url === groupPath) return { data: {
-        metadata: { name: clusterName, labels: { 'w7panel.com/namespace': namespace } },
+        metadata: { name: groupName, labels: { 'w7panel.com/namespace': namespace } },
         spec: { install: { isHelm: true } },
       } };
-      if (url === base + '/' + release) return { data: legacy };
+      if (url.startsWith(base) && decodeURIComponent(url).includes('group-name in')) return { data: {items:[menu]} };
       return { data: { items: [] } };
     },
   });
-  ctx.$route.params.group = legacyRoute;
+  ctx.$route.params.group = groupName;
   await component.created.call(ctx);
   const microRequests = requests.filter(url => url.startsWith(base)).map(decodeURIComponent);
   assert.deepEqual(microRequests.sort(), [
-    base + '?labelSelector=w7panel.com/group-name in (' + release + ')',
-    base + '?labelSelector=w7panel.com/depends-' + release + '=true',
-    base + '/' + release,
+    base + '?labelSelector=w7panel.com/group-name in (' + groupName + ')',
+    base + '?labelSelector=w7panel.com/depends-' + groupName + '=true',
   ].sort());
   assert.deepEqual(requests.filter(url => url.includes('/appgroups/')), [groupPath]);
-  assert.equal(ctx.$route.params.group, legacyRoute);
-  assert.equal(ctx.microAppGroup, release);
-  assert.equal(ctx.appGroupName, release);
-  assert.equal(ctx.activeMicroAppName, release);
-  await ctx.loadReverseDependentApps(release);
-  assert.equal(requests.filter(url => url.startsWith(base)).length, 3);
-  await ctx.handelMicroMenu(release + ':#/settings');
+  assert.equal(ctx.$route.params.group, groupName);
+  assert.equal(ctx.namespaceActive, namespace);
+  assert.equal(ctx.resolvedGroup.groupName, groupName);
+  assert.equal(ctx.microAppGroup, groupName);
+  assert.equal(ctx.activeMicroAppGroup, groupName);
+  assert.equal(ctx.activeMicroAppName, 'console-ui');
+  await ctx.loadReverseDependentApps(groupName);
+  assert.equal(requests.filter(url => url.startsWith(base)).length, 2);
+  await ctx.handelMicroMenu('console-ui:#/settings');
   const next = navigations.at(-1);
   assert.equal(next.name, 'group-micro');
-  assert.equal(next.params.group, legacyRoute, 'a menu switch must not also trigger the entryGroup watcher');
-  assert.equal(next.query.namespace, namespace);
-  assert.equal(next.query.microapp, release);
+  assert.equal(next.params.group, groupName, 'a menu switch must not also trigger the groupName watcher');
+  assert.equal(next.query.namespace, undefined);
+  assert.equal(next.query.microapp, 'console-ui');
 });
 
 test('only a missing artifact requests a download for the selected version', async () => {
@@ -325,9 +350,9 @@ test('initializing dialog and embedded entries only reads MicroApp context', asy
     if (ctx.embeddedMicro) ctx.$route.params.group = 'unrelated-route-group';
     await ctx.getData();
     assert.equal(starts.length, 1);
-    assert.equal(ctx.entryGroup, 'w7-php');
+    assert.equal(ctx.groupName, 'w7-php');
     assert.equal(ctx.activeMicroAppName, 'w7-php');
-    assert(requests.some(url => url.includes('/microapp/w7-php/info')));
+    assert(!requests.some(url => url.includes('/microapp/w7-php/info')));
     assert(requests.some(url => url.includes('/microapps')));
     assert(requests.every(url => !url.includes('/appgroups')));
     assert.equal(ctx.watchInterval, null, 'standalone entries must not start AppGroup workload polling');
@@ -340,7 +365,7 @@ test('embedded props control the route and layout while ordinary detail keeps it
     props: { embeddedMicro: true, group: 'embedded-group', do: dynamicRoute, showMenu: false },
   });
   assert.equal(embedded.isMicroPage, true);
-  assert.equal(embedded.entryGroup, 'embedded-group');
+  assert.equal(embedded.groupName, 'embedded-group');
   assert.equal(embedded.getRequestedMicroRoute(), dynamicRoute);
   assert.equal(embedded.hideAppMenu, true);
   assert.equal(embedded.appDetailMainStyle.padding, '0');
@@ -614,7 +639,7 @@ test('borrowed menus use an explicit namespace for runtime requests and retain s
   assert.equal(ctx.$route.query.namespace, 'tenant-a');
   assert.equal(ctx.selectMenu[0], `${resource.metadata.name}:${reference}`);
   await starts[0].props.openAppMenu('other-app');
-  assert.equal(navigations.at(-1).query.namespace, 'default');
+  assert.equal(navigations.at(-1).query?.namespace, undefined);
 });
 
 test('same-name providers in different namespaces keep caches and runtimes separate', async () => {
@@ -715,7 +740,7 @@ test('a default borrowed menu starts only the provider and stores the entire tar
   assert.equal(starts[0].props.appgroup, 'w7panel-ckm');
   assert.equal(starts[0].props.sourceApplication.appgroup, 'w7-php');
   assert.equal(starts[0].props.sourceApplication.namespace, 'default');
-  assert.equal(ctx.entryGroup, 'w7-php');
+  assert.equal(ctx.groupName, 'w7-php');
   assert.equal(ctx.microAppGroup, 'w7-php');
   assert.equal(ctx.microApps.length, 1, 'provider menus must not be merged into the source');
   assert.equal(ctx.roles[0].menus[0].microAppName, 'w7-php');
@@ -1145,7 +1170,7 @@ test('unconfigured borrowed references open directly, navigate and restore witho
     assert.equal(starts.at(-1).url, '/assets/ckm/#/upgrade-versions');
     assert.equal(ctx.selectMenu[0], borrowedDo);
     assert.equal(ctx.$route.query.do, borrowedDo);
-    assert.equal(ctx.entryGroup, 'w7-php');
+    assert.equal(ctx.groupName, 'w7-php');
     assert.equal(ctx.microApps.length, 1);
     await childNavigation(starts.at(-1))('#/upgrade-versions/v1/edit');
     assert.equal(ctx.$route.query.do, `${borrowedDo}/v1/edit`);
@@ -1184,7 +1209,7 @@ test('borrowed routes do not require a published target menu or a matching user 
       assert.equal(starts[0].props.providerOnly, 'ckm');
       assert.equal(ctx.borrowedBindingName, 'founder');
       assert.equal(ctx.$route.query.do, value);
-      assert.equal(ctx.entryGroup, 'w7-php');
+      assert.equal(ctx.groupName, 'w7-php');
     }
   }
 });
@@ -1244,7 +1269,7 @@ test('providers without menu bindings can load, return to the source and restore
     assert.equal(ctx.microError, '');
     assert.equal(starts.at(-1).url, '/assets/ckm/#/upgrade-versions/v1/edit');
     assert.equal(starts.at(-1).props.appgroup, 'w7panel-ckm');
-    assert.equal(ctx.entryGroup, 'w7-php');
+    assert.equal(ctx.groupName, 'w7-php');
     assert(requests.every(url => !url.includes('/appgroups')));
   }
 });
@@ -1258,7 +1283,7 @@ test('provider menu references are not recursively expanded', async () => {
   assert.equal(starts[0].url, '/assets/ckm/#/upgrade-versions');
   assert.equal(ctx.microError, '');
   assert.deepEqual(requests.filter(url => /^\/microapp\/[^/]+\/info$/.test(url)), [
-    '/microapp/w7-php/info', '/microapp/w7panel-ckm/info',
+    '/microapp/w7panel-ckm/info',
   ]);
 });
 
@@ -1600,23 +1625,23 @@ test('the site files menu preserves the live child leave guard and never starts 
 });
 test('site files keep the prefixed group route but open the logical Deployment in its runtime namespace', async () => {
   const { ctx, requests } = harness({
-    routeName: 'group-helm-detail', namespace: 'team', query: { namespace: 'team' },
+    routeName: 'group-helm-detail', namespace: 'team',
     k8sGet(url) {
       if (url.includes('/deployments/')) return { data: { metadata: { name: 'site', namespace: 'worker' } } };
     },
   });
-  ctx.$route.params.group = 'w7ns.team.site';
+  ctx.$route.params.group = 'team.site';
   ctx.fileeditor = true;
   ctx.getMenu([siteFilesResource()]);
   const targets = [];
   ctx.$router.push = async route => targets.push(new URL(route, 'http://panel.test'));
   await ctx.handelMicroMenu('w7-php:' + siteFilesDo);
-  assert.equal(targets[0].searchParams.get('namespace'), 'team');
+  assert.equal(targets[0].searchParams.has('namespace'), false);
   ctx.applyGroupInfo({ status: { runtime: { items: [{ kind: 'Deployment', name: 'site', namespace: 'worker' }] } } });
   await ctx.handelMicroMenu('w7-php:' + siteFilesDo);
   const target = targets[1];
-  assert.equal(target.pathname, '/app/appgroup/w7ns.team.site/deployments/site/files');
-  assert.equal(target.searchParams.get('namespace'), 'team');
+  assert.equal(target.pathname, '/app/appgroup/team.site/deployments/site/files');
+  assert.equal(target.searchParams.has('namespace'), false);
   assert.equal(target.searchParams.get('resourceNamespace'), 'worker');
   assert.equal(target.searchParams.get('do'), siteFilesDo);
   assert.equal(target.searchParams.get('microapp'), 'w7-php');
@@ -1775,8 +1800,6 @@ test('native app operations reuse workload copying and confirm only eligible del
   ctx.confirmDeleteApps();
   await ctx.checkDelete.ok();
   assert.deepEqual(deletes.map(([url]) => url).sort(), [
-    '/api/v1/namespaces/default/services/child-a-lb',
-    '/api/v1/namespaces/other/services/child-b-lb',
     '/apis/apps/v1/namespaces/default/deployments/child-a',
     '/apis/apps/v1/namespaces/other/deployments/child-b',
   ]);
@@ -1811,4 +1834,114 @@ test('deleting the current cross-namespace workload leaves its detail route with
   assert.equal(deleted[0], requests[0]);
   assert.equal(navigations.length, 1, 'deleting the open workload should leave its detail route');
   assert.equal(navigations[0].params.id, '');
+});
+
+test('the application form binds new workloads explicitly and syncs ports through the workload', async () => {
+  const {load, requests} = harness({k8sPost: async (url, data) => {
+    assert.equal(url, '/apis/apps/v1/namespaces/team/deployments');
+    assert.equal(data.metadata.labels['w7panel.com/group-name'], 'shop.v2');
+    return {data:{metadata:{name:'actual-web'}}};
+  }});
+  const form = load(path.join(root, 'src/views/app/pages/form.vue')).default;
+  const ctx = {...form.data(), ...form.methods, namespaceActive:'team', $route:{params:{}}};
+  ctx.data = {
+    metadata:{labels:{}},
+    spec:{selector:{matchLabels:{}},template:{metadata:{labels:{}},spec:{containers:[{}]}}},
+  };
+  ctx.form.name = 'web';
+  assert.equal(ctx.formTodata().metadata.labels['w7panel.com/group-name'], 'team.web');
+  ctx.$route.params.group = 'shop.v2';
+  assert.equal(ctx.formTodata().metadata.labels['w7panel.com/group-name'], 'shop.v2');
+  ctx.$message = {success() {}};
+  ctx.$router = {push: route => route};
+  const route = await ctx.submit();
+  assert.equal(route.name, 'app-detail-detail');
+  assert.equal(route.params.group, 'shop.v2');
+  assert.equal(route.query.resourceNamespace, 'team');
+  assert.deepEqual(requests, ['/namespaces/team/workloads/deployments/actual-web/panel-service']);
+});
+
+test('only labeled MicroApps match a full group name, without a same-name GET', async () => {
+  const {load} = harness();
+  const {loadVisibleAppGroupContext} = load(path.join(root, 'src/utils/appgroup-microapps.ts'));
+  for (const namespace of ['default', 'team']) {
+    const requests = [];
+    const item = {metadata: {name:'shop.v2', namespace}};
+    const resources = [item];
+    const client = {async get(url) {
+      requests.push(url);
+      const selector = new URL(url, 'http://panel.test').searchParams.get('labelSelector');
+      return {data:{items:selector?.includes('depends-') ? [item] : resources}};
+    }};
+    const result = () => loadVisibleAppGroupContext(client, namespace, 'shop.v2');
+    const ungrouped = await result();
+    assert.equal(ungrouped.ownMicroApps.length, 0);
+    assert.equal(ungrouped.reverseDependentApps.length, 0);
+    item.metadata.labels = {'w7panel.com/group-name':'other'};
+    assert.equal((await result()).ownMicroApps.length, 0);
+    resources.push({metadata:{name:'console-ui',namespace,labels:{'w7panel.com/group-name':'shop.v2'}}});
+    assert.deepEqual(Array.from((await result()).ownMicroApps, item => item.metadata.name), ['console-ui']);
+    assert.equal(requests.length, 6);
+    assert(requests.every(url => url.includes('/microapps?labelSelector=')));
+  }
+});
+
+test('default shared menu aliases require the matching group label and root flag', async () => {
+  const resource = microApp();
+  resource.metadata = {name:'shop-root',namespace:'default',labels:{'microapp.w7.cc/from':'root'}};
+  const {ctx} = harness({
+    routeName: 'topapp-micro',
+    k8sGet: () => ({data:{items:[]}}),
+    panelGet: url => url === '/microapp/top' ? {data:{items:[resource]}} : undefined,
+  });
+  const load = () => ctx.loadTopMicroApps('shop-root');
+  assert.equal((await load()).items.length, 0);
+  resource.metadata.labels['w7panel.com/group-name'] = 'other';
+  assert.equal((await load()).items.length, 0);
+  resource.metadata.labels = {'w7panel.com/group-name':'shop'};
+  assert.equal((await load()).items.length, 0);
+  resource.metadata.labels['microapp.w7.cc/from'] = 'root';
+  assert.equal((await load()).groupName, 'shop');
+  assert.equal((await load()).items.length, 1);
+});
+
+test('Seller opens in a fresh tab with only account namespace access', async () => {
+  const resource = microApp();
+  resource.metadata.name = 'store-ui';
+  resource.metadata.namespace = 'team';
+  resource.metadata.labels['w7panel.com/group-name'] = 'shop.v2';
+  const {ctx, auth, starts, requests} = harness({
+    routeName:'topapp-micro', resource,
+    k8sGet(url) {
+      if (!url.includes('/namespaces/team/')) throw Object.assign(new Error('forbidden'), {response:{status:403}});
+    },
+  });
+  auth.namespace = 'team';
+  ctx.$route.params.group = 'shop.v2';
+  await ctx.getData();
+  assert.equal(ctx.namespaceActive, 'team');
+  assert.equal(starts[0]?.props.microappName, 'store-ui');
+  assert.equal(starts[0]?.props.appgroup, 'shop.v2');
+  assert(!requests.some(url => url.includes('/namespaces/shop/') || url.includes('/appgroups')));
+});
+
+test('a stale top menu cannot redirect to a different group or duplicate a real -root name', async () => {
+  const current = microApp();
+  current.metadata.name = 'shop-root';
+  current.metadata.namespace = 'team';
+  current.metadata.labels['w7panel.com/group-name'] = 'team.shop-root';
+  const other = structuredClone(current);
+  other.metadata.labels['w7panel.com/group-name'] = 'other';
+  const {ctx} = harness({
+    routeName:'topapp-micro', resource:current,
+    targets:{'shop-root':other},
+  });
+  ctx.appStore.topApps = [{name:'shop-root',namespace:'team',appGroupName:'team.shop-root'}];
+  const result = await ctx.loadTopMicroApps('team.shop-root');
+  assert.equal(result.groupName, 'team.shop-root');
+  assert.deepEqual(Array.from(result.items, item => item.metadata.name), ['shop-root']);
+  current.metadata.labels['microapp.w7.cc/from'] = 'root';
+  const shared = harness({routeName:'topapp-micro', resource:current, targets:{'shop-root':current}});
+  shared.ctx.appStore.topApps = ctx.appStore.topApps;
+  assert.equal((await shared.ctx.loadTopMicroApps('team.shop-root')).items.length, 1);
 });

@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import NProgress from 'nprogress';
+import { legacyAppGroupRedirect } from '@/utils/appgroup';
 import { applicationRouteNamespace } from '@/utils/app-instance';
 import 'nprogress/nprogress.css';
 import { useNamespaceStore, useAppStore } from '@/store';
@@ -170,8 +171,9 @@ router.beforeEach(async (to, from, next) => {
     return;
   }
   if (applicationNamespace) {
-    if (to.query.namespace !== applicationNamespace) {
-      next({path: to.path, query: {...to.query, namespace: applicationNamespace}, hash: to.hash, replace: true});
+    const redirect = legacyAppGroupRedirect(to, applicationNamespace);
+    if (redirect) {
+      next(redirect);
       return;
     }
     useNamespaceStore().setNamespace(applicationNamespace);

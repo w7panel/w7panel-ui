@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
+import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
 
 test('AppGroup metadata reads only migrated keys', () => {
     const group = { metadata: { labels: {}, annotations: {
@@ -88,7 +88,7 @@ test('application getList consumes the filtered group array and clears empty res
     await page.getList();
     assert.equal(page.data.length, 0);
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /releaseName=normal&/);
+    assert.match(requests[0], /groupName=normal&/);
 });
 
 test('renaming a group adds the editable title without replacing the rest of info', async () => {
@@ -96,9 +96,9 @@ test('renaming a group adds the editable title without replacing the rest of inf
     const method = source.slice(source.indexOf('        submitEditTitle(){'), source.indexOf('        getZpk(){'));
     let patch;
     const page = runInNewContext('({' + method + '})', {
-        groupPath, k8sproxy: { patch: async (url, body) => { patch = {url, body}; } },
+        getAppGroupApi, k8sproxy: { patch: async (url, body) => { patch = {url, body}; } },
     });
-    Object.assign(page, { namespaceActive: 'tenant', editTitle: {appgroup:'demo', title:'Mine'}, $message:{success(){}}, refreshList(){} });
+    Object.assign(page, { namespaceActive: 'tenant', editTitle: {appgroup:'tenant.demo', title:'Mine'}, $message:{success(){}}, refreshList(){} });
     await page.submitEditTitle();
     assert.equal(patch.url, '/apis/w7panel.com/v1alpha1/appgroups/tenant.demo');
     assert.deepEqual(JSON.parse(JSON.stringify(patch.body)), [{op:'add', path:'/spec/info/title',value:'Mine'}]);
@@ -186,7 +186,7 @@ test('existing Helm release can cancel queued expansion without writing targets 
     };
     const client = { get: async path => {
         assert.equal(path, groupPath('team', 'q'));
-        return {data: {metadata: {labels: {[GROUP_NAMESPACE_LABEL]: 'team'}}}};
+        return {data: {metadata: {name:'team.q', labels: {[GROUP_NAMESPACE_LABEL]: 'team'}}}};
     }};
     const patch = await resolveManualReplicaPatch(client, workload, 2);
     assert.equal(patch.metadata.uid, 'web');
@@ -203,4 +203,42 @@ test('existing Helm release can cancel queued expansion without writing targets 
     workload.metadata.annotations['meta.helm.sh/release-namespace'] = 'team';
     workload.metadata.annotations['w7panel.com/skip-appgroup-scheduling'] = 'true';
     assert.deepEqual(manualReplicaPatch(workload, 2), {spec:{replicas:2}});
+});
+
+test('detail routes use cluster names and keep all unrelated legacy query and hash values', async () => {
+    const {legacyAppGroupRedirect, appGroupIdentity, logicalGroupName} = await import('../src/utils/appgroup.ts');
+    const {applicationRouteNamespace} = await import('../src/utils/app-instance.ts');
+    const {createMemoryHistory, createRouter} = await import('vue-router');
+    const router = createRouter({history:createMemoryHistory(), routes:[
+        {path:'/app/appgroup/:group/:kind/:id/files', name:'app-detail-files', component:{}},
+        {path:'/appgroup/:group/micro', name:'topapp-micro', component:{}},
+    ]});
+    router.beforeEach(to=>legacyAppGroupRedirect(to,applicationRouteNamespace(to)));
+    for (const [input,namespace,name,releaseName] of [
+        ['site','default','site','site'], ['tenant.site','default','tenant.site','tenant.site'],
+        ['site','tenant','tenant.site','site'], ['tenant.site','tenant','tenant.tenant.site','tenant.site'],
+        ['w7ns.tenant.site','tenant','tenant.site','site'],
+    ]) {
+        await router.push('/app/appgroup/'+input+'/deployments/site/files?namespace='+namespace+'&resourceNamespace=worker&microapp=site&do=files#path=%252Fwww');
+        const route = router.currentRoute.value;
+        assert.equal(route.params.group, name);
+        assert.equal(route.fullPath, '/app/appgroup/'+name+'/deployments/site/files?resourceNamespace=worker&microapp=site&do=files#path=%252Fwww');
+        assert.equal(applicationRouteNamespace(route), '');
+        const group = {metadata:{name,labels:{[GROUP_NAMESPACE_LABEL]:namespace}}};
+        assert.deepEqual(appGroupIdentity(group,name),{groupName:name,namespace});
+        assert.equal(logicalGroupName(group),releaseName);
+    }
+    for (const metadata of [{name:'tenant.site'}, {name:'other.site',labels:{[GROUP_NAMESPACE_LABEL]:'other'}}]) {
+        assert.throws(()=>appGroupIdentity({metadata},'tenant.site'), /归属空间/);
+    }
+    const group = {metadata:{name:'opaque-id',labels:{[GROUP_NAMESPACE_LABEL]:'team'},annotations:{'meta.helm.sh/release-name':'shop'}}};
+    assert.deepEqual(appGroupIdentity(group,'opaque-id'),{groupName:'opaque-id',namespace:'team'});
+    assert.equal(logicalGroupName(group),'opaque-id');
+    group.metadata.annotations['meta.helm.sh/release-namespace']='other';
+    assert.equal(logicalGroupName(group),'opaque-id');
+    group.metadata.annotations['meta.helm.sh/release-namespace']='team';
+    assert.equal(logicalGroupName(group),'shop');
+    await router.push('/appgroup/site/micro?namespace=platform');
+    assert.equal(router.currentRoute.value.fullPath, '/appgroup/site/micro?namespace=platform');
+    assert.equal(applicationRouteNamespace(router.currentRoute.value),'platform');
 });

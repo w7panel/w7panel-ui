@@ -231,6 +231,7 @@ import installDrawer from '@/views/app/store/install-drawer.vue';
 export default {
     name: 'WujieModals',
     props: {
+        appNamespace: String,
         appgroup: {
             type: String,
             default: '',
@@ -242,8 +243,6 @@ export default {
     },
     data() {
         return {
-            namespaceActive: '',
-
             joblogData: {
                 show: false,
                 name: '',
@@ -327,9 +326,12 @@ export default {
             wujieEventHandlers: [],
         };
     },
+    computed: {
+        namespaceActive() {
+            return this.appNamespace || useNamespaceStore().namespace;
+        },
+    },
     created() {
-        this.namespaceActive = useNamespaceStore().namespace;
-
         this.registerHostWujieEvents();
 
 // 测试
@@ -704,6 +706,7 @@ export default {
                 src: '/dialog/appgroup/' + appgroup + '/' + data?.kind + '/' + data?.appname + '/files#path=' + (data?.path || ''),
                 fullscreen: false,
                 componentData: {
+                    namespace: data?.resourceNamespace || data?.namespace || this.namespaceActive,
                     kind: data?.kind,
                     id: data?.appname,
                     path: data?.path || '',
@@ -713,7 +716,7 @@ export default {
         toFile(data) {
             const appgroup = this.getFileAppgroup(data);
             if(!appgroup){ return; }
-            this.$router.push(nativeFileRoute({...data, appgroup}));
+            this.$router.push(nativeFileRoute({...data, appgroup, resourceNamespace: data?.resourceNamespace || data?.namespace}));
         },
 
         // ========== 页面弹窗 ==========

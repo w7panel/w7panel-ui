@@ -113,7 +113,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
     data: () => ({ data: resource(initial, router.currentRoute.value.params.kind === 'statefulsets' ? 'StatefulSet' : 'Deployment', extraContainers),
       namespaceActive: 'tenant', dataRequestId: 0, microDisposed: false, isHelmPage: false, isSiteFilesPage: false, appname: '',
       identifie: 'site', applist: [], title: 'Site' }),
-    computed: Object.fromEntries(['entryGroup', 'nativeWorkloadKey', 'nativePageData']
+    computed: Object.fromEntries(['groupName', 'nativeWorkloadKey', 'nativePageData']
       .filter(name => detail.computed[name]).map(name => [name, detail.computed[name]])),
     watch: detail.watch.nativeWorkloadKey ? { nativeWorkloadKey: detail.watch.nativeWorkloadKey } : {},
     methods: { dataDetail: detail.methods.dataDetail, openForm() {} },
@@ -175,7 +175,7 @@ test('resource overview opens the first application file manager and can switch 
 
   state.fileMenu().click();
   await settle();
-  assert.equal(state.router.currentRoute.value.fullPath, '/app/appgroup/site/deployments/main-app/files?namespace=tenant');
+  assert.equal(state.router.currentRoute.value.fullPath, '/app/appgroup/site/deployments/main-app/files');
   assert.equal(state.resources.at(-1), '/apis/apps/v1/namespaces/tenant/deployments/main-app');
   assert.equal(state.podSelector(), undefined);
   assert.equal(state.current().form.containerName, 'main-app-container');
@@ -193,7 +193,7 @@ test('resource overview keeps the group namespace and opens files in the workloa
   await settle();
   state.fileMenu().click();
   await settle();
-  assert.equal(state.router.currentRoute.value.query.namespace, 'tenant');
+  assert.equal(state.router.currentRoute.value.query.namespace, undefined);
   assert.equal(state.router.currentRoute.value.query.resourceNamespace, 'workloads');
   assert.equal(state.resources.at(-1), '/apis/apps/v1/namespaces/workloads/deployments/site');
   assert.equal(state.current().form.namespace, 'workloads');
@@ -533,19 +533,20 @@ test('terminal menu selects the main workload from resource overview and keeps a
   const detail = component('src/views/app/apps/detail.vue', {}, { performance: { timeOrigin: 42 } });
   const visits = [];
   const context = {
-    namespaceActive: 'tenant', appname: 'helm-site', webshell: true,
-    $route: { params: { group: 'site' } },
+    namespaceActive: 'tenant', groupName: 'tenant.site', appname: 'helm-tenant.site', webshell: true,
+    $route: { params: { group: 'tenant.site' } },
     $router: { push: target => visits.push(target) },
     applist: [
       { isHelm: true, key: 'helm-site' },
       { kind: 'deployments', name: 'worker', key: 'deploymentsworker' },
-      { kind: 'deployments', name: 'site', key: 'workloads/deploymentssite', namespace: 'workloads' },
+      { kind: 'deployments', name: 'site', isMain: true, key: 'workloads/deploymentssite', namespace: 'workloads' },
     ],
   };
   detail.methods.changeKey.call(context, 'app-detail-pod-webshell');
   assert.equal(visits[0].name, 'app-detail-pod-webshell');
   assert.equal(visits[0].params.id, 'site');
-  assert.equal(visits[0].query.namespace, 'tenant');
+  assert.equal(visits[0].query.namespace, undefined);
+  assert.equal(visits[0].params.group, 'tenant.site');
   assert.equal(visits[0].query.resourceNamespace, 'workloads');
   assert.equal(visits[0].state.podTerminalLaunch, 42);
   context.$route.params = { group: 'site', kind: 'deployments', id: 'worker' };
@@ -652,7 +653,7 @@ test('container list terminal actions support click and keyboard with a restorab
       const visit = visits.pop();
       assert.equal(visit.name, 'app-detail-pod-webshell');
       assert.equal(visit.params, params);
-      assert.deepEqual({ ...visit.query }, { pod: 'worker-1', namespace: 'tenant', mode, autoStart: '1' });
+      assert.deepEqual({ ...visit.query }, { pod: 'worker-1', resourceNamespace: 'tenant', mode, autoStart: '1' });
       assert.equal(visit.state, undefined);
       assert.equal(visits.length, 0);
     }
@@ -670,7 +671,7 @@ test('container list terminal actions support click and keyboard with a restorab
   context.$route.query = { namespace: 'tenant', resourceNamespace: 'workers', containerName: 'web' };
   openWs.call(context, { ...row, namespace: 'workers', status: 'RUNNING' }, 'tui');
   assert.deepEqual({ ...visits[0].query }, {
-    pod: 'worker-1', namespace: 'tenant', resourceNamespace: 'workers', containerName: 'web', mode: 'tui', autoStart: '1',
+    pod: 'worker-1', resourceNamespace: 'workers', containerName: 'web', mode: 'tui', autoStart: '1',
   });
 });
 
@@ -757,4 +758,19 @@ test('only the current navigation can launch the requested Pod after concurrent 
   await settle();
   assert.equal(context.podName, '');
   assert.equal(launches.length, 4);
+});
+
+test('Wujie file dialogs use the current MicroApp namespace even after switching applications', () => {
+  const modals = component('src/components/wujie-modals.vue', {
+    '@/store': {useNamespaceStore:()=>({namespace:'previous'})},
+  });
+  const ctx = {getFileAppgroup:()=> 'shop.v2', appNamespace:'team'};
+  Object.defineProperty(ctx, 'namespaceActive', {get:modals.computed?.namespaceActive});
+  for (const ns of ['team','buyer']) {
+    ctx.appNamespace = ns;
+    modals.methods.openFile.call(ctx,{kind:'deployments',appname:'api'});
+    assert.equal(ctx.fileDialog.componentData.namespace,ns);
+  }
+  modals.methods.openFile.call(ctx,{kind:'deployments',appname:'api',resourceNamespace:'worker'});
+  assert.equal(ctx.fileDialog.componentData.namespace,'worker');
 });

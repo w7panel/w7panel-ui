@@ -115,7 +115,7 @@ function mountPanel(view, mode, resourceNamespace, options = {}) {
         nextSibling(child) { return child?.parent?.children[child.parent.children.indexOf(child) + 1] || null; },
     });
     const app = renderer.createApp(component, workloadTerminal ? { data: application } : undefined);
-    const route = Vue.reactive({ params: { group: 'site', view }, query: options.query || { namespace: 'tenant', mode }, path: `/site/${view}`, fullPath: `/site/${view}`, hash: '' });
+    const route = Vue.reactive({ params: { group: 'tenant.site', view }, query: options.query || { namespace: 'tenant', mode }, path: `/site/${view}`, fullPath: `/site/${view}`, hash: '' });
     const resolve = ({ path, query, hash }) => ({ fullPath: `${path}?${new URLSearchParams(query)}${hash}` });
     app.config.globalProperties.$router = {
         resolve,

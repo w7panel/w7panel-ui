@@ -43,7 +43,7 @@ export interface AppGroupUninstallResult {
 }
 
 export function getAppGroupTitle(group: any) {
-    return group?.spec?.info?.title || group?.spec?.info?.name || logicalGroupName(group);
+    return group?.spec?.info?.title || group?.spec?.info?.name || group?.metadata?.name || '';
 }
 
 export function getAppGroupIdentifie(group: any) {
@@ -61,7 +61,10 @@ export function getSchedulingGroup(resource: any, namespace: string, kind = reso
     if (!['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'Pod'].includes(kind)) return '';
     const owner = annotations['meta.helm.sh/release-namespace'];
     if (annotations['w7panel.com/skip-appgroup-scheduling'] === 'true') return '';
-    if (annotations['meta.helm.sh/release-name']) return owner && owner !== namespace ? '' : annotations['meta.helm.sh/release-name'];
+    if (annotations['meta.helm.sh/release-name']) {
+        if (owner && owner !== namespace) return '';
+        return resource?.metadata?.labels?.['w7panel.com/group-name'] || clusterGroupName(namespace, annotations['meta.helm.sh/release-name']);
+    }
     if (kind === 'CronJob') return getSchedulingGroup(resource?.spec?.jobTemplate, namespace, 'Job');
     if (kind === 'Pod') return '';
     return getSchedulingGroup(resource?.spec?.template, namespace, 'Pod');
@@ -149,7 +152,7 @@ export function isPluginAppGroup(appGroup: any) {
 
 export function appGroupDependsOn(appGroup: any, target: any) {
     const targetNamespace = target?.metadata?.labels?.[GROUP_NAMESPACE_LABEL] || target?.metadata?.namespace || DEFAULT_APP_GROUP_NAMESPACE;
-    const targetName = logicalGroupName(target);
+    const targetName = target?.metadata?.name;
     return (appGroup?.spec?.dependencies || []).some((dependency: any) => {
         const dependencyNamespace = dependency?.namespace
             || appGroup?.metadata?.labels?.[GROUP_NAMESPACE_LABEL]
@@ -174,16 +177,21 @@ export function appGroupRuntimeStatus(runtime: { isZeroReplicas?: boolean; ready
 
 export const GROUP_NAMESPACE_LABEL = 'w7panel.com/namespace';
 
-export function getAppGroupApi() {
-    return '/apis/w7panel.com/v1alpha1/appgroups';
+export function getAppGroupApi(groupName?: string) {
+    const api = '/apis/w7panel.com/v1alpha1/appgroups';
+    return groupName === undefined ? api : api + '/' + encodeURIComponent(groupName);
 }
 
 export function isBatchGroup(group: any) {
     return group?.metadata?.labels?.['w7panel.com/resource-type'] === 'batch';
 }
 
-export function clusterGroupName(namespace: string, name: string) {
-    return !namespace || namespace === DEFAULT_APP_GROUP_NAMESPACE ? name : namespace + '.' + name;
+export function isSystemBatchGroup(group: any) {
+    return isBatchGroup(group) && hasAppGroupAttribute(group, 'core-app');
+}
+
+export function clusterGroupName(namespace: string, releaseName: string) {
+    return !releaseName || !namespace || namespace === DEFAULT_APP_GROUP_NAMESPACE ? releaseName : namespace + '.' + releaseName;
 }
 
 // 旧详情链接可能带 w7ns 前缀。普通的 namespace. 也可能是发布名本身的一部分。
@@ -195,16 +203,76 @@ export function groupReleaseName(namespace: string, name: string) {
 export function logicalGroupName(group: any) {
     const name = group?.metadata?.name || '';
     const namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL];
+    const annotations = group?.metadata?.annotations;
+    if (namespace && annotations?.['meta.helm.sh/release-namespace'] === namespace && annotations['meta.helm.sh/release-name']) {
+        return annotations['meta.helm.sh/release-name'];
+    }
+    return helmReleaseName(namespace, name);
+}
+
+export function helmReleaseName(namespace: string, name: string) {
     const prefix = namespace + '.';
     return namespace && namespace !== DEFAULT_APP_GROUP_NAMESPACE && name.startsWith(prefix) ? name.slice(prefix.length) : name;
 }
 
-export function groupPath(namespace: string, name: string) {
-    return getAppGroupApi() + '/' + encodeURIComponent(clusterGroupName(namespace, name));
+export function groupPath(namespace: string, releaseName: string) {
+    return getAppGroupApi(clusterGroupName(namespace, releaseName));
+}
+
+export function appGroupIdentity(group: any, groupName: string) {
+    const namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL];
+    if (!namespace || !groupName || group.metadata.name !== groupName) {
+        throw new Error('应用分组名称或归属空间不匹配');
+    }
+    return { groupName, namespace };
+}
+
+// 仅旧详情地址同时传递逻辑名和空间。保留文件路径、菜单参数及跨空间工作负载。
+export function legacyAppGroupRedirect(to: any, namespace: string) {
+    if (!namespace || to.query.namespace === undefined || !to.path.startsWith('/app/appgroup/')) return;
+    const group = clusterGroupName(namespace, groupReleaseName(namespace, to.params.group));
+    const query = { ...to.query };
+    delete query.namespace;
+    return { name: to.name, params: { ...to.params, group }, query, hash: to.hash, replace: true };
 }
 
 export function groupListPath(namespace: string) {
     return getAppGroupApi() + '?labelSelector=' + encodeURIComponent(GROUP_NAMESPACE_LABEL + '=' + (namespace || 'default'));
+}
+
+// The namespace scopes the AppGroup lookup. Its Services may live in other namespaces.
+export async function listIngressServices(panel: any, namespace: string, groupName: string) {
+    const { data } = await panel.get(`/namespaces/${encodeURIComponent(namespace)}/appgroups/${encodeURIComponent(groupName)}/services`);
+    return data?.data || data || [];
+}
+
+export async function listGroupIngresses(client: any, namespace: string, groupName: string, items: any[] = []) {
+    const base = '/apis/networking.k8s.io/v1/namespaces/' + encodeURIComponent(namespace) + '/ingresses';
+    const key = 'w7panel.com/group-name';
+    const selectors = [key + '=' + groupName, 'group=' + groupName + ',!' + key];
+    const responses = await Promise.all(selectors.map(selector =>
+        client.get(base + '?labelSelector=' + encodeURIComponent(selector), { loading: true })));
+    const found = new Map<string, any>();
+    const add = (ingress: any, tracked?: any) => {
+        const meta = ingress?.metadata;
+        if (!meta?.name || meta.namespace !== namespace || meta.deletionTimestamp) return;
+        const owner = meta.annotations?.['meta.helm.sh/release-namespace'];
+        if (owner && owner !== namespace && meta.annotations['meta.helm.sh/release-name']) return;
+        const group = meta.labels?.[key] ?? meta.labels?.group ?? meta.annotations?.[key];
+        if (group && group !== groupName) return;
+        if (!group && (!tracked?.creationTimestamp || tracked.creationTimestamp !== meta.creationTimestamp)) return;
+        found.set(meta.name, ingress);
+    };
+    for (const res of responses) {
+        for (const item of res.data?.items || []) add(item);
+    }
+    // Helm Ingresses without a group label may also be tracked in runtime status.
+    await Promise.all((items || []).filter(i => i.kind === 'Ingress' && i.name && (!i.namespace || i.namespace === namespace) && !found.has(i.name))
+        .map(async item => {
+            const res = await client.get(base + '/' + encodeURIComponent(item.name), { noAlert: true }).catch(() => null);
+            add(res?.data, item);
+        }));
+    return [...found.values()];
 }
 
 function getErrorStatus(error: any) {
@@ -239,12 +307,13 @@ async function loadAppGroup(k8sClient: any, namespace: string, name: string, sig
     throwIfAborted(signal);
     try {
         const response = await k8sClient.get(
-            groupPath(namespace, name),
+            getAppGroupApi(name),
             { noAlert: true, signal },
         );
         const group = response?.data;
         const owner = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL] || group?.metadata?.namespace;
         if (group && owner !== namespace) throw new Error('应用分组归属空间不匹配');
+        if (group && group.metadata?.name !== name) throw new Error('应用分组名称不匹配');
         return group || null;
     } catch(error) {
         if(getErrorStatus(error) === 404){return null}
@@ -259,20 +328,20 @@ async function loadReverseDependentAppGroups(
     signal?: AbortSignal,
 ) {
     throwIfAborted(signal);
-    const targetName = logicalGroupName(target);
+    const targetName = target?.metadata?.name;
     if(!targetName){return []}
     const response = await k8sClient.get(
         getAppGroupApi(),
         { noAlert: true, signal, params: { labelSelector: GROUP_NAMESPACE_LABEL + '=' + namespace } },
     );
     return (response?.data?.items || []).filter((candidate: any) => (
-        logicalGroupName(candidate) !== targetName
+        candidate.metadata.name !== targetName
         && appGroupDependsOn(candidate, target)
     ));
 }
 
 function toUninstallPlanItem(resource: any): AppGroupUninstallPlanItem {
-    const name = logicalGroupName(resource);
+    const name = resource.metadata.name;
     return {
         name,
         title: getAppGroupTitle(resource),
@@ -307,7 +376,7 @@ async function createAppGroupUninstallPlan(
             dependentAppGroups.sort((a: any, b: any) => String(a?.metadata?.name || '')
                 .localeCompare(String(b?.metadata?.name || '')));
             for(const dependent of dependentAppGroups){
-                const dependentName = logicalGroupName(dependent);
+                const dependentName = dependent.metadata.name;
                 if(dependentName){await visit(dependentName)}
             }
             items.push(toUninstallPlanItem(resource));
@@ -375,7 +444,7 @@ export async function uninstallAppGroup(
                     await options.deleteItem(item, choice);
                 }else{
                     await k8sClient.delete(
-                        groupPath(resolvedNamespace, item.name),
+                        getAppGroupApi(item.name),
                         { noAlert: true, signal: options.signal, data: {
                             apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: item.resource.metadata.uid },
                         } },
@@ -393,11 +462,23 @@ export async function uninstallAppGroup(
     return { cancelled: false, deletedNames, plan };
 }
 
-export function newBatchGroup(namespace: string, name: string, title = name) {
+export const IMAGE_BUILD_GROUP = {
+    name: 'image-build',
+    title: '镜像构建',
+    labels: { 'w7panel.com/core-app': 'true', 'w7panel.com/deny-delete': 'true' },
+};
+
+// 只有新建时使用内置模板。已存在的分组以 API 返回的标签为准。
+const batchTemplates = new Map([[IMAGE_BUILD_GROUP.name, IMAGE_BUILD_GROUP]]);
+
+export function newBatchGroup(namespace: string, name: string, title = batchTemplates.get(name)?.title || name) {
     return {
         apiVersion: 'w7panel.com/v1alpha1',
         kind: 'AppGroup',
-        metadata: { name: clusterGroupName(namespace, name), labels: { [GROUP_NAMESPACE_LABEL]: namespace, 'w7panel.com/resource-type': 'batch' } },
+        metadata: {
+            name: clusterGroupName(namespace, name),
+            labels: { [GROUP_NAMESPACE_LABEL]: namespace, 'w7panel.com/resource-type': 'batch', ...batchTemplates.get(name)?.labels },
+        },
         spec: {
             source: 'local', identifie: name, info: { name, title },
         },
@@ -429,9 +510,8 @@ export function taskGroupName(task: any, namespace: string, kind: string) {
     const binding = taskAnnotations(task, kind);
     if (binding['w7panel.com/group-name']) return binding['w7panel.com/group-name'];
     if (binding['meta.helm.sh/release-namespace'] && binding['meta.helm.sh/release-namespace'] !== ns) return '';
-    const fromApp = ['appgroup', 'deployment'].includes(a[source] || l[source]);
-    return l['w7panel.com/group-name'] || l['w7.cc/group-name'] || l['w7panel.com/release-name'] ||
-        binding['meta.helm.sh/release-name'] || (fromApp && (l.group || a['w7.cc/job-source-name'])) || '';
+    const release = binding['meta.helm.sh/release-name'];
+    return l['w7panel.com/group-name'] || (release ? clusterGroupName(ns, release) : '') || l.group || '';
 }
 
 export function isInstallationJob(task: any) {
@@ -445,7 +525,7 @@ export function isInstallationJob(task: any) {
         task.spec?.template?.metadata?.annotations?.['w7panel.com/skip-appgroup-scheduling'] === 'true';
 }
 
-export function taskSource(task: any, kind: string) {
+export function taskSource(task: any, kind: string, group?: any) {
     const a = task.metadata.annotations || {};
     const l = task.metadata.labels || {};
     if (kind === 'Job' && isInstallationJob(task)) {
@@ -456,14 +536,14 @@ export function taskSource(task: any, kind: string) {
         return '应用安装';
     }
     if (a['w7panel.com/custom-hook'] === 'true' || a['w7.cc/custom-hook'] === 'true') return '应用脚本';
-    if (getSchedulingGroup(task, task.metadata.namespace, kind) === 'image-build') return '镜像构建';
+    if (isSystemBatchGroup(group)) return getAppGroupTitle(group);
     if (['appgroup', 'deployment'].includes(a['w7.cc/job-source'] || l['w7.cc/job-source']) ||
         a['meta.helm.sh/release-name'] || l['w7panel.com/group-name'] || l['w7.cc/group-name']) return '应用任务';
     return '计划任务';
 }
 
 export async function getImageBuildGroup(client: any, namespace: string) {
-    const name = 'image-build';
+    const { name } = IMAGE_BUILD_GROUP;
     try {
         const { data } = await client.get(groupPath(namespace, name), { noAlert: true });
         const meta = data?.metadata;

@@ -237,7 +237,7 @@
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupTitle, groupPath } from '@/utils/appgroup';
+import { getAppGroupTitle, getAppGroupApi } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
 import axios from 'axios';
@@ -370,7 +370,7 @@ export default {
             this.$router.push({ name: this.appMarketRouteName });
         },
         submitEditTitle(){
-            return k8sproxy.patch(groupPath(this.namespaceActive, this.editTitle.appgroup),[{
+            return k8sproxy.patch(getAppGroupApi(this.editTitle.appgroup),[{
                 op: 'add',
                 path: '/spec/info/title',
                 value: this.editTitle.title
@@ -397,7 +397,7 @@ export default {
             console.log('zpkurl:',zpkurl)
             if(!zpkurl){ return }
             
-            this.$router.push('/app/store-install?path='+encodeURIComponent(zpkurl)+'&releasename='+item.groupName+'&domain='+encodeURIComponent(domain)+'&thirdpartyCDToken='+this.thirdparty_cd_token + '&insClusterId=' + this.clusterId);
+            this.$router.push('/app/store-install?path='+encodeURIComponent(zpkurl)+'&groupName='+encodeURIComponent(item.groupName)+'&installNamespace='+encodeURIComponent(item.namespace)+'&domain='+encodeURIComponent(domain)+'&thirdpartyCDToken='+this.thirdparty_cd_token + '&insClusterId=' + this.clusterId);
 
         },
         getClusterInfo(){
@@ -431,28 +431,28 @@ export default {
         toDetail(item){
             if(item.deletionTimestamp){return}
             let app = item?.childrenApp?.[0];
-            let group = item.groupName || app?.group;
+            const group = item.groupName;
             if(!group){return}
             if(item.isHelm){
-                this.$router.push({name:'group-helm-detail', params:{group},query:{namespace:'default'}});
+                this.$router.push({name:'group-helm-detail', params:{group}});
                 return;
             }
-            this.$router.push({name:'app-detail',params:{group, id:app?.name, kind:app?.kind},query:{namespace:'default',resourceNamespace:app?.namespace}});
+            this.$router.push({name:'app-detail',params:{group, id:app?.name, kind:app?.kind},query:{resourceNamespace:app?.namespace}});
         },
         toAppMenu(item,pathName){
             let app = item?.childrenApp?.[0];
-            let group = item.groupName || app?.group;
+            const group = item.groupName;
             if(!group){return}
             if(item.isHelm && pathName=='app-detail-domain'){
-                this.$router.push({name:'group-helm-domain',params:{group},query:{namespace:'default'}})
+                this.$router.push({name:'group-helm-domain',params:{group}})
                 return;
             }
             if(pathName=='app-detail-domain'){
-                this.$router.push({name:pathName,params:{group, id:app?.name, kind:app?.kind},query:{namespace:'default',resourceNamespace:app?.namespace}})
+                this.$router.push({name:pathName,params:{group, id:app?.name, kind:app?.kind},query:{resourceNamespace:app?.namespace}})
                 return;
             }
             if(!app){return}
-            this.$router.push({name:pathName,params:{group, id:app.name, kind:app.kind},query:{namespace:'default',resourceNamespace:app.namespace}})
+            this.$router.push({name:pathName,params:{group, id:app.name, kind:app.kind},query:{resourceNamespace:app.namespace}})
         },
         async del(item){
             if(this.deletingAppGroup){return}
@@ -497,20 +497,6 @@ export default {
                 this.deletingAppGroup = '';
             }
         },
-        // deleteApp(item){
-        //     // 删除应用
-        //     return k8sproxy.delete("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ item.kind +"/"+ item.name).then(async ()=>{
-        //         // 删除服务
-        //         try{
-        //             await k8sproxy.delete("/api/v1/namespaces/"+ this.namespaceActive +"/services/"+ item.name+'-lb', {noAlert:true})
-        //         }catch(e){}
-        //         // if(item.releaseName){
-        //         //     // 删除helm
-        //         //     await k8sproxy.delete("/api/v1/helm/releases/" + item.releaseName, {params:{namespace: item.namespace},noAlert:true});
-        //         // }
-        //         return;
-        //     })
-        // },
         refreshList(){
             const routeName = this.$route.name;
             return listAppGroupsByType(k8sproxy, this.appManifestType).then(groups=>{
@@ -525,7 +511,6 @@ export default {
                         namespace: si.namespace || this.namespaceActive,
                         kind: si.kind.toLowerCase() + 's',
                         ready: si.ready,
-                        group: logicalGroupName(i),
                     }));
                     try{
                         domain_apps = JSON.parse(getAppGroupAnnotation(i, 'domains'));
@@ -534,8 +519,8 @@ export default {
                     return {
                         title: getAppGroupTitle(i),
                         deletionTimestamp: i?.metadata?.deletionTimestamp,
-                        groupName: logicalGroupName(i),
-                        namespace: this.namespaceActive,
+                        groupName: i.metadata.name,
+                        namespace: i.metadata.labels?.['w7panel.com/namespace'] || 'default',
                         icon: i?.spec?.info?.icon,
                         createTime: window.formatDate(i?.metadata?.creationTimestamp),
                         creationTimestamp: new Date(i?.metadata?.creationTimestamp || 0).getTime(),
@@ -543,7 +528,6 @@ export default {
                         deployStatus: i.status?.install?.phase,
                         zpkurl: i?.spec?.install?.zpkUrl || '',
                         isHelm: i?.spec?.install?.isHelm,
-                        releaseName: '',
                         defaultDomain: '',
                         childrenApp,
                         domain_apps,
@@ -571,7 +555,7 @@ export default {
 			if(!appIdentify || this.uninstallTarget){return}
 			try{
 				const response = await k8sproxy.get(
-					groupPath(this.namespaceActive, appIdentify),
+					getAppGroupApi(appIdentify),
 					{ noAlert: true },
 				);
 				const routeName = getAppGroupListRouteName(response?.data);
@@ -618,8 +602,8 @@ export default {
                     const promises = batch.map(item => {
                         if (!item) return Promise.resolve(null);
                         return axios.get(
-                            '/panel-api/v1/zpk/upgrade-info?namespace=' + this.namespaceActive + 
-                            '&releaseName=' + item.groupName + 
+                            '/panel-api/v1/zpk/upgrade-info?namespace=' + item.namespace +
+                            '&groupName=' + encodeURIComponent(item.groupName) +
                             '&thirdpartyCDToken=' + this.thirdparty_cd_token,
                             { noAlert: true }
                         ).then(res => ({

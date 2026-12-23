@@ -10,14 +10,12 @@ export const MICROAPP_PRESENTATION_MODE_ANNOTATION = 'w7panel.com/presentation-m
 export const DENY_DELETE_ANNOTATION = 'w7panel.com/deny-delete';
 export const REQUIRE_HTTPS_ANNOTATION = 'w7panel.com/require-https';
 
-export const getTopAppGroupName = (resource: any) => (
-  getResourceGroupName(resource)
-  || String(resource?.metadata?.name || '').replace(/-root$/, '')
-);
+export const getTopAppGroupName = getResourceGroupName;
 
 export interface TopAppRouteIdentity {
   name?: string;
   appGroupName?: string;
+  namespace?: string;
 }
 
 export function mapTopAppResourceToMenuItem(resource: any) {
@@ -29,6 +27,7 @@ export function mapTopAppResourceToMenuItem(resource: any) {
     title: resource?.metadata?.annotations?.title || resource?.spec?.title,
     name: String(resource?.metadata?.name || ''),
     appGroupName: getTopAppGroupName(resource),
+    namespace: resource?.metadata?.namespace || W7PANEL_RESOURCE_NAMESPACE,
     roles: bindings
       .filter((binding: any) => binding?.support === 'thirdparty_cd')
       .map((binding: any) => binding?.name),
@@ -41,8 +40,9 @@ export function findTopAppByRouteGroup<T extends TopAppRouteIdentity>(
 ) {
   const value = String(routeGroup || '');
   if(!value) return undefined;
-  return items.find(item => String(item?.name || '') === value)
-    || items.find(item => String(item?.appGroupName || '') === value);
+  return items.find(item => String(item?.appGroupName || '') === value)
+    || items.find(item => (item.namespace || W7PANEL_RESOURCE_NAMESPACE) === W7PANEL_RESOURCE_NAMESPACE
+      && item.appGroupName && item.name === value && value === `${item.appGroupName}-root`);
 }
 
 export function resolveWujieFileAppGroup(
@@ -87,24 +87,15 @@ export async function loadResourcesByGroupNames(
   k8sClient: any,
   api: string,
   groupNames: string[],
-  includeLegacyName = false,
 ) {
   const uniqueNames = [...new Set(groupNames.map(name => String(name || '').trim()).filter(Boolean))];
   if(!uniqueNames.length) return [];
+  if (api === APPGROUP_API) return loadNamedResources(k8sClient, api, uniqueNames);
+  if (uniqueNames.some(name => !/^[a-z0-9][a-z0-9.-]{0,62}$/.test(name))) return [];
   const selector = `${RESOURCE_GROUP_LABEL} in (${uniqueNames.join(',')})`;
-  const response = await k8sClient.get(resourceListWithLabelSelector(api, api === APPGROUP_API ? 'w7panel.com/namespace=default,' + selector : selector), { noAlert: true }).catch(()=>null);
-  const resources = response?.data?.items || [];
-  if(!includeLegacyName) return resources;
-  const groupedNames = new Set(resources.map((item: any) => item?.metadata?.labels?.[RESOURCE_GROUP_LABEL]).filter(Boolean));
-  const legacyResources = await loadNamedResources(
-    k8sClient,
-    api,
-    uniqueNames.filter(name => !groupedNames.has(name)),
-  );
-  const resourceMap = new Map<string, any>();
-  [...resources, ...legacyResources].forEach(item => {
-    const name = item?.metadata?.name;
-    if(name) resourceMap.set(name, item);
+  const response = await k8sClient.get(resourceListWithLabelSelector(api, selector), { noAlert: true }).catch((error: any)=>{
+    if (api === '/apis/w7panel.com/v1alpha1/microapps' && error?.response?.status === 403) throw error;
+    return null;
   });
-  return [...resourceMap.values()];
+  return (response?.data?.items || []).filter((item: any) => uniqueNames.includes(getResourceGroupName(item)));
 }

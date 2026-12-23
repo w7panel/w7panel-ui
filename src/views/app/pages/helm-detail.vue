@@ -14,7 +14,7 @@
                     <div v-for="item in quotaSummary" :key="item.key">
                         <dt>{{ item.name }}</dt>
                         <dd v-if="!appGroup" class="quota-empty">—</dd>
-                        <dd v-else-if="item.total == null" class="quota-empty">未配置</dd>
+                        <dd v-else-if="item.total == null" class="quota-empty">不限制</dd>
                         <dd v-else>{{ formatResource(item.key, item.total) }}</dd>
                     </div>
                 </dl>
@@ -30,7 +30,7 @@
                         <template #icon><icon-edit /></template>编辑
                     </a-button>
                 </header>
-                <dl>
+                <dl class="info-grid">
                     <template v-for="(value, label) in info" :key="label">
                         <dt>{{ label }}</dt><dd><a-typography-text :ellipsis="{ rows: 1, showTooltip: true }">{{ value || '—' }}</a-typography-text></dd>
                     </template>
@@ -42,6 +42,9 @@
             <a-button :type="groupStatus === '已停用' ? 'secondary' : 'primary'" :disabled="!canBatch('restart')" @click="confirmBatch('restart')"><template #icon><icon-refresh /></template>全部重启</a-button>
             <a-button v-if="canBatch('start')" :type="groupStatus === '已停用' ? 'primary' : 'secondary'" @click="confirmBatch('start')"><template #icon><icon-play-arrow /></template>全部启动</a-button>
             <a-button v-if="canBatch('stop')" @click="confirmBatch('stop')"><template #icon><icon-poweroff /></template>全部停用</a-button>
+            <a-button v-if="canConfigure" :disabled="loading || batching || !apps.some(row => row.app)" @click="configure">
+                <template #icon><icon-settings /></template>应用配置
+            </a-button>
         </div>
         <a-tabs v-model:active-key="tab" class="helm-detail-tabs">
             <a-tab-pane key="resources" title="Resources">
@@ -78,14 +81,10 @@
                         <a-table-column title="单副本限制">
                             <template #cell="{record}">{{ limitsText(record) }}</template>
                         </a-table-column>
-                        <a-table-column title="操作" :width="224" fixed="right">
+                        <a-table-column title="操作" :width="176" fixed="right">
                             <template #cell="{record}">
                                 <div class="actions">
                                     <template v-if="record.app">
-                                        <template v-if="canConfigure">
-                                            <a-tooltip content="应用配置"><button class="opt-icon" aria-label="应用配置" @click="configure(record)"><icon-settings /></button></a-tooltip>
-                                            <a-tooltip content="资源配置"><button class="opt-icon" aria-label="资源配置" @click="configure(record, true)"><icon-dashboard /></button></a-tooltip>
-                                        </template>
                                         <a-tooltip v-if="webshell" content="命令行"><button class="opt-icon" aria-label="命令行" :disabled="record.stopped" @click="tool={record,view:'terminal'}"><icon-code-square /></button></a-tooltip>
                                         <a-tooltip v-if="fileEditor" content="文件管理"><button class="opt-icon" aria-label="文件管理" :disabled="record.stopped" @click="navigate(record,'files')"><icon-folder /></button></a-tooltip>
                                         <a-tooltip content="查看日志"><button class="opt-icon" aria-label="查看日志" @click="tool={record,view:'logs'}"><icon-file /></button></a-tooltip>
@@ -136,8 +135,8 @@
                 <a-form-item label="图标"><a-input v-model="editInfo.icon" /></a-form-item>
             </a-form>
         </a-modal>
-        <workload-config v-if="config" :row="config.record" :group="appGroup" :chart="release.chart?.values"
-            :resources="config.resources" :apps="apps" :check-quotas="checkQuotas"
+        <workload-config v-if="config && canConfigure" :group="appGroup" :chart="release.chart?.values"
+            :apps="apps" :check-quotas="checkQuotas"
             @close="config=null" @saved="onConfigSaved" />
         <a-modal v-if="tool" visible :title="tool.record.name + (tool.view==='terminal' ? ' · 命令行' : ' · 日志')"
             :footer="false" width="min(1080px,96vw)" :mask-closable="false" @cancel="tool=null">
@@ -154,18 +153,21 @@ import { basicSetup, EditorView } from 'codemirror';
 import { yaml } from '@codemirror/lang-yaml';
 import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
-import WorkloadConfig from './workload-config.vue';
-import { useNamespaceStore } from '@/store';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
-import { appGroupRuntimeStatus, getAppGroupTitle, groupPath, groupReleaseName, logicalGroupName, getSchedulingGroup } from '@/utils/appgroup';
-import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, formatResource, perPod,
+import { appGroupRuntimeStatus, getAppGroupTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
+import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatResource, perPod,
     groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
+    props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
-    components: { yamlDrawer, WorkloadConfig, SitePanel: defineAsyncComponent(() => import('./site-panel.vue')) },
+    components: {
+        yamlDrawer,
+        WorkloadConfig: defineAsyncComponent(() => import('./workload-config.vue')),
+        SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
+    },
     data() {
         return {
             tab: 'resources', resources: [], keyword: '', filter: 'apps', workloadKinds,
@@ -178,15 +180,18 @@ export default {
         };
     },
     computed: {
-        namespace() { return this.$route.query.namespace || useNamespaceStore().namespace || 'default'; },
-        group() { return groupReleaseName(this.namespace, this.$route.params.group || ''); },
-        groupPath() { return groupPath(this.namespace, this.group); },
+        namespace() { return this.groupIdentity.namespace; },
+        releaseName() {
+            const { resource, namespace, groupName } = this.groupIdentity;
+            return resource ? logicalGroupName(resource) : helmReleaseName(namespace, groupName);
+        },
+        groupPath() { return getAppGroupApi(this.groupIdentity.groupName); },
         info() {
             const { info, addon, install, identifie } = this.appGroup?.spec || {};
             const version = this.appGroup?.status?.install?.version;
             const meta = this.release.chart?.metadata;
             return {
-                应用标题: getAppGroupTitle(this.appGroup) || meta?.name || this.group,
+                应用标题: getAppGroupTitle(this.appGroup) || meta?.name || this.groupIdentity.groupName,
                 当前版本: version,
                 ...(install?.version && install.version !== version ? { 目标版本: install.version } : {}),
                 ...(addon ? { 制品名称: addon.title } : {}),
@@ -197,14 +202,14 @@ export default {
             };
         },
         apps() { return this.resources.filter(r => r.isApp); },
-        canConfigure() { return !!this.editable && !!this.appGroup && this.lifecycle?.kind === 'install'; },
-        canEditQuota() { return this.isFounder && this.canConfigure; },
+        canConfigure() { return !!this.editable && !!this.appGroup && !!this.lifecycle?.configurable; },
+        canEditQuota() { return this.isFounder && !!this.editable && !!this.appGroup && !!this.lifecycle; },
         quotaChanges() { return groupQuotaChanges(this.editQuota?.fields || []); },
         quotaChanged() {
             return Object.keys(this.quotaChanges.resources).length > 0 && !Object.keys(this.quotaChanges.errors).length;
         },
-        quotaSummary() { return quotaSummary(this.appGroup, this.lifecycle?.quotaResources); },
-        quotas() { return quotaRows(this.appGroup, this.apps, this.lifecycle?.quotaResources); },
+        quotaSummary() { return quotaSummary(this.appGroup); },
+        quotas() { return quotaRows(this.appGroup, this.apps); },
         groupStatus() {
             if (this.lifecycle?.enabled === false) return this.apps.some(a => a.app && !a.stopped) ? '停用中' : '已停用';
             if (this.lifecycle?.enabled && this.apps.some(a => a.suspended)) return '启动中';
@@ -267,8 +272,8 @@ export default {
             return [cpu ? formatResource('cpu', cpu) : '不限制', memory ? formatResource('memory', memory) : '不限制'].join(' · ');
         },
         navigate(row, target) {
-            this.$router.push({ name: 'app-detail-' + target, query: { namespace: this.namespace, resourceNamespace: row.namespace },
-                params: { group: this.group, id: row.name, kind: row.kind.toLowerCase() + 's' } });
+            this.$router.push({ name: 'app-detail-' + target, query: { resourceNamespace: row.namespace },
+                params: { group: this.groupIdentity.groupName, id: row.name, kind: row.kind.toLowerCase() + 's' } });
         },
         refreshQuotaRole() {
             this.isFounder = getK8sinfo()?.['w7.cc/role'] === 'founder';
@@ -278,7 +283,7 @@ export default {
             this.refreshQuotaRole();
             if (!this.canEditQuota || this.loading || this.batching) return;
             this.editQuota = {
-                record: this.lifecycle, fields: groupQuotaFields(this.appGroup, this.lifecycle.quotaResources),
+                record: this.lifecycle, fields: groupQuotaFields(this.appGroup),
                 saving: false, stale: false, error: '',
             };
         },
@@ -286,20 +291,25 @@ export default {
             this.refreshQuotaRole();
             const edit = this.editQuota;
             if (!this.canEditQuota || !edit || edit.saving || edit.stale || !this.quotaChanged) return false;
+            const expected = Object.entries(this.quotaChanges.resources);
             edit.saving = true;
             edit.error = '';
             try {
                 await saveGroupQuotas(k8sproxy, edit.record, edit.fields);
                 if (this.editQuota === edit) {
                     this.editQuota = null;
-                    this.$message.success('资源配额已保存到 Install');
-                    this.load();
+                    this.$message.success('资源配额已保存到 ' + edit.record.kind);
+                    // The controller may not have applied the new declaration to AppGroup yet.
+                    const pending = () => expected.some(([key, value]) =>
+                        (this.quotas.find(q => q.key === key)?.total ?? 0) !== quantity(value));
+                    this.load(edit.record.kind === 'AppGroup' ? 0 : 4, pending);
                 }
                 return true;
             } catch (err) {
                 edit.stale = [404, 409, 422].includes(err.response?.status);
-                edit.error = edit.stale ? 'Install 已变化，请刷新后重试'
-                    : err.response?.status === 403 ? '没有修改 Install 的权限' : err.response?.data?.message || err.message || '配额保存失败';
+                const target = edit.record.kind;
+                edit.error = edit.stale ? target + ' 已变化，请刷新后重试'
+                    : err.response?.status === 403 ? '没有修改 ' + target + ' 的权限' : err.response?.data?.message || err.message || '配额保存失败';
                 return false;
             } finally {
                 edit.saving = false;
@@ -334,49 +344,53 @@ export default {
                 this.editor.dispatch({ changes: { from: 0, to: this.editor.state.doc.length, insert: doc } });
             }
         },
-        onConfigSaved() {
-            const pending = this.config.resources && this.lifecycle?.enabled ? this.config.record : null;
+        onConfigSaved(rows) {
+            const pending = () => rows.some(row => this.resources.some(r => r.id === row.id && r.app &&
+                r.app.metadata.generation === row.app.metadata.generation));
             this.config = null;
-            return this.load(pending ? 4 : 0, pending);
+            return this.load(this.lifecycle?.enabled && rows.length ? 4 : 0, pending);
         },
         async load(rechecks = 0, pending = null) {
             clearTimeout(this.lifecycleTimer);
             const id = ++this.request;
-            const namespace = this.namespace, group = this.group;
+            const {namespace, groupName} = this.groupIdentity;
             this.loading = true;
             this.warning = '';
             const warnings = [];
             const optional = (promise, message) => promise.then(r => r.data).catch(() => { warnings.push(message); return null; });
             try {
-                const [appGroup, release, services] = await Promise.all([
-                    optional(k8sproxy.get(this.groupPath, { noAlert: true }), '应用组读取失败'),
-                    optional(panelApi.get('/helm/releases/' + encodeURIComponent(group), { params: { namespace }, noAlert: true }), 'Helm 记录读取失败'),
-                    optional(k8sproxy.get('/api/v1/namespaces/' + encodeURIComponent(namespace) + '/services', {
-                        params: { labelSelector: RESOURCE_GROUP_LABEL + '=' + group }, noAlert: true,
-                    }), '关联 Service 查询失败'),
+                const [appGroup, release, services, microApps] = await Promise.all([
+                    id === 1 && this.groupIdentity.resource ? this.groupIdentity.resource : optional(k8sproxy.get(this.groupPath, { noAlert: true }), '应用组读取失败'),
+                    optional(panelApi.get('/helm/releases/' + encodeURIComponent(this.releaseName), { params: { namespace }, noAlert: true }), 'Helm 记录读取失败'),
+                    optional(panelApi.get(`/namespaces/${encodeURIComponent(namespace)}/appgroups/${encodeURIComponent(groupName)}/services`, { noAlert: true }), '关联 Service 查询失败'),
+                    optional(k8sproxy.get(`/apis/w7panel.com/v1alpha1/namespaces/${encodeURIComponent(namespace)}/microapps`, {
+                        params: { labelSelector: RESOURCE_GROUP_LABEL + '=' + groupName }, noAlert: true,
+                    }), '关联 MicroApp 查询失败'),
                 ]);
                 if (id !== this.request) return;
                 let manifest = [];
                 try { manifest = jsyaml.loadAll(release?.manifest || ''); }
                 catch { warnings.push('Helm 资源清单解析失败'); }
-                const records = collectResources(manifest, appGroup, services?.items || [], namespace);
+                const menus = (microApps?.items || []).filter(item => !item.metadata?.deletionTimestamp
+                    && item.metadata?.labels?.[RESOURCE_GROUP_LABEL] === groupName);
+                const records = collectResources(manifest, appGroup, Array.isArray(services) ? services : services?.data || [], namespace, menus);
                 const [resources, lifecycle] = await Promise.all([
                     this.readWorkloads(records, appGroup),
-                    appGroup ? loadLifecycle(k8sproxy, appGroup) : null,
+                    appGroup ? loadLifecycle(k8sproxy, appGroup, this.editable) : null,
                 ]);
                 if (id !== this.request) return;
                 if (resources.some(r => r.isApp && !r.app)) warnings.push('部分应用状态不可用，请检查权限或刷新');
+                if (appGroup && this.editable && !lifecycle) {
+                    warnings.push('无法确认应用来源，请检查安装声明和读取权限');
+                }
                 this.release = release || {};
                 this.appGroup = appGroup;
                 this.lifecycle = lifecycle;
                 this.resources = resources;
                 this.warning = warnings.join('，');
                 this.updateEditor();
-                // The Install controller applies both switches and resource changes asynchronously.
-                const waiting = pending
-                    ? resources.some(r => r.id === pending.id && r.app && r.app.metadata.generation === pending.app.metadata.generation)
-                    : ['启动中', '停用中'].includes(this.groupStatus);
-                if (rechecks > 0 && waiting) {
+                // The installation controller applies switches and resource changes asynchronously.
+                if (rechecks > 0 && (pending ? pending() : ['启动中', '停用中'].includes(this.groupStatus))) {
                     this.lifecycleTimer = setTimeout(() => {
                         if (this.request === id && !this.batching && !this.editInfo && !this.editQuota && !this.config && !this.yamlData) {
                             this.load(rechecks - 1, pending);
@@ -388,26 +402,25 @@ export default {
             }
         },
         async readWorkloads(records, appGroup) {
-            const group = logicalGroupName(appGroup) || this.group;
+            const group = this.groupIdentity.groupName;
             const namespace = this.namespace;
             return Promise.all(records.map(async row => {
                 if (!row.isApp) return row;
                 try {
                     const { data } = await k8sproxy.get(row.path, { noAlert: true });
                     const annotations = data.metadata.annotations || {};
-                    const release = annotations['meta.helm.sh/release-name'];
                     const ownerNamespace = annotations['meta.helm.sh/release-namespace'];
-                    const owner = getSchedulingGroup(data, row.namespace, row.kind)
-                        || data.metadata.labels?.[RESOURCE_GROUP_LABEL] || release;
-                    const sameRelease = !release || (release === group && (!ownerNamespace || ownerNamespace === namespace));
-                    if (sameRelease && (!owner || owner === group || owner === appGroup?.metadata?.name)) {
+                    const owner = data.metadata.labels?.[RESOURCE_GROUP_LABEL]
+                        || getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind);
+                    if ((!ownerNamespace || ownerNamespace === namespace) && (!owner || owner === group)) {
                         return workloadRow(row, data, appGroup, namespace);
                     }
                 } catch { /* Keep the resource visible even if its current status is unavailable. */ }
                 return { ...row, app: null, status: workloadStatus(row, appGroup, namespace) };
             }));
         },
-        async checkQuotas(config) {
+        async checkQuotas(configs = []) {
+            const [config] = configs;
             // Other workloads may have consumed quota while the dialog was open.
             const id = this.request;
             const { data } = await k8sproxy.get(this.groupPath, { noAlert: true });
@@ -417,48 +430,47 @@ export default {
             if (fresh.some(r => !this.apps.some(app => app.id === r.id))) throw stale;
             const [latest, install] = await Promise.all([
                 this.readWorkloads(this.apps, data),
-                config ? loadLifecycle(k8sproxy, data) : null,
+                config ? loadLifecycle(k8sproxy, data, this.editable) : null,
             ]);
-            if (id !== this.request || (config && (install.kind !== 'install' || install.uid !== config.uid))) throw stale;
-            const quotas = quotaRows(data, latest, install?.quotaResources);
-            if (JSON.stringify(quotas) !== JSON.stringify(config?.quotas ?? this.quotas)) throw stale;
-            if (config) {
-                const record = config.resourceRow;
+            if (id !== this.request || (config && (!install?.configurable || install.uid !== config.uid))) throw stale;
+            const quotas = quotaRows(data, latest);
+            // Usage changes only affect validation for resources with a group limit.
+            const limited = rows => JSON.stringify(rows.filter(row => row.total != null));
+            if (limited(quotas) !== limited(config?.quotas ?? this.quotas)) throw stale;
+            const binding = 'w7panel.com/addon-record';
+            if (config && data.metadata.annotations?.[binding] !== this.appGroup.metadata.annotations?.[binding]) throw stale;
+            for (const { resourceRow: record } of configs) {
                 const current = latest.find(row => row.id === record.id)?.app;
                 if (!current || current.metadata.uid !== record.app.metadata.uid ||
-                    current.metadata.generation !== record.app.metadata.generation ||
-                    data.metadata.annotations?.['w7panel.com/addon-record'] !== this.appGroup.metadata.annotations?.['w7panel.com/addon-record']) throw stale;
+                    current.metadata.generation !== record.app.metadata.generation) throw stale;
             }
         },
-        configure(record, resources = false) {
-            if (!this.canConfigure || !record.app) return;
-            if (this.loading || this.batching) {
-                this.$message.warning('请先刷新应用组数据');
-                return;
-            }
-            this.config = { record, resources };
+        configure() {
+            if (!this.canConfigure || this.loading || this.batching || !this.apps.some(row => row.app)) return;
+            this.config = true;
         },
         canBatch(action) {
             if (!this.editable || this.loading || this.batching || !this.appGroup) return false;
             if (action === 'restart') return this.lifecycle?.enabled !== false && this.apps.some(row => supportsBatch(row, action));
             if (!this.lifecycle) return false;
-            if (this.lifecycle.kind === 'install') return action === (this.lifecycle.enabled ? 'stop' : 'start');
+            if (this.lifecycle.kind !== 'AppGroup') return action === (this.lifecycle.enabled ? 'stop' : 'start');
             return this.apps.some(row => supportsBatch(row, action));
         },
         confirmBatch(action) {
             if (!this.canBatch(action)) return;
             clearTimeout(this.lifecycleTimer);
             const id = this.request;
-            const install = action !== 'restart' && this.lifecycle.kind === 'install' ? this.lifecycle : null;
+            const install = action !== 'restart' && this.lifecycle.kind !== 'AppGroup' ? this.lifecycle : null;
+            const name = install?.namespace ? install.namespace + '/' + install.name : install?.name;
             const targets = install ? [] : this.apps.filter(row => supportsBatch(row, action));
             const label = { start: '启动', stop: '停用', restart: '重启' }[action];
             const skipped = this.apps.length - targets.length;
             this.$modal.confirm({
                 title: '全部' + label,
                 okText: '确认' + label,
-                content: install ? '确定' + label + '应用组 ' + this.group + ' 吗？将由 Install「' + install.namespace + '/' + install.name + '」'
+                content: install ? '确定' + label + '应用组 ' + this.groupIdentity.groupName + ' 吗？将由 ' + install.kind + '「' + name + '」'
                     + (action === 'stop' ? '停用所属资源，期间服务将不可访问。' : '恢复停用前的运行配置。')
-                    : '确定' + label + '应用组 ' + this.group + ' 下的 ' + targets.length + ' 个应用吗？'
+                    : '确定' + label + '应用组 ' + this.groupIdentity.groupName + ' 下的 ' + targets.length + ' 个应用吗？'
                     + (skipped ? '将跳过 ' + skipped + ' 个状态不符、不可读取或不支持此操作的应用。' : '')
                     + (action === 'stop' ? '停用后服务将不可访问，启动时恢复原副本数。'
                         : action === 'restart' ? '重启期间服务可能短暂中断。' : '将按原有副本数恢复运行。'),
@@ -493,8 +505,12 @@ export default {
                     } catch (error) {
                         if (id !== this.request) return;
                         if (install && [404,409,422].includes(error.response?.status)) {
-                            this.$message.error('Install 已变化，请核对刷新后的状态再操作');
+                            this.$message.error(install.kind + ' 已变化，请核对刷新后的状态再操作');
                             await this.load();
+                            return;
+                        }
+                        if (install && error.response?.status === 403) {
+                            this.$message.error('没有修改 ' + install.kind + ' 的权限');
                             return;
                         }
                         this.$message.error(error.response?.data?.message || error.message || '操作失败');
@@ -591,6 +607,11 @@ export default {
             const path = (group === 'core' ? '/api/' : '/apis/') + row.api + '/' + namespace + info.resource + '/' + encodeURIComponent(row.name);
             const { data } = await k8sproxy.get(path, { loading: true });
             if (id !== this.request) return;
+            if (['Service', 'MicroApp'].includes(row.kind) && (data.metadata.uid !== row.uid
+                || data.metadata.labels?.[RESOURCE_GROUP_LABEL] !== this.groupIdentity.groupName)) {
+                this.$message.warning('无法确认资源归属，请刷新后核对应用分组');
+                return;
+            }
             this.yamlData = {
                 data, title: row.name,
                 submit: async value => {
@@ -627,6 +648,7 @@ dt,small { color: var(--color-text-3); }
 .ready { margin-top: auto; flex: 0 0 48px; box-sizing: border-box; border-top: 1px solid var(--color-border-2); font-size: 13px; line-height: 18px; gap: 20px; }
 .ready b { white-space: nowrap; }
 dl { display: grid; grid-template-columns: 72px minmax(0,1fr); gap: 10px 12px; margin: 16px 0 0; }
+.info-grid { align-items: baseline; }
 dd { min-width: 0; margin: 0; }
 dd :deep(.arco-typography) { margin: 0; }
 .batch { flex-wrap: wrap; margin: 16px 0; }

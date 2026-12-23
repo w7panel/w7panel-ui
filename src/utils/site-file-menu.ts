@@ -31,7 +31,6 @@ interface NativeFileData {
   path?: unknown;
   sourceMicroApp?: unknown;
   sourceMenuDo?: unknown;
-  namespace?: string;
   resourceNamespace?: string;
 }
 
@@ -39,14 +38,14 @@ interface NativeFileData {
 export function nativeFileRoute(data: NativeFileData = {}) {
   const base = `/app/appgroup/${data.appgroup}/${data.kind}/${data.appname}/files`;
   const source = typeof data.sourceMicroApp === 'string' ? data.sourceMicroApp : '';
-  let query = '';
+  const params = new URLSearchParams();
   if (source.trim() && data.sourceMenuDo === SITE_FILES_MENU_DO) {
-    const params = new URLSearchParams({ do: SITE_FILES_MENU_DO, microapp: source });
-    if (data.namespace) params.set('namespace', data.namespace);
-    if (data.resourceNamespace) params.set('resourceNamespace', data.resourceNamespace);
-    query = '?' + params.toString();
+    params.set('do', SITE_FILES_MENU_DO);
+    params.set('microapp', source);
   }
-  return `${base}${query}#path=${data.path || ''}`;
+  if (data.resourceNamespace) params.set('resourceNamespace', data.resourceNamespace);
+  const query = params.toString();
+  return `${base}${query ? '?' + query : ''}#path=${data.path || ''}`;
 }
 
 export function resolveSiteFileTarget(group: string) {

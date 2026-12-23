@@ -67,7 +67,7 @@ export default {
     created(){
         this.debug = getUserInfo()?.['w7.cc/debug']=='true';
         this.permission = getPermission() || [];
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.testEdit();
     },
     methods: {
