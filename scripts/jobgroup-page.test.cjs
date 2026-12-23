@@ -1219,6 +1219,44 @@ test('node label picker keeps missing labels, supports switching values and leav
     [{key:'pool',operator:'In',values:['a','b']}]);
 });
 
+test('tasks without compute limits keep blank inputs absent and follow the group policy', () => {
+  const editor = vueMethods('components/app-form-container', {}, {});
+  editor.layout = 'cronjob';
+  editor.handleAdd();
+  editor.handleAdd();
+  editor.fl[1].isInitContainers = true;
+  const view = vueMethods('views/app/cronjob/cronjob-drawer', {});
+  const coveredResources = ['pods', 'ingress-bandwidth'];
+  view.group = group({ resourceLimits: { coveredResources } });
+  view.$refs = { appformcontainer: editor };
+  view.hasTaskLimits = editor.taskLimitsDeclared;
+  assert.equal(view.countsPodsOnly(), false);
+  assert.equal(view.bandwidthRequired('ingress-bandwidth'), true);
+  coveredResources.push('memory');
+  assert.equal(view.countsPodsOnly(), true);
+  assert.equal(view.bandwidthRequired('ingress-bandwidth'), false);
+  for (const runtype of ['1', '2']) {
+    view.form.runtype = runtype;
+    const task = view.formTodata();
+    const spec = (task.spec.jobTemplate?.spec || task.spec).template.spec;
+    for (const c of [...spec.containers, ...spec.initContainers]) {
+      assert.deepEqual(c.resources.limits, {});
+    }
+  }
+  editor.fl[1].cpu = '0';
+  assert.equal(editor.taskLimitsDeclared, true);
+  assert.deepEqual(editor.formToData().initContainers[0].resources.limits, {cpu:'0'});
+  editor.fl[1].cpu = '';
+  editor.fl[0].memory = '2';
+  assert.equal(editor.taskLimitsDeclared, true);
+  assert.deepEqual(editor.formToData().containers[0].resources.limits, {memory:'2Gi'});
+  editor.fl[0].memory = '';
+  editor.data = {spec:{template:{spec:{resources:{limits:{memory:'1Gi'}}}}}};
+  view.hasTaskLimits = editor.taskLimitsDeclared;
+  assert.equal(view.countsPodsOnly(), false);
+  assert.equal(view.bandwidthRequired('ingress-bandwidth'), true);
+});
+
 test('both task types require only covered bandwidth and write the Pod template in Mbps', async () => {
   for (const runtype of ['1','2']) {
     const requests=[],errors=[];
