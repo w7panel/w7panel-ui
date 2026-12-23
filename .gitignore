@@ -131,5 +131,8 @@ src/api/*
 
 # Application resource overview and regression coverage
 !src/utils/app-overview.mjs
+!src/utils/installed-module.mjs
+!src/utils/app-install-params.ts
 !src/views/app/pages/workload-config.vue
 !scripts/app-overview.test.mjs
+!scripts/store-install-capture.test.cjs

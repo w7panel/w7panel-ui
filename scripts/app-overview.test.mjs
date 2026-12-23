@@ -1,10 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    batchPatch, collectResources, loadInstallConfig, loadLifecycle, formatResource, perPod, previewResource,
+    batchPatch, collectResources, readInstall, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
     groupQuotaFields, groupQuotaChanges, saveGroupQuotas, changeMemoryUnit, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
+
+async function snapshotFor(client, group, panel) {
+    const snapshot = await readInstall(client, group);
+    if (panel) {
+        const params = { repoUrl: snapshot.repoUrl, namespace: snapshot.record.namespace };
+        snapshot.modules = (await panel.get('/zpk/config', { params })).data;
+    } else {
+        // Minimal store fixtures for the path, quota and matching tests.
+        snapshot.modules = snapshot.spec.installOptions.map(option => {
+            const entries = option.envkv || option.envKv || [];
+            const names = new Set(Array.isArray(entries) ? entries.map(e => e.name) : []);
+            if (option.identifie?.toLowerCase().replaceAll('_', '-') === 'seller-api') names.add('PORT');
+            return { identifie: option.identifie, startParams: [...names].map(name => ({ name })) };
+        });
+    }
+    return snapshot;
+}
+
+async function loadInstallConfig(client, group, row, chart, apps, panel) {
+    const items = await loadInstallConfigs(client, group, apps || [row], chart, panel);
+    const item = items.find(entry => entry.row === row);
+    if (!item) throw new Error('该工作负载没有对应的 Install 模块');
+    const config = apps ? item.resources : item.startup;
+    if (item.error || config.error) throw new Error(item.error || config.error);
+    return config;
+}
+
+async function loadInstallConfigs(client, group, apps, chart, panel) {
+    return matchInstallConfigs(await snapshotFor(client, group, panel), group, apps, chart);
+}
 
 function fixture(kind = 'Deployment', replicas = 2) {
     const app = {
@@ -27,11 +57,13 @@ function fixture(kind = 'Deployment', replicas = 2) {
     return { row, app, group };
 }
 
-async function resourceEditor(row, group, apps = [row]) {
+async function resourceEditor(row, group, apps = [row], memory = '3072') {
     const {group: installGroup, client, record, calls} = installFixture();
-    record.spec.installOptions = [{replicas:2}];
-    const parameters = {cpu:'W7_RESOURCE_CPU',memory:'W7_RESOURCE_MEMORY',gpu:'W7_RESOURCE_GPU',bandwidth:'W7_RESOURCE_BANDWIDTH'};
-    const config = await loadInstallConfig(client,{...group,metadata:installGroup.metadata},row,{resourceConfig:{parameters}},apps);
+    record.spec.installOptions = [{replicas:2,envkv:[
+        {name:'W7_RESOURCE_CPU',value:'2'}, {name:'W7_RESOURCE_MEMORY',value:memory},
+        {name:'W7_RESOURCE_GPU',value:''}, {name:'W7_RESOURCE_BANDWIDTH',value:'40'},
+    ]}];
+    const config = await loadInstallConfig(client,{...group,metadata:installGroup.metadata},row,null,apps);
     return {config,client,calls};
 }
 
@@ -48,9 +80,8 @@ test('memory uses GB starting at 1024 MB for binary quantities and raw chart byt
 });
 
 test('resource editor opens a 1024 MB limit as 1 GB without changing its byte value', async () => {
-    const { app, row, group } = fixture();
-    app.spec.template.spec.containers[0].resources.limits.memory = '512Mi';
-    const {config} = await resourceEditor(row, group);
+    const { row, group } = fixture();
+    const {config} = await resourceEditor(row, group, [row], '2048');
     const field = config.fields.find(f => f.key === 'memory');
     assert.equal(field.unit, 'GB');
     assert.equal(field.value, '1');
@@ -115,11 +146,15 @@ test('resource editor patches only the matching Install module with totals and p
     option.replicas = 2;
     option.envkv[6].value = '3';
     option.envkv.push({name:'CUSTOM_RAM', value:'2048'});
-    const chart = { app:{identify:'seller'}, resourceConfig:{parameters:{memory:'ROOT_MEMORY'}},
-        'seller-api':{resourceConfig:{parameters:{cpu:'W7_RESOURCE_CPU',memory:'CUSTOM_RAM',gpu:'CARDS',bandwidth:'SPEED'}}} };
-    const config = await loadInstallConfig(client, group, row, chart, [row]);
+    record.spec.repoUrl = 'https://example.test/seller';
+    const panel = {async get() { return {data:[{identifie:'seller-api',startParams:[
+        {type:'resource-memory',name:'CUSTOM_RAM'}, {type:'resource-gpu',name:'CARDS'},
+        {type:'resource-bandwidth',name:'SPEED'},
+    ]}]}; }};
+    const chart = {'seller-api':{resourceConfig:{parameters:{cpu:'WRONG_CPU',memory:'WRONG_RAM'}}}};
+    const config = await loadInstallConfig(client, group, row, chart, [row], panel);
     assert.deepEqual(config.fields.map(f => [f.param,f.value,f.unit]), [
-        ['W7_RESOURCE_CPU','1.5','核'], ['CUSTOM_RAM','1','GB'], ['CARDS','','个'], ['SPEED','20','Mbps'],
+        ['W7_RESOURCE_CPU','1.5','核'], ['CUSTOM_RAM','1','GB'], ['CARDS','','个'], ['SPEED','','Mbps'],
     ]);
     await saveInstallConfig(client, config);
     assert.equal(calls.length,1);
@@ -154,31 +189,39 @@ test('resource edit uses the Install replica count after scaling and preserves u
     assert.deepEqual(calls[1].body.at(-1),{op:'add',path:'/spec/installOptions/0/envKv/1/value',value:'6144'});
 });
 
-test('resource edits support new arrays, unlimited values and Install conflicts without workload writes', async () => {
+test('ZPK-only resources start blank and support new arrays and Install conflicts without workload writes', async () => {
     const {row, group, client, calls, record} = installFixture();
     record.spec.installOptions = [{identifie:'seller-api', replicas:1}];
-    row.app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{type:'resource-memory',name:'RAM'}]);
+    record.spec.repoUrl = 'https://example.test/seller';
+    const panel = {async get() { return {data:[{identifie:'seller-api',startParams:[{type:'resource-memory',name:'RAM'}]}]}; }};
     delete group.spec.scheduling;
-    const config = await loadInstallConfig(client, group, row, null, [row]);
+    const config = await loadInstallConfig(client, group, row, null, [row], panel);
     assert.equal(config.fields.length,1);
-    config.fields[0].value = '';
+    assert.equal(config.fields[0].value,'');
+    config.fields[0].value = '512';
     await saveInstallConfig(client, config);
-    assert.deepEqual(calls[1].body.at(-1),{op:'add',path:'/spec/installOptions/0/envkv',value:[{name:'RAM',value:''}]});
+    assert.deepEqual(calls[1].body.at(-1),{op:'add',path:'/spec/installOptions/0/envkv',value:[{name:'RAM',value:'512'}]});
     client.patch = async path => { calls.push({path}); throw {response:{status:409}}; };
     await assert.rejects(saveInstallConfig(client,config),err=>err.response.status===409);
     assert.deepEqual(calls.map(c=>c.path),Array(3).fill(config.path));
 });
 
-test('resource editor does not invent undeclared inputs for a child module', async () => {
+test('resource inputs ignore Chart declarations and workload or AppGroup start-params', async () => {
     const {row,group,client,calls,record} = installFixture();
-    record.spec.installOptions[1].envkv = [{name:'PORT',value:'80'}];
-    row.app.metadata.annotations = {};
+    const option = record.spec.installOptions[1];
+    option.envkv = [{name:'PORT',value:'80'},{name:'LIMIT',value:'10'}];
     group.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{type:'resource-cpu',name:'ROOT_CPU'}]);
-    const config = await loadInstallConfig(client,group,row,
-        {app:{identify:'seller'},resourceConfig:{parameters:{memory:'ROOT_RAM'}}}, [row]);
+    const chart = {app:{identify:'seller'},resourceConfig:{parameters:{memory:'ROOT_RAM'}},
+        'seller-api':{resourceConfig:{parameters:{memory:'CHILD_RAM'}}}};
+    const config = await loadInstallConfig(client,group,row,chart,[row]);
     assert.deepEqual(config.fields,[]);
     await saveInstallConfig(client,config);
     assert.equal(calls.length,1);
+    row.app.metadata.annotations['w7.cc/start-params'] = 'invalid';
+    option.helmValues = {W7_RESOURCE_CPU:'2'};
+    const [item] = await loadInstallConfigs(client,group,[row],chart);
+    assert.match(item.startup.error,/启动参数声明解析失败/);
+    assert.deepEqual(item.resources.fields.map(f=>[f.param,f.value]),[['W7_RESOURCE_CPU','2']]);
 });
 
 test('DaemonSet writes one per-node value and respects explicit Helm overrides', async () => {
@@ -198,7 +241,7 @@ test('unconfigured limits stay editable and invalid CPU, GPU and bandwidth canno
     const [cpu,,gpu,bw] = config.fields;
     assert.equal(cpu.total,null);
     cpu.value='0.0001';
-    await assert.rejects(saveInstallConfig(client,config), /三位/);
+    await assert.rejects(saveInstallConfig(client,config), /CPU 精度最多为 0\.001 核/);
     cpu.value='1';
     gpu.value='1.5';
     await assert.rejects(saveInstallConfig(client,config), /整数/);
@@ -211,9 +254,58 @@ test('unconfigured limits stay editable and invalid CPU, GPU and bandwidth canno
     assert.equal(calls.length,1);
 });
 
+test('batch can add the first resource limits from the matching ZPK schema without any group quota', async () => {
+    const {row,group,record,client,calls} = installFixture();
+    delete group.spec.scheduling;
+    row.app.metadata.annotations = {};
+    record.spec.repoUrl = 'https://example.test/shop';
+    record.spec.installOptions[1] = {identifie:'Seller_API',replicas:2};
+    const panel = {async get() {
+        return {data:[
+            {identifie:'seller',startParams:[{type:'resource-cpu',name:'ROOT_CPU'}]},
+            {identifie:'seller-api',startParams:[
+                {type:'resource-cpu',name:'CORES'}, {type:'resource-memory',name:'RAM'},
+                {type:'resource-gpu',name:'CARDS'}, {type:'resource-bandwidth',name:'SPEED'},
+            ]},
+        ]};
+    }};
+    const [{resources}] = await loadInstallConfigs(client,group,[row],null,panel);
+    assert.deepEqual(resources.fields.map(field=>field.param),['CORES','RAM','CARDS','SPEED']);
+    assert.ok(resources.fields.every(field=>field.total===null && field.value===''));
+    resources.fields.forEach((field,i)=>{ field.value=['16','32768','2','200'][i]; });
+    await saveInstallConfig(client,[resources]);
+    assert.deepEqual(calls[1].body.at(-1),{op:'add',path:'/spec/installOptions/1/envkv',value:[
+        {name:'CORES',value:'32'}, {name:'RAM',value:'65536'},
+        {name:'CARDS',value:'2'}, {name:'SPEED',value:'400'},
+    ]});
+});
+
+test('zero and missing group quotas allow setting or clearing limits while positive quotas still apply', async () => {
+    const {row, group} = fixture();
+    const limits = group.spec.scheduling.resourceLimits;
+    limits.resources = {cpu:'0m',memory:'8Gi','egress-bandwidth':0,'ingress-bandwidth':'0M'};
+    const {config,client,calls} = await resourceEditor(row,group);
+    const [cpu, memory, gpu, bandwidth] = config.fields;
+    assert.deepEqual(quotaSummary(group).map(q=>q.total),[null,quantity('8Gi'),null,null]);
+    cpu.value='100';
+    memory.value='5';
+    gpu.value='2';
+    bandwidth.value='';
+    assert.deepEqual(installChanges([config]).map(c=>c.error),['','超额','','']);
+    await assert.rejects(saveInstallConfig(client,config), /内存：超额/);
+    memory.value=memory.initial;
+    await saveInstallConfig(client,config);
+    assert.deepEqual(calls[1].body.filter(op=>op.op==='add').map(op=>[op.path,op.value]),[
+        ['/spec/installOptions/0/envkv/0/value','200'], ['/spec/installOptions/0/envkv/2/value','2'],
+        ['/spec/installOptions/0/envkv/3/value',''],
+    ]);
+});
+
 test('a single bandwidth parameter enforces both ingress and egress quotas', async () => {
     const { row, group } = fixture();
     group.spec.scheduling.resourceLimits.resources['ingress-bandwidth']='60M';
+    group.spec.scheduling.resourceLimits.resources['egress-bandwidth']='0';
+    assert.equal(quotaSummary(group).find(q=>q.name==='带宽').total,60e6);
     const {config,client,calls} = await resourceEditor(row, group);
     const up=config.fields.find(f=>f.key==='egress-bandwidth');
     assert.deepEqual(config.fields.filter(f=>f.key.includes('bandwidth')).map(f=>[f.name,f.param,f.unit]),
@@ -226,7 +318,7 @@ test('a single bandwidth parameter enforces both ingress and egress quotas', asy
     assert.equal(calls.length,1);
     up.value='30';
     await saveInstallConfig(client,config);
-    assert.deepEqual(calls[1].body.at(-1).value,[{name:'W7_RESOURCE_BANDWIDTH',value:'60'}]);
+    assert.deepEqual(calls[1].body.at(-1),{op:'add',path:'/spec/installOptions/0/envkv/3/value',value:'60'});
 });
 
 test('different live bandwidth directions are accounted for independently', async () => {
@@ -347,14 +439,188 @@ function installFixture() {
     return { row, group, client, calls, record };
 }
 
+function batchFixture() {
+    const source = installFixture();
+    const { group, record, row } = source;
+    group.spec.identifie = 'seller';
+    record.spec.repoUrl = 'https://example.test/shop';
+    const root = structuredClone(row);
+    root.name = root.app.metadata.name = 'store';
+    root.id = 'apps/v1/Deployment/team/store';
+    root.app.metadata.uid = 'root';
+    delete root.app.spec.template.metadata.labels;
+    delete root.app.metadata.annotations['w7.cc/start-params'];
+    const [main, child] = record.spec.installOptions;
+    main.replicas = child.replicas = 2;
+    main.envkv.push({name:'W7_RESOURCE_CPU',value:'2'});
+    child.envkv.find(f => f.name === 'W7_RESOURCE_CPU').value = '2';
+    return {...source, apps:[root, row]};
+}
+
+test('captured values are matched by module and key, without replacing replicas or hidden settings', async () => {
+    const {group, apps, client, calls, record} = batchFixture();
+    delete group.spec.scheduling;
+    record.spec.installOptions[0].helmValues = { W7_RESOURCE_MEMORY: '2048' };
+    const items = await loadInstallConfigs(client, group, apps);
+    const params = bindInstalledModules(items);
+    const [root, child] = params.installOptions;
+    assert.equal(root.replicas, 2);
+    assert.equal(root.envKv.find(f => f.name === 'W7_RESOURCE_MEMORY').value, '1');
+    assert.ok(!child.envKv.some(f => ['INTERNAL','KEY','HOST'].includes(f.name)));
+    assert.deepEqual(installChanges(capturedConfigs(items, params.installOptions)), []);
+    const options = [
+        {identifie: child.identifie, replicas: 1, envKv: [{name:'INTERNAL',value:'x'},{name:'PORT',value:'8090'}]},
+        {identifie: root.identifie, replicas: 1, envKv: [{name:'W7_RESOURCE_MEMORY',value:'2'}, {name:'W7_RESOURCE_CPU',value:'1.25'}]},
+    ];
+    await saveInstallConfig(client, capturedConfigs(items, options));
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].body.slice(2), [
+        {op:'test', path:'/spec/installOptions/0/envkv/1/name', value:'W7_RESOURCE_CPU'},
+        {op:'add', path:'/spec/installOptions/0/envkv/1/value', value:'2.5'},
+        {op:'replace', path:'/spec/installOptions/0/helmValues/W7_RESOURCE_MEMORY', value:'4096'},
+        {op:'test', path:'/spec/installOptions/1/envkv/1/name', value:'PORT'},
+        {op:'add', path:'/spec/installOptions/1/envkv/1/value', value:'8090'},
+    ]);
+});
+
+test('unlimited resources clear Install limits even with AppGroup quotas and leave the snapshot intact', async () => {
+    const {group, apps, client, calls, record} = batchFixture();
+    record.spec.installOptions[0].helmValues = { W7_RESOURCE_MEMORY: '2048' };
+    record.spec.installOptions[0].envkv.push({name:'W7_RESOURCE_BANDWIDTH',value:'40'});
+    const items = await loadInstallConfigs(client, group, apps);
+    const fields = items[0].resources.fields;
+    assert.ok(fields.every(field => field.total > 0));
+    const envKv = fields.map(field => ({name:field.param, value:''}));
+    const configs = capturedConfigs(items, [{identifie:'seller',envKv}]);
+    await saveInstallConfig(client, configs);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].body.slice(2), [
+        {op:'test', path:'/spec/installOptions/0/envkv/1/name', value:'W7_RESOURCE_CPU'},
+        {op:'add', path:'/spec/installOptions/0/envkv/1/value', value:''},
+        {op:'replace', path:'/spec/installOptions/0/helmValues/W7_RESOURCE_MEMORY', value:''},
+        {op:'test', path:'/spec/installOptions/0/envkv/2/name', value:'W7_RESOURCE_BANDWIDTH'},
+        {op:'add', path:'/spec/installOptions/0/envkv/2/value', value:''},
+    ]);
+    assert.deepEqual(fields.map(field => field.value), ['1','1','20']);
+});
+
+test('a blank resource stays unrestricted while other inputs still report excess usage', async () => {
+    const {row, group} = fixture();
+    const {config} = await resourceEditor(row, group);
+    const [cpu, memory] = config.fields;
+    cpu.value = '';
+    memory.value = '5';
+    assert.deepEqual(installChanges([config]).map(change => [change.name, change.error]), [
+        ['W7_RESOURCE_CPU', ''], ['W7_RESOURCE_MEMORY', '超额'],
+    ]);
+});
+
+test('batch uses one Install snapshot, one schema request and one guarded patch across modules and tabs', async () => {
+    const {group, apps, client, calls, record} = batchFixture();
+    const [main, child] = record.spec.installOptions;
+    delete main.envkv;
+    child.envkv = child.envkv.filter(f => f.name !== 'W7_RESOURCE_CPU');
+    child.helmValues = {LIMIT:'2'};
+    const chart = {resourceConfig:{parameters:{cpu:'CHART_CPU'}}};
+    const requests = [];
+    const panel = {async get(path, {params}) {
+        requests.push({path,params});
+        return {data:[
+            {identifie:'seller',startParams:[{name:'PORT',title:'主服务端口'},{name:'W7_RESOURCE_CPU',type:'resource-cpu'}]},
+            {identifie:'seller-api',startParams:[{name:'PORT',required:true},{name:'LIMIT',type:'resource-cpu'}]},
+        ]};
+    }};
+    const items = await loadInstallConfigs(client, group, apps, chart, panel);
+    assert.equal(calls.length,1);
+    assert.deepEqual(requests,[{path:'/zpk/config',params:{repoUrl:record.spec.repoUrl+'?configuration_only=true',namespace:'team'}}]);
+    const [root, api] = items;
+    const configs = items.flatMap(item => [item.startup,item.resources]);
+    assert.equal(root.startup.fields[0].title,'主服务端口');
+    await saveInstallConfig(client,configs);
+    assert.equal(calls.length,1);
+    root.startup.fields[0].value = '8088';
+    root.resources.fields[0].value = '1.5';
+    api.resources.fields[0].value = '0.5';
+    api.startup.fields[0].value = '';
+    await assert.rejects(saveInstallConfig(client,configs), /必填/);
+    assert.equal(calls.length,1);
+    api.startup.fields[0].value = '8089';
+    await saveInstallConfig(client,configs);
+    assert.equal(calls.length,2);
+    assert.equal(calls[1].method,'patch');
+    assert.equal(calls[1].path,calls[0].path);
+    assert.deepEqual(calls[1].body,[
+        {op:'test',path:'/metadata/uid',value:'install-id'},
+        {op:'test',path:'/metadata/resourceVersion',value:'98'},
+        {op:'test',path:'/spec/installOptions/1/envkv/1/name',value:'PORT'},
+        {op:'add',path:'/spec/installOptions/1/envkv/1/value',value:'8089'},
+        {op:'replace',path:'/spec/installOptions/1/helmValues/LIMIT',value:'1'},
+        {op:'add',path:'/spec/installOptions/0/envkv',value:[{name:'PORT',value:'8088'},{name:'W7_RESOURCE_CPU',value:'3'}]},
+    ]);
+});
+
+test('batch validates final usage across all edited replicas and never writes a partial set', async () => {
+    const {group, apps, client, calls} = batchFixture();
+    group.spec.scheduling.resourceLimits.resources.cpu = '5';
+    const configs = (await loadInstallConfigs(client,group,apps)).map(item=>item.resources);
+    const [first, second] = configs.map(config=>config.fields[0]);
+    first.value = second.value = '1.5';
+    assert.equal(previewResource(first,apps[0]).error,'');
+    assert.equal(previewResource(second,apps[1]).error,'');
+    assert.deepEqual(installChanges(configs).map(c=>c.error),['超额','超额']);
+    await assert.rejects(saveInstallConfig(client,configs), /超额/);
+    first.value = '2';
+    second.value = '0.5';
+    assert.equal(previewResource(first,apps[0]).error,'超额');
+    assert.deepEqual(installChanges(configs).map(c=>c.error),['','']);
+    await saveInstallConfig(client,configs);
+    assert.equal(calls.length,2);
+    assert.deepEqual(calls[1].body.filter(op=>op.op==='add').map(op=>op.value), ['4','1']);
+});
+
+test('batch hides non-Install dependencies but keeps workloads sharing an Install option', async () => {
+    const {group, apps, client, calls} = batchFixture();
+    const dependency = structuredClone(apps[1]);
+    dependency.app.spec.template.metadata.labels = {'app.kubernetes.io/name':'registry'};
+    const duplicate = structuredClone(apps[0]);
+    duplicate.name = 'worker';
+    duplicate.app.spec.template.metadata.labels = {'w7panel.com/identifie':'seller'};
+    const items = await loadInstallConfigs(client,group,[dependency,duplicate,...apps]);
+    assert.deepEqual(items.map(item=>item.row),[duplicate,...apps]);
+    const [worker, root, api] = items;
+    assert.equal(root.resources.fields[0].computed,8);
+    assert.match(worker.error,/与「store」共用/);
+    assert.equal(root.error,undefined);
+    assert.equal(api.error,undefined);
+    root.startup.fields[0].value = '8000';
+    api.startup.fields[0].value = '8001';
+    api.startup.resourceVersion = '99';
+    await assert.rejects(saveInstallConfig(client,[root.startup,api.startup]), /不一致/);
+    worker.startup.fields[0].value = '8089';
+    await assert.rejects(saveInstallConfig(client,[root.startup,worker.startup]), /重复修改/);
+    assert.equal(calls.length,1);
+});
+
+test('batch retains matched Install modules without editable fields or with malformed parameters', async () => {
+    const {group, apps, record, client} = batchFixture();
+    record.spec.installOptions[0].envkv = [];
+    record.spec.installOptions[1].envkv = 'invalid';
+    const [root, api] = await loadInstallConfigs(client,group,apps);
+    assert.deepEqual(root.startup.fields,[]);
+    assert.deepEqual(root.resources.fields,[]);
+    assert.match(api.error,/启动参数格式错误/);
+    record.spec.installOptions = [];
+    assert.deepEqual(await loadInstallConfigs(client,group,apps),[]);
+});
+
 test('startup inputs read and patch the matching Install module only, preserving other options', async () => {
     const { row, group, client, calls, record } = installFixture();
     const config = await loadInstallConfig(client, group, row, {startParams:{PORT:'',KEY:''}});
     const path = '/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config';
     assert.deepEqual(calls, [{method:'get', path}]);
-    assert.deepEqual(config.fields.map(f => f.name), ['PORT','PASSWORD']);
+    assert.deepEqual(config.fields.map(f => f.name), ['PORT','LOCKED','PASSWORD']);
     assert.equal(config.fields[0].value, '8081');
-    assert.equal(config.fields[1].password, true);
+    assert.equal(config.fields[2].password, true);
     await saveInstallConfig(client, config);
     assert.equal(calls.length, 1);
     config.fields[0].value = '';
@@ -399,8 +665,8 @@ test('startup editor uses store labels and control types for the matching module
     }};
     const config = await loadInstallConfig(client, group, row, null, null, panel);
     assert.deepEqual(requests, [{path:'/zpk/config',params:{repoUrl:repoUrl + '?configuration_only=true',namespace:'team'}}]);
-    assert.deepEqual(config.fields.map(f=>[f.label,f.type,f.value]), [
-        ['超时时间','text','15'], ['权限','multiselect','read,write'], ['脚本','textarea','first\nsecond'], ['模式','select','blue'],
+    assert.deepEqual(config.fields.map(f=>[f.title,f.type,f.value]), [
+        ['超时时间','text','15'], ['权限','multiselect','read,write'], ['脚本','textarea','first\nsecond'], ['模式','select','blue'], ['LOCKED','text',''],
     ]);
     assert.equal(config.fields[0].unit,'秒');
     assert.equal(config.fields[0].description,'请求超时');
@@ -410,14 +676,57 @@ test('startup editor uses store labels and control types for the matching module
     config.fields[1].value = 'read,admin';
     await saveInstallConfig(client,config);
     assert.deepEqual(calls[1].body.at(-1),{op:'add',path:'/spec/installOptions/1/envkv/1/value',value:'read,admin'});
-    await loadInstallConfig(client, group, row, null, [row], panel);
-    assert.equal(requests.length,1);
+    const resources = await loadInstallConfig(client, group, row, null, [row], panel);
+    assert.deepEqual(resources.fields,[]);
+    assert.equal(requests.length,2);
+});
+
+test('editing unlocks visible inputs and preserves hidden values, replica counts and override paths', async () => {
+    const {row, group, client, calls, record} = installFixture();
+    record.spec.repoUrl = 'https://example.test/shop';
+    const option = record.spec.installOptions[1];
+    option.replicas = 3;
+    option.helmValues = {PORT:'8082', W7_RESOURCE_CPU:'3', EXTRA:'untouched'};
+    option.envkv.push({name:'MYSQL_RELEASE_NAME',value:'mysql'}, {name:'W7_RESOURCE_GPU',value:'1'});
+    const before = structuredClone(record);
+    const panel = {async get() {return {data:[{identifie:'seller-api', startParams:[
+        {name:'PORT'}, {name:'LOCKED',lock:true}, {name:'NEW',title:'新增参数',values_text:'default',lock:true},
+        {name:'W7_RESOURCE_CPU',type:'resource-cpu',lock:true},
+        {name:'W7_RESOURCE_GPU',type:'resource-gpu',hidden:true},
+        {name:'RAM',type:'resource-memory',lock:true},
+        {name:'HIDDEN',hidden:true,lock:true}, {name:'URL',values_text:'%DOMAIN_URL%'},
+    ]}]}; }};
+    const [{startup,resources}] = await loadInstallConfigs(client, group, [row], null, panel);
+    const fields = Object.fromEntries(startup.fields.map(f=>[f.name,f]));
+    assert.deepEqual(Object.keys(fields),['PORT','LOCKED','NEW']);
+    assert.equal(fields.PORT.value,'8082');
+    assert.equal(fields.NEW.value,'default');
+    assert.deepEqual(resources.fields.map(f=>[f.param,f.value]),[['W7_RESOURCE_CPU','1'],['RAM','']]);
+    await saveInstallConfig(client,[startup,resources]);
+    assert.equal(calls.length,1);
+    fields.PORT.value='9000';
+    fields.LOCKED.value='changed';
+    fields.NEW.value='custom';
+    resources.fields[0].value='0.5';
+    resources.fields[1].value='1024';
+    await saveInstallConfig(client,[startup,resources]);
+    assert.equal(calls.length,2);
+    const base='/spec/installOptions/1';
+    assert.deepEqual(calls[1].body.slice(2),[
+        {op:'replace',path:base+'/helmValues/PORT',value:'9000'},
+        {op:'test',path:base+'/envkv/3/name',value:'LOCKED'},
+        {op:'add',path:base+'/envkv/3/value',value:'changed'},
+        {op:'replace',path:base+'/helmValues/W7_RESOURCE_CPU',value:'1.5'},
+        {op:'add',path:base+'/envkv/-',value:{name:'NEW',value:'custom'}},
+        {op:'add',path:base+'/envkv/-',value:{name:'RAM',value:'3072'}},
+    ]);
+    assert.deepEqual(record,before);
 });
 
 test('startup config adds configuration_only inside repoUrl without changing the stored URL', async () => {
     const { row, group, client } = installFixture();
     const requests = [];
-    const panel = { async get(path, {params}) { requests.push(params); return {data:[]}; } };
+    const panel = { async get(path, {params}) { requests.push(params); return {data:[{identifie:'seller-api'}]}; } };
     for (const query of ['version=2', 'version=2&configuration_only=false', 'version=2&configuration_only=true']) {
         const zpkUrl = 'https://example.test/seller?' + query + '#module';
         group.spec.install = {zpkUrl};
@@ -429,14 +738,12 @@ test('startup config adds configuration_only inside repoUrl without changing the
     }
 });
 
-test('unavailable or ambiguous store definitions retain installed annotations and masked fields', async () => {
+test('unavailable or ambiguous store definitions never fall back to exposing installed values', async () => {
     const { row, group, client } = installFixture();
     group.spec.install = {zpkUrl:'https://example.test/seller'};
     const wrong = {identifie:'seller-api',startParams:[{name:'PASSWORD',hidden:true}]};
     for (const get of [async()=>{throw new Error('unavailable');}, async()=>({data:[wrong,wrong]})]) {
-        const config = await loadInstallConfig(client,group,row,null,null,{get});
-        assert.deepEqual(config.fields.map(f=>f.label),['端口','PASSWORD']);
-        assert.equal(config.fields[1].password,true);
+        await assert.rejects(loadInstallConfig(client,group,row,null,null,{get}), /unavailable|无法唯一匹配/);
     }
 });
 
@@ -534,7 +841,7 @@ test('runtime namespaces disambiguate same-name workloads without creating a loc
     assert.notEqual(rows[0].id, rows[1].id);
 });
 
-test('Helm child without panel labels edits its own Install option in both dialogs', async () => {
+test('Helm child without panel labels edits its own Install option in both tabs', async () => {
     const {row, group, record, client, calls} = installFixture();
     group.spec.identifie = record.spec.releaseName = 'w7-zpkv2';
     record.status.appGroup.name = group.metadata.name = 'team.w7-zpkv2';
@@ -662,11 +969,13 @@ async function overviewFixture(auth = {}) {
 
 test('group quota editor converts units and merges only edited Install limits, including explicit clears', async () => {
     const {group, client, record, calls} = installFixture();
-    record.spec.scheduling = {resourceLimits:{resources:{
+    const resources = {
         memory:'1024Mi', cpu:'1500m', 'egress-bandwidth':'50M', 'ingress-bandwidth':'50M', 'vendor.io/device':'2', pods:'3',
-    }}};
+    };
+    group.spec.scheduling.resourceLimits = {coveredResources:Object.keys(resources), resources};
+    record.spec.scheduling = {resourceLimits:{resources:{cpu:'6', memory:'8Gi'}}};
     const lifecycle = await loadLifecycle(client,group);
-    const fields = groupQuotaFields(group,lifecycle.quotaResources);
+    const fields = groupQuotaFields(group);
     const byKey = Object.fromEntries(fields.map(f=>[f.key,f]));
     assert.equal(byKey.memory.unit,'GB');
     assert.equal(byKey.memory.value,'1');
@@ -696,20 +1005,19 @@ test('one bandwidth input sets and clears both group quotas without changing oth
     const {group, client, calls} = installFixture();
     const lifecycle = await loadLifecycle(client,group);
     for (const [value, expected] of [['25','25M'],['','0'],['0','0']]) {
-        const fields = groupQuotaFields(group,lifecycle.quotaResources);
+        const fields = groupQuotaFields(group);
         fields.find(f=>f.name==='带宽').value=value;
         await saveGroupQuotas(client,lifecycle,fields);
         const resources = calls.at(-1).body.spec.scheduling.resourceLimits.resources;
         assert.deepEqual(resources,{'egress-bandwidth':expected,'ingress-bandwidth':expected});
-        const bandwidth = quotaSummary(group,resources).filter(q=>q.name==='带宽');
-        assert.deepEqual(bandwidth.map(q=>q.total), [expected==='0' ? null : 25e6]);
+        assert.equal(quotaSummary(group).find(q=>q.name==='带宽').total,100e6);
     }
 });
 
 test('invalid quota fields cannot issue a partial patch', async () => {
     const {group, client, calls} = installFixture();
     const lifecycle = await loadLifecycle(client,group);
-    const fields = groupQuotaFields(group, lifecycle.quotaResources);
+    const fields = groupQuotaFields(group);
     const values = {cpu:'0.0001',memory:'-1','nvidia.com/gpu':'1.2','egress-bandwidth':'0.0000001'};
     for (const field of fields) field.value=values[field.key];
     assert.equal(Object.keys(groupQuotaChanges(fields).errors).length,4);
@@ -753,6 +1061,12 @@ test('quota editing requires founder, edit permission and a verified target, inc
     await ctx.saveQuota();
     assert.deepEqual(patches[0].body.spec,{scheduling:{resourceLimits:{resources:{cpu:'5'}}}});
     assert.equal(ctx.editQuota,null);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ctx.quotaSummary[0].total,4);
+    assert.ok(ctx.lifecycleTimer);
+    group.spec.scheduling.resourceLimits.resources.cpu = '5000m';
+    await ctx.load();
+    assert.equal(ctx.quotaSummary[0].total,5);
 });
 
 function bootstrapFixture(group) {
@@ -765,7 +1079,7 @@ function bootstrapFixture(group) {
     };
 }
 
-test('BootstrapInstall controls total quotas and the switch without exposing module configuration', async () => {
+test('BootstrapInstall receives quota writes while the summary and editor use AppGroup limits', async () => {
     const {ctx, group, k8sproxy, patches} = await overviewFixture({'w7.cc/role':'founder'});
     const record = bootstrapFixture(group);
     const path = '/apis/addon.w7panel.com/v1alpha1/bootstrapinstalls/platform-store';
@@ -778,12 +1092,13 @@ test('BootstrapInstall controls total quotas and the switch without exposing mod
     assert.equal(ctx.canBatch('start'),true);
     assert.equal(ctx.canBatch('stop'),false);
     assert.equal(ctx.canEditQuota,true);
-    assert.equal(ctx.quotaSummary[0].total,2);
-    assert.equal(ctx.editQuota.fields[0].value,'2');
+    assert.equal(ctx.quotaSummary[0].total,4);
+    assert.equal(ctx.editQuota.fields[0].value,'4');
     await ctx.checkQuotas();
     ctx.editQuota.fields[0].value='';
     ctx.editQuota.fields.find(f=>f.name==='带宽').value='15';
     assert.equal(await ctx.saveQuota(),true);
+    await ctx.load();
     assert.deepEqual(patches,[{path,body:{
         metadata:{uid:'boot-id',resourceVersion:'33'},
         spec:{scheduling:{resourceLimits:{resources:{cpu:'0','egress-bandwidth':'15M','ingress-bandwidth':'15M'}}}},
@@ -804,7 +1119,7 @@ test('bootstrap default namespace, resolved release and CRD pruning are checked'
     assert.equal(target.enabled,false);
     client.patch = async () => undefined;
     await assert.rejects(setInstallEnabled(client,target,true),/未确认 BootstrapInstall 启停结果/);
-    const fields=groupQuotaFields(group,target.quotaResources);
+    const fields=groupQuotaFields(group);
     fields[0].value='3';
     client.patch = async (path,body,options) => {
         calls.push({path,options});
@@ -1043,7 +1358,7 @@ test('overview reuses the resolved AppGroup and preserves a dotted release name'
     assert.equal(requests.filter(path=>typeof path === 'string' && path.includes('/appgroups/')).length, 0);
 });
 
-test('read-only overview reads Install resources without coveredResources and keeps group-only limits', async () => {
+test('read-only overview ignores conflicting and additional Install quotas', async () => {
     const {ctx, group, k8sproxy} = await overviewFixture();
     const source = installFixture();
     group.metadata.annotations = source.group.metadata.annotations;
@@ -1061,51 +1376,102 @@ test('read-only overview reads Install resources without coveredResources and ke
     await ctx.load();
     assert.equal(ctx.canConfigure, false);
     assert.deepEqual(ctx.quotaSummary.map(q => [q.name, formatResource(q.key, q.total)]), [
-        ['CPU','2.5 核'], ['内存','1 GB'], ['GPU','2 个'], ['带宽','40 Mbps'], ['副本','5 个'],
+        ['CPU','4 核'], ['内存','8 GB'], ['GPU','—'], ['带宽','100 Mbps'],
     ]);
-    assert.equal(ctx.quotas[0].total, 2.5);
+    assert.equal(ctx.quotas[0].total, 4);
     assert.equal(ctx.quotas[0].used, 0.8);
     assert.equal(reads, 1);
 });
 
-test('explicit zero clears an Install limit even before AppGroup reconciliation', async () => {
+test('a pending Install clear cannot remove active AppGroup quotas or fill uncovered resources', async () => {
     const {group, row, client, record} = installFixture();
-    record.spec.scheduling = {resourceLimits:{resources:{cpu:'0m',memory:0,'ingress-bandwidth':'0','egress-bandwidth':0}}};
-    const lifecycle = await loadLifecycle(client,group);
-    assert.ok(quotaSummary(group,lifecycle.quotaResources).every(q=>q.total===null));
-    assert.ok(quotaRows(group,[row],lifecycle.quotaResources).every(q=>q.total===null));
-    assert.equal(quotaSummary(group)[0].total,4);
+    record.spec.scheduling = {resourceLimits:{resources:{cpu:'0m',memory:'2Gi'}}};
+    group.spec.scheduling.resourceLimits.coveredResources = ['cpu'];
+    const config = await loadInstallConfig(client,group,row,null,[row]);
+    assert.equal(config.quotas.find(q=>q.key==='cpu').total,4);
+    assert.equal(config.quotas.find(q=>q.key==='memory').total,null);
+    delete group.spec.scheduling;
+    const [item] = await loadInstallConfigs(client,group,[row]);
+    assert.ok(item.resources.quotas.every(q=>q.total===null));
 });
 
-test('resource dialog reads current Install quotas and rechecks them before saving', async () => {
-    const {ctx, group, app, k8sproxy, patches} = await overviewFixture();
+test('batch config uses AppGroup totals, rechecks them and still verifies the Install before saving', async () => {
+    const {ctx, group, app, k8sproxy, patches} = await overviewFixture({'w7.cc/role':'founder'});
     const source = installFixture();
     group.metadata.annotations = source.group.metadata.annotations;
     app.metadata.labels = {'w7panel.com/identifie':'seller-api'};
-    source.record.spec.scheduling = {resourceLimits:{resources:{cpu:'3'}}};
+    source.record.spec.scheduling = {resourceLimits:{resources:{cpu:'8'}}};
     const get = k8sproxy.get;
     k8sproxy.get = async path => path.endsWith('/installs/store-config') ? {data:structuredClone(source.record)} : get(path);
     ctx.editable = true;
     await ctx.load();
-    assert.equal(ctx.quotaSummary[0].total,3);
-    source.record.spec.scheduling.resourceLimits.resources.cpu = '2';
-    const config = await loadInstallConfig(k8sproxy,group,ctx.apps[0],null,ctx.apps);
+    ctx.openQuota();
+    assert.equal(ctx.quotaSummary[0].total,4);
+    assert.equal(ctx.editQuota.fields[0].value,'4');
+    const [{resources:config}] = await loadInstallConfigs(k8sproxy,group,ctx.apps);
     const cpu = config.fields.find(f=>f.key==='cpu');
-    assert.equal(cpu.total,2);
-    cpu.value='1.5';
+    assert.equal(cpu.total,4);
+    cpu.value='2.5';
     assert.equal(previewResource(cpu,ctx.apps[0]).error,'超额');
     await assert.rejects(saveInstallConfig(k8sproxy,config),/超额/);
-    cpu.value='1';
-    group.spec.scheduling.resourceLimits.resources.cpu = '2';
-    await ctx.checkQuotas(config);
+    cpu.value='1.5';
     source.record.spec.scheduling.resourceLimits.resources.cpu = '1';
-    await assert.rejects(ctx.checkQuotas(config),/配额或工作负载已变化/);
+    await ctx.checkQuotas([config]);
+    group.spec.scheduling.resourceLimits.resources.cpu = '2';
+    await assert.rejects(ctx.checkQuotas([config]),/配额或工作负载已变化/);
+    group.spec.scheduling.resourceLimits.resources.cpu = '4';
     k8sproxy.get = get;
-    await assert.rejects(ctx.checkQuotas(config),/配额或工作负载已变化/);
+    await assert.rejects(ctx.checkQuotas([config]),/配额或工作负载已变化/);
     assert.equal(patches.length,0);
 });
 
-test('both configuration dialogs require edit access and a verified Install regardless of enabled state', async () => {
+test('unlimited resource edits tolerate allocation changes and detect a newly applied quota', async () => {
+    const {ctx, group, app, k8sproxy} = await overviewFixture();
+    const source = installFixture();
+    delete group.spec.scheduling;
+    group.metadata.annotations = source.group.metadata.annotations;
+    app.metadata.labels = {'w7panel.com/identifie':'seller-api'};
+    const get = k8sproxy.get;
+    k8sproxy.get = async path => path.endsWith('/installs/store-config') ? {data:source.record} : get(path);
+    ctx.editable = true;
+    await ctx.load();
+    const [{resources}] = await loadInstallConfigs(k8sproxy,group,ctx.apps);
+    resources.fields[0].value = '10';
+    group.status.scheduling = {resources:{allocated:{cpu:'100'}}};
+    await ctx.checkQuotas([resources]);
+    group.spec.scheduling = {resourceLimits:{coveredResources:['cpu'],resources:{cpu:'2'}}};
+    await assert.rejects(ctx.checkQuotas([resources]),/配额或工作负载已变化/);
+});
+
+test('batch rechecks every edited workload even when a replacement has identical resource limits', async () => {
+    const {ctx, group, app, k8sproxy, patches} = await overviewFixture();
+    const source = batchFixture();
+    group.metadata.annotations = source.group.metadata.annotations;
+    group.spec.identifie = 'seller';
+    group.status.runtime.items.push({kind:'Deployment',name:'store',namespace:'team'});
+    app.metadata.labels = {'w7panel.com/identifie':'seller-api'};
+    const main = source.apps[0].app;
+    main.metadata.generation = 2;
+    const get = k8sproxy.get;
+    k8sproxy.get = async path => {
+        if (path.endsWith('/installs/store-config')) return {data:source.record};
+        if (path.endsWith('/deployments/store')) return {data:structuredClone(main)};
+        return get(path);
+    };
+    ctx.editable = true;
+    await ctx.load();
+    const configs = (await loadInstallConfigs(k8sproxy,group,ctx.apps)).map(item=>item.resources);
+    assert.equal(configs[1].resourceRow.name,'store');
+    await ctx.checkQuotas(configs);
+    main.metadata.generation++;
+    await assert.rejects(ctx.checkQuotas(configs), /工作负载已变化/);
+    main.metadata.generation--;
+    main.metadata.uid = 'replacement';
+    await assert.rejects(ctx.checkQuotas(configs), /工作负载已变化/);
+    assert.equal(patches.length,0);
+});
+
+test('batch configuration requires edit access and a verified Install regardless of enabled state', async () => {
     const {ctx, group, k8sproxy} = await overviewFixture();
     const source = installFixture();
     group.metadata.annotations = source.group.metadata.annotations;
@@ -1117,16 +1483,13 @@ test('both configuration dialogs require edit access and a verified Install rega
         source.record.spec.enabled = enabled;
         await ctx.load();
         assert.equal(ctx.canConfigure, true);
-        for (const resources of [false, true]) {
-            ctx.configure(ctx.apps[0], resources);
-            assert.deepEqual(ctx.config, {record:ctx.apps[0], resources});
-            ctx.config = null;
-        }
+        ctx.configure();
+        assert.equal(ctx.config, true);
+        ctx.config = null;
     }
     ctx.editable = false;
     assert.equal(ctx.canConfigure, false);
-    ctx.configure(ctx.apps[0]);
-    ctx.configure(ctx.apps[0], true);
+    ctx.configure();
     assert.equal(ctx.config, null);
 });
 
@@ -1339,8 +1702,7 @@ for (const scenario of ['forbidden', 'missing reference', 'UID mismatch', 'inval
             assert.equal(ctx.canConfigure,false);
             assert.deepEqual(ctx.quotaSummary,quotaSummary(group));
             ctx.config = null;
-            ctx.configure(ctx.apps[0]);
-            ctx.configure(ctx.apps[0],true);
+            ctx.configure();
             assert.equal(ctx.config,null);
             for (const action of ['start','stop']) {
                 assert.equal(ctx.canBatch(action),false);
@@ -1378,4 +1740,224 @@ test('legacy default Install without a receipt requires a verified source UID', 
     assert.equal((await loadLifecycle(client, group))?.name, 'legacy.v2');
     record.metadata.name = 'other';
     assert.equal(await loadLifecycle(client, group), null);
+});
+
+test('batch capture round-trips domain groups, native storage and device parameters in one guarded patch', async () => {
+    const {group, apps, record, client, calls} = batchFixture();
+    const [root] = record.spec.installOptions;
+    record.spec.ingressHost = 'shop.example.com';
+    record.spec.ingressForceHttps = true;
+    root.domainGroups = [
+        {param:'DOMAIN_URL', host:'shop.example.com', autoSSL:true},
+        {param:'DOMAIN_URL_2', host:'api.example.com', dnsProfileId:'existing'},
+    ];
+    root.pvcname = 'disk-a';
+    root.volumesMounts = [{name:'data', mountPath:'/data', subPath:'original', readOnly:true}];
+    root.envkv.push({name:'DOMAIN_URL', value:'shop.example.com'}, {name:'PVC_NAME', value:'disk-a'},
+        {name:'SIZE', value:'512Mi'}, {name:'CLASS', value:'local'}, {name:'MODE', value:'ReadWriteOnce'});
+    root.helmValues = {CLASS:'fast'};
+    const before = structuredClone(record);
+    const panel = {async get() { return {data:[{identifie:'seller', requirePvc:true, requireDomain:true,
+        ingress:root.domainGroups.map(g => ({domainParam:g.param, routes:[{}]})), startParams:[
+            {name:'SIZE',values_text:'%STORAGE_SIZE%',lock:true}, {name:'CLASS',values_text:'%STORAGE_CLASS_NAME%',lock:true},
+            {name:'MODE',values_text:'%STORAGE_RW_MODE%'}, {name:'PVC_NAME',values_text:'%PVC_NAME%'},
+        ]}]}; }};
+    const items = await loadInstallConfigs(client, group, apps, null, panel);
+    const params = bindInstalledModules(items);
+    const [module] = params.modules;
+    const [option] = structuredClone(params.installOptions);
+    assert.equal(module.requirePvc, true);
+    assert.equal(option.domainGroups[0].host, 'shop.example.com');
+    assert.equal(option.domainGroups[1].dnsProfileId, 'existing');
+    assert.equal(option.pvcname, 'disk-a');
+    assert.ok(!module.startParams.some(p => p.name === 'PVC_NAME' || p.name === 'DOMAIN_URL'));
+    assert.equal(module.startParams.find(p => p.name === 'SIZE').values_text, '%STORAGE_SIZE%');
+    const env = Object.fromEntries(option.envKv.map(entry => [entry.name, entry]));
+    assert.equal(env.SIZE.value, '0.5Gi');
+    assert.equal(env.CLASS.value, 'fast');
+    option.volumesMounts = structuredClone(module.volumesMounts);
+    assert.deepEqual(installChanges(capturedConfigs(items, [option])), []);
+    option.domainGroups[0].host = 'new.example.com';
+    option.domainGroups[0].autoSSL = false;
+    option.pvcname = 'disk-b';
+    option.volumesMounts[0].subPath = 'new-path';
+    env.SIZE.value = '0Gi';
+    await assert.rejects(saveInstallConfig(client, capturedConfigs(items, [option])), /存储大小/);
+    env.SIZE.value = '8Gi';
+    env.CLASS.value = 'slow';
+    env.MODE.value = 'ReadWriteMany';
+    await saveInstallConfig(client, capturedConfigs(items, [option]));
+    assert.equal(calls.length, 2);
+    const changes = Object.fromEntries(calls[1].body.filter(p => p.op !== 'test').map(p => [p.path, p.value]));
+    const base = '/spec/installOptions/0';
+    assert.deepEqual(changes, {
+        '/spec/ingressHost':'new.example.com', '/spec/ingressForceHttps':false,
+        [base+'/domainGroups']:[{param:'DOMAIN_URL',host:'new.example.com',autoSSL:false,dnsProfileId:''}, root.domainGroups[1]],
+        [base+'/pvcname']:'disk-b', [base+'/volumesMounts/0/subPath']:'new-path',
+        [base+'/envkv/2/value']:'new.example.com', [base+'/envkv/3/value']:'disk-b',
+        [base+'/envkv/4/value']:'8Gi', [base+'/helmValues/CLASS']:'slow', [base+'/envkv/6/value']:'ReadWriteMany',
+    });
+    assert.deepEqual(record, before);
+});
+
+test('editing an inherited child domain leaves the root host and other modules untouched', async () => {
+    const {group, apps, record, client, calls} = batchFixture();
+    record.spec.ingressHost = 'main.example.com';
+    record.spec.ingressForceHttps = true;
+    const child = record.spec.installOptions[1];
+    delete child.domainGroups;
+    child.envkv.push({name:'CLAIM',value:'current'});
+    const panel = {async get() {return {data:[{identifie:'seller-api', requireDomain:true, startParams:[
+        {name:'CLAIM', values_text:'%PVC_NAME%',lock:true}, {name:'HIDDEN_SIZE',values_text:'%STORAGE_SIZE%',hidden:true},
+        {name:'STORAGE_CLASS_NAME',module_name:'mysql'},
+    ]}]}; }};
+    const items = await loadInstallConfigs(client, group, apps.reverse(), null, panel);
+    const params = bindInstalledModules(items);
+    const [module] = params.modules;
+    assert.equal(params.installOptions[0].domainGroups[0].host, 'main.example.com');
+    assert.deepEqual(module.startParams.filter(f=>f.values_text).map(f=>f.name), ['CLAIM','STORAGE_CLASS_NAME']);
+    const [option] = structuredClone(params.installOptions);
+    option.domainGroups[0].host = 'child.example.com';
+    option.envKv.find(e=>e.name === 'CLAIM').value = 'changed';
+    await saveInstallConfig(client, capturedConfigs(items, [option]));
+    const patch = calls[1].body.slice(2);
+    assert.ok(patch.every(p=>p.path.startsWith('/spec/installOptions/1/')));
+    assert.equal(patch.find(p=>p.path.endsWith('/domainGroups')).value[0].host,'child.example.com');
+    assert.equal(patch.find(p=>p.path.endsWith('/value')).value,'changed');
+});
+
+test('legacy domain rules and existing storage survive an unrelated startup edit', async () => {
+    const {group, apps, record, client, calls} = batchFixture();
+    record.spec.ingressSeletorName = 'public';
+    const [root] = record.spec.installOptions;
+    root.envkv.push({name:'SITE_URL', value:'https://shop.example.com'});
+    root.pvcname = 'disk';
+    const panel = {async get() {return {data:[{identifie:'seller', requireDomain:true,
+        ingress:[{name:'private'}, {name:'public'}], startParams:[{name:'PORT'},{name:'SITE_URL',values_text:'%DOMAIN_URL%'}]}]}; }};
+    const items = await loadInstallConfigs(client, group, apps, null, panel);
+    const params = bindInstalledModules(items);
+    const [option] = structuredClone(params.installOptions);
+    assert.equal(params.ingressSeletorName, 'public');
+    assert.equal(option.domainGroups[0].host, 'shop.example.com');
+    assert.equal(option.domainGroups[0].autoSSL, true);
+    option.envKv.find(e=>e.name==='PORT').value = '8070';
+    await saveInstallConfig(client,capturedConfigs(items, [option], params));
+    assert.deepEqual(calls[1].body.slice(2), [
+        {op:'test',path:'/spec/installOptions/0/envkv/0/name',value:'PORT'},
+        {op:'add',path:'/spec/installOptions/0/envkv/0/value',value:'8070'},
+    ]);
+    const changes = installChanges(capturedConfigs(items, [option], {ingressSeletorName:'private'}));
+    assert.ok(changes.some(c=>c.name==='/spec/ingressSeletorName' && c.value==='private'));
+});
+
+test('batch preserves native parameter types, external references and schema metadata without exposing raw env', async () => {
+    const {group, apps, client, record} = batchFixture();
+    record.spec.installOptions[0].envkv.push({name:'PRIVATE',value:'secret'}, {name:'INTERNAL',value:'internal'},
+        {name:'EXTERNAL',value:'127.0.0.1'}, {name:'DISK',value:'volume'});
+    const snapshot = await readInstall(client,group);
+    const schema = {
+        identifie:'seller', isConsole:true, deployItems:[{deployItemId:'first',siteUrl:'https://shop.example.com'}],
+        startParams:[
+            {name:'EXTERNAL',module_name:'db',hidden:false,lock:true,values_text:'%HOST%'},
+            {name:'DISK',type:'pvc',required:true,lock:true},
+            {name:'INTERNAL',hidden:true}, {name:'DB_RELEASE_NAME',hidden:false},
+            {name:'CHOICE',type:'select',options:['one','two'],allowClear:false,description:'选项'},
+        ],
+    };
+    const items = matchInstallConfigs({...snapshot,modules:[schema]},group,apps);
+    const {modules,installOptions} = bindInstalledModules(items);
+    const [root, child] = modules;
+    assert.match(child.error, /无法唯一匹配/);
+    assert.equal(installOptions.length,1);
+    assert.deepEqual(root.deployItems,schema.deployItems);
+    assert.deepEqual(root.startParams.map(p=>p.name),['EXTERNAL','DISK','CHOICE','W7_RESOURCE_CPU']);
+    assert.equal(root.startParams[0].module_name,'db');
+    assert.equal(root.startParams[1].type,'pvc');
+    assert.equal(root.startParams[2].allowClear,false);
+    assert.deepEqual(root.startParams[2].options,['one','two']);
+    assert.equal(installOptions[0].envKv[0].value,'127.0.0.1');
+    assert.ok(!JSON.stringify(installOptions).includes('secret'));
+    for (const invalid of [undefined, [], [schema,schema], [{identifie:'seller',startParams:'bad'}]]) {
+        const unavailable = matchInstallConfigs({...snapshot,modules:invalid},group,apps);
+        assert.deepEqual(bindInstalledModules(unavailable).installOptions,[]);
+    }
+});
+
+test('editing one legacy mount uses preSubPath for every sibling and explicit mounts take precedence', async () => {
+    const {group, apps, client, record, calls} = batchFixture();
+    const [option] = record.spec.installOptions;
+    option.pvcname = 'disk';
+    option.preSubPath = {'/data':'active', '/logs':'old'};
+    const volumesMounts = [{name:'data',mountPath:'/data',subPath:'default'}, {name:'logs',mountPath:'/logs'}];
+    const modules = [{identifie:'seller',requirePvc:true,volumesMounts}];
+    const items = matchInstallConfigs({...await readInstall(client,group),modules},group,apps);
+    const binding = bindInstalledModules(items);
+    const [captured] = structuredClone(binding.installOptions);
+    captured.volumesMounts = structuredClone(binding.modules[0].volumesMounts);
+    assert.deepEqual(captured.volumesMounts.map(m=>m.subPath),['active','old']);
+    captured.volumesMounts[1].subPath = 'new';
+    await saveInstallConfig(client,capturedConfigs(items,[captured]));
+    assert.deepEqual(calls[1].body.slice(2),[{op:'add',path:'/spec/installOptions/0/volumesMounts',
+        value:[{...volumesMounts[0],subPath:'active'},{...volumesMounts[1],subPath:'new'}]}]);
+    assert.equal(volumesMounts[0].subPath,'default');
+    option.volumesMounts = [{...volumesMounts[0],subPath:''}];
+    const explicit = matchInstallConfigs({...await readInstall(client,group),modules},group,apps);
+    assert.equal(bindInstalledModules(explicit).modules[0].volumesMounts[0].subPath,'');
+});
+
+test('multiple limits of the same kind count unchanged fields and subtract current usage only once', async () => {
+    const {group, apps, client, record, calls} = batchFixture();
+    const [root] = record.spec.installOptions;
+    root.envkv = [{name:'APP_CPU',value:'1'},{name:'PROXY_CPU',value:'1'}];
+    const modules = [{identifie:'seller',startParams:[
+        {name:'APP_CPU',type:'resource-cpu',title:'主进程'},
+        {name:'PROXY_CPU',type:'resource-cpu',title:'代理'},
+    ]}];
+    const items = matchInstallConfigs({...await readInstall(client,group),modules},group,apps);
+    const {installOptions} = bindInstalledModules(items);
+    const [app, proxy] = installOptions[0].envKv;
+    assert.deepEqual([app.value,proxy.value],['0.5','0.5']);
+    app.value = '0.75';
+    const configs = () => capturedConfigs(items,installOptions);
+    assert.deepEqual(installChanges(configs()).map(c=>c.error),['超额']);
+    proxy.value = '0.4';
+    assert.deepEqual(installChanges(configs()).map(c=>c.error),['超额','超额']);
+    proxy.value = '0.25';
+    await saveInstallConfig(client,configs());
+    assert.deepEqual(calls[1].body.filter(p=>p.op==='add').map(p=>p.value),['1.5','0.5']);
+});
+
+test('document shows referenced storage and domain but never patches them or the source module', async () => {
+    const {group, apps, client, record, calls} = batchFixture();
+    const child = record.spec.installOptions[1];
+    delete child.domainGroups;
+    child.envkv = [
+        {name:'persistence.storageClass',value:'disk-default'}, {name:'persistence.size',value:'2Gi'},
+        {name:'domainURL',value:'shop.example.com'}, {name:'PORT',value:'8080'},
+        {name:'W7_RESOURCE_CPU',value:'1'},
+    ];
+    child.helmValues = {'persistence.size':'4Gi'};
+    const modules = [{identifie:'seller'}, {identifie:'seller-api',startParams:[
+        {name:'persistence.storageClass',values_text:'%STORAGE_CLASS_NAME%',module_name:'seller',lock:true},
+        {name:'persistence.size',values_text:'%STORAGE_SIZE%',module_name:'seller',lock:true},
+        {name:'domainURL',values_text:'%DOMAIN_SSL_URL%',module_name:'seller'},
+        {name:'PORT',lock:true}, {name:'W7_RESOURCE_CPU',type:'resource-cpu',module_name:'seller'},
+        {name:'HIDDEN',hidden:true,module_name:'seller'}, {name:'APP_RELEASE_NAME',module_name:'seller'},
+    ]}];
+    const items = matchInstallConfigs({...await readInstall(client,group),modules},group,apps);
+    const binding = bindInstalledModules(items);
+    const [root, doc] = binding.installOptions;
+    assert.deepEqual(doc.envKv.map(e=>e.name),['persistence.storageClass','persistence.size','domainURL','PORT','W7_RESOURCE_CPU']);
+    assert.deepEqual(doc.envKv.slice(0,3).map(e=>e.value),['disk-default','4Gi','shop.example.com']);
+    assert.equal(binding.modules[1].requireDomain,false);
+    assert.equal(doc.domainGroups.length,0);
+    for (const entry of doc.envKv) if (entry.name !== 'PORT') entry.value = '';
+    const configs = () => capturedConfigs(items,[root,doc]);
+    assert.deepEqual(installChanges(configs()),[]);
+    doc.envKv[3].value = '9090';
+    await saveInstallConfig(client,configs());
+    assert.deepEqual(calls[1].body.slice(2),[
+        {op:'test',path:'/spec/installOptions/1/envkv/3/name',value:'PORT'},
+        {op:'add',path:'/spec/installOptions/1/envkv/3/value',value:'9090'},
+    ]);
 });

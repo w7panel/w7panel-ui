@@ -271,11 +271,14 @@ function installForm(panelApi, k8sproxy) {
  const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
  const methods = part('async init(reinstall = false){', 'getToken(){')
   + part('async rebuild(){', 'testInstallStatus(){')
-  + part('async getInfo(reinstall = false){', 'goBackList(){')
-  + part('buildInstallParams(){', 'scheduleCRDPreview(){');
+  + part('createModuleForms(modules){', 'goBackList(){')
+  + part('syncInheritedDomainGroups(){', 'validateDomainGroups(activeOnly=false){')
+  + part('async getStorageClasses(){', 'getStorage(selectedName){')
+  + part('buildConfigDraft(){', 'scheduleCRDPreview(){');
  const noop = () => {};
  const state = vm.runInNewContext('({'+methods+'})', {
   ...require('../src/utils/appgroup.ts'), panelApi, k8sproxy, clearInterval,
+  ...require('../src/utils/app-install-params.ts'),
   createDomainGroups:()=>[], syncDefaultDomainGroups:noop, isResourceParam:()=>false,
   domainGroupEnvs:()=>[], window:{location:{origin:'https://panel.test'}},
  });

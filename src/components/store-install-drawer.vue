@@ -1,9 +1,14 @@
 <template>
     <div>
-        <a-drawer :width="1000" :visible="visible" :mask-closable="false" @cancel="closeDrawer()" @open="init()" unmountOnClose :footer="false" :popup-container="$popupContainer">
-            <template #title>{{ installParams.mode === 'capture' ? '配置应用' : '安装应用' }}</template>
+        <a-drawer :width="width" :visible="visible" :mask-closable="false"
+            :closable="!saving" :esc-to-close="!saving" @cancel="closeDrawer()" @open="init()"
+            unmountOnClose :footer="!!$slots.footer" :popup-container="$popupContainer">
+            <template #title>{{ title || (installParams.mode === 'capture' ? '配置应用' : '安装应用') }}</template>
+            <template v-if="$slots.footer" #footer><slot name="footer" :submit="submitCapture" /></template>
             <store-install
                 v-if="zpkUrl"
+                ref="installer" :validation="validation" :disabled="saving || disabled"
+                @capture-change="$emit('capture-change', $event)"
                 :is_component="true"
                 :path_identifie="zpkUrl"
                 :release_name="installParams.releaseName || installParams.releasename || ''"
@@ -15,6 +20,7 @@
                 @configured="configured"
                 @close="closeDrawer"
             />
+            <slot v-else name="placeholder" />
         </a-drawer>
         
         <template v-for="(value,key) in idObj" :key="key">
@@ -30,6 +36,11 @@ import installDrawer from '@/views/app/store/install-drawer.vue';
 export default {
     props: {
         show: Boolean,
+        title: String,
+        width: { type: [Number, String], default: 1000 },
+        validation: Map,
+        saving: Boolean,
+        disabled: Boolean,
         path: {
             type: String,
             default: '',
@@ -48,9 +59,12 @@ export default {
         }
     },
     watch:{
-        show(v){
-            this.visible = v;
-            v && this.init();
+        show: {
+            immediate: true,
+            handler(v){
+                this.visible = v;
+                if (v) this.init();
+            },
         },
         path(){
             this.visible && this.init();
@@ -82,8 +96,14 @@ export default {
             }
             return value;
         },
+        submitCapture(){
+            if (this.installParams.mode === 'capture' && !this.saving && !this.disabled) {
+                return this.$refs.installer?.submitCapture();
+            }
+        },
         closeDrawer(){
-            this.visible = false;
+            if (this.saving) return;
+            if (!this.$slots.footer) this.visible = false;
             this.$emit('close');
         },
         installed(moduleName){
