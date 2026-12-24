@@ -241,10 +241,14 @@
             </div>
         </div>
         <!-- 添加修改域名 -->
-        <a-drawer :width="700" :visible="domainForm.show" @ok="submitDomainForm" @cancel="domainForm.show=false;" unmountOnClose :popup-container="$popupContainer">
+        <a-drawer :width="700" :visible="domainForm.show" :ok-button-props="{ disabled: domainForm.initializing }"
+            @ok="submitDomainForm" @cancel="domainForm.show=false;" unmountOnClose :popup-container="$popupContainer">
             <template #title>{{domainForm.title}}</template>
-            
-            <a-spin :loading="domainForm.loading" style="width:100%;">
+
+            <div v-if="domainForm.initializing" class="df jc-c padding-20" role="status">
+                <a-spin tip="正在加载域名配置" />
+            </div>
+            <a-spin v-else :loading="!domainForm.name && domainForm.loading" style="width:100%;">
                 <a-form :model="domainForm" ref="domainForm" :rules="rules" validate-trigger="blur" auto-label-width class="padding-20" >
                     <a-form-item v-if="!domainForm.name" label="">
                         <a-radio-group v-model="domainForm.originType" @change="chengeFormOriginType">
@@ -304,7 +308,10 @@
                     </a-form-item>
                     <a-form-item label="域名" style="margin-bottom:0;" field="domain">
                         <div class="fc df df-c">
-                            <a-input v-model="domainForm.domain" :disabled="whiteList.length && (domainForm.whiteDomain==-1||whiteList[domainForm.whiteDomain].prefixRandom)" placeholder="请输入域名" size="large" :spellcheck="false" >
+                            <domain-template-input v-if="formTemplate" v-model="domainForm.domain"
+                                :pattern="formTemplate" :white-list="whiteList" size="large"
+                                :https="domainForm.auto_ssl || domainForm.isPassthrough" />
+                            <a-input v-else v-model="domainForm.domain" :disabled="whiteList.length && (domainForm.whiteDomain==-1||whiteList[domainForm.whiteDomain].prefixRandom)" placeholder="请输入域名" size="large" :spellcheck="false" >
                                 <template #prepend>{{domainForm.auto_ssl || (domainForm.name && dataList.some(item=>item.metadata.name===domainForm.name && isPassthroughIngress(item)))?'https://':'http://'}}</template>
                                 
                                 <template v-if="whiteList.length && domainForm.whiteDomain!=-1" #append>
@@ -314,7 +321,7 @@
                                 </template>
 
                             </a-input>
-                            <span v-if="whiteList.length && domainForm.whiteDomain==-1" class="mt-10">
+                            <span v-if="!formTemplate && whiteList.length && domainForm.whiteDomain==-1" class="mt-10">
                                 <span class="c-red">当前域名不符合管理员设置的域名白名单规则，是否需要更改？ </span>
                                 <span class="c-blue cursor ml-10" @click="domainForm.domain='';domainForm.whiteDomain=0;whiteList[domainForm.whiteDomain].prefixRandom?domainForm.domain=createShortUuid():null;">更改</span>
                             </span>
@@ -550,18 +557,20 @@
             </a-form>
         </a-drawer>
         <!-- 卡片添加域名 -->
-        <a-modal v-model:visible="formcard.show" :title="formcard.title" @ok="formCardSubmit" @cancel="formcard.show=false;" width="600px" :popup-container="$popupContainer">
+        <a-modal :visible="formcard.show" :title="formcard.title" @ok="formCardSubmit" @cancel="formcard.show=false;" width="600px" :popup-container="$popupContainer">
             <a-form :model="formcard" auto-label-width>
                 <a-form-item label="域名">
                     <div class="df df-c" style="flex:1;">
-                        <a-input v-model="formcard.domain" :disabled="whiteList.length && (formcard.whiteDomain==-1||whiteList[formcard.whiteDomain].prefixRandom)" placeholder="请输入" :spellcheck="false">
+                        <domain-template-input v-if="groupTemplate" v-model="formcard.domain"
+                            :pattern="groupTemplate" :white-list="whiteList" :https="formcard.auto_ssl" />
+                        <a-input v-else v-model="formcard.domain" :disabled="whiteList.length && (formcard.whiteDomain==-1||whiteList[formcard.whiteDomain].prefixRandom)" placeholder="请输入" :spellcheck="false">
                             <template v-if="whiteList.length && formcard.whiteDomain!=-1" #append>
                                 <a-select v-model="formcard.whiteDomain" @change="whiteList[formcard.whiteDomain].prefixRandom?formcard.domain=createShortUuid():null;">
                                     <a-option v-for="(wd,wdid) in whiteList" :key="wdid" :label="'.'+wd.domain" :value="wdid"></a-option>
                                 </a-select>
                             </template>
                         </a-input>
-                        <span v-if="whiteList.length && formcard.whiteDomain==-1" class="mt-10">
+                        <span v-if="!groupTemplate && whiteList.length && formcard.whiteDomain==-1" class="mt-10">
                             <span class="c-red">当前域名不符合管理员设置的域名白名单规则，是否需要更改？ </span>
                             <span class="c-blue cursor ml-10" @click="formcard.domain='';formcard.whiteDomain=0;whiteList[formcard.whiteDomain].prefixRandom?formcard.domain=createShortUuid():null;">更改</span>
                         </span>
@@ -588,6 +597,7 @@
             ref="grayrelease"
             :namespace="namespaceActive"
             :group-name="groupIdentity?.groupName"
+            :validate-service="validateRouteService"
             :show="grayRelease.show"
             :appList="serviceList"
             :appPorts="appPorts"
@@ -598,10 +608,12 @@
             @cancel="v=>{grayRelease.show=false;v?getList():null;}"
         ></domain-gray-release>
         <!-- 绑定域名 -->
-        <a-drawer v-model:visible="bindDomain.show" title="绑定域名" @ok="bindSubmit" @cancel="bindDomain.show=false;" width="700px">
+        <a-drawer :visible="bindDomain.show" title="绑定域名" @ok="bindSubmit" @cancel="bindDomain.show=false;" width="700px">
             <div class="padding-20 df df-c">
-                <div v-for="(item,index) in bindDomain.list" :key="index" class="df ai-c mb-10">
-                    <a-input v-model="item.host" placeholder="请输入域名" class="fc">
+                <div v-for="(item,index) in bindDomain.list" :key="item.name" class="df ai-c mb-10">
+                    <domain-template-input v-if="bindDomain.templates?.length" v-model="item.host"
+                        :pattern="bindDomain.templates[0]" :white-list="whiteList" :https="item.autoSsl || item.tlsRoute==='passthrough'" />
+                    <a-input v-else v-model="item.host" placeholder="请输入域名" class="fc">
                         <template #prepend>{{item.autoSsl?'https://':'http://'}}</template>
                     </a-input>
                     <wildcard-auto-ssl v-model="item.autoSsl" v-model:profile-id="item.dnsProfileId" v-model:auto-resolve="item.autoResolve" :host="item.host" :namespace="namespaceActive" class="ml-10" />
@@ -622,6 +634,8 @@ import { k8sproxy, panelApi } from '@/utils/api';
 import { listRvProxyIngresses, matchesRvProxyRegistry, rvProxyPath } from '@/api/rvproxy';
 
 import axios from 'axios'
+import domainTemplateInput from '@/components/domain-template-input.vue';
+import { domainTemplateError } from '@/utils/domain-template';
 import domainStrategy from '@/components/domain-strategy.vue'
 import { useNamespaceStore, useLoadingStore } from '@/store'
 import yamlDrawer from '@/components/yaml-drawer.vue';
@@ -741,6 +755,7 @@ export default {
         };
     },
     components: {
+        domainTemplateInput,
         domainStrategy,
         gatewayPluginConfig,
         yamlDrawer,
@@ -761,19 +776,34 @@ export default {
         this.testFileCache();
     },
     watch:{
+        formTemplate(value, oldValue){
+            if(this.domainForm.show && !this.domainForm.initializing && !this.domainForm.name && value !== oldValue){
+                this.resetDomainInput();
+            }
+        },
         appList(){
             this.getTitleByName();
             this.getAppPorts();
         },
     },
     computed:{
+        groupTemplate(){
+            return this.groupData?.spec?.network?.domainTemplate || '';
+        },
+        formTemplate(){
+            if(this.domainForm.name) return this.ingressTemplates(this.domainForm.name)[0] || '';
+            if(this.domainForm.originType !== 2) return '';
+            return this.serviceTemplate(this.domainForm.app, this.domainForm.appgroup);
+        },
         formCardFullHost(){
+            if(this.groupTemplate) return this.formcard.domain;
             const domain = String(this.formcard.domain || '').replace(/\.$/, '');
             const suffix = this.whiteList?.length && this.formcard.whiteDomain !== -1
                 ? this.whiteList[this.formcard.whiteDomain]?.domain : '';
             return suffix ? `${domain}.${suffix}` : domain;
         },
         domainFormFullHost(){
+            if(this.formTemplate) return this.domainForm.domain;
             const domain = String(this.domainForm.domain || '').replace(/\.$/, '');
             const suffix = this.whiteList?.length && this.domainForm.whiteDomain !== -1
                 ? this.whiteList[this.domainForm.whiteDomain]?.domain : '';
@@ -811,6 +841,56 @@ export default {
         },
     },
     methods: {
+        serviceTemplate(service, selectedGroup){
+            if(!this.inRvproxy) return this.groupTemplate;
+            const group = selectedGroup || this.serviceGroup(service);
+            return this.allGroup?.find(item=>item.name===group)?.domainTemplate || '';
+        },
+        serviceGroup(name){
+            return this.allGroup?.find(group=>this.allAppList[group.name]?.some(svc=>
+                svc.name===name && svc.namespace===this.namespaceActive))?.name;
+        },
+        // A host change also reaches the paths and canary rules attached to it.
+        ingressTemplates(name){
+            const templates = new Set();
+            for(const ingress of this.dataList){
+                const meta = ingress.metadata;
+                if(meta.name !== name && meta.labels?.parents !== name) continue;
+                if(meta.labels?.['w7.cc/zhida']==='true') continue;
+                for(const path of ingress.spec?.rules?.[0]?.http?.paths || []){
+                    const svc = path.backend?.service?.name;
+                    const template = svc && this.serviceTemplate(svc);
+                    if(template) templates.add(template);
+                }
+            }
+            return [...templates];
+        },
+        checkDomainTemplates(host, templates, whiteList = []){
+            for(const template of templates){
+                if(!template) continue;
+                const error = domainTemplateError(template, host, whiteList);
+                if(error){
+                    this.$message.warning(error);
+                    return false;
+                }
+            }
+            return true;
+        },
+        validateRouteService(source, app, group){
+            const template = this.serviceTemplate(app, group);
+            if(!template) return true;
+            const parent = source?.metadata.labels?.parents || source?.metadata.name;
+            const aliases = this.list.find(row=>row.name===parent)?.children || [];
+            return [source?.spec?.rules?.[0]?.host, ...aliases.map(child=>child.host)]
+                .every(host=>this.checkDomainTemplates(host, [template]));
+        },
+        resetDomainInput(){
+            const form = this.domainForm;
+            form.domain = !this.formTemplate && this.whiteList[0]?.prefixRandom ? this.createShortUuid() : '';
+            form.whiteDomain = 0;
+            form.dnsProfileId = '';
+            form.autoResolve = false;
+        },
         isPassthroughIngress(item){
             return item.metadata?.annotations?.[TLS_ROUTE] === 'passthrough';
         },
@@ -898,8 +978,12 @@ export default {
                 form.zdApp = this.currentDirectApp.name;
             }
         },
-        openBind(row){
+        async openBind(row){
+            const templates = this.ingressTemplates(row.name);
+            if(templates.length && !await this.getWhiteList()) return;
             this.bindDomain = {
+                templates,
+                original: new Map(row.children.map(child=>[child.name, child.host])),
                 show: true,
                 parent: row.name,
                 autoSsl: row.is_auto_ssl,
@@ -909,8 +993,12 @@ export default {
         },
         async bindSubmit(){
             
-            let children = this.bindDomain.list;
-            children = children.filter(i=>i.host);
+            const {list, templates, original} = this.bindDomain;
+            if(templates.length && !this.whiteListReady) return;
+            for(const child of list){
+                if(original.get(child.name) !== child.host && !this.checkDomainTemplates(child.host, templates, this.whiteList)) return;
+            }
+            const children = list.filter(i=>i.host).map(child=>({...child}));
             try {
                 for(const child of children){
                     if(child.autoSsl && child.host.startsWith('*.')){
@@ -925,7 +1013,7 @@ export default {
             }catch(error){ this.$message.error(error.message || 'DNS 授权失败'); return; }
             const resolutions = children.filter(child=>child.autoResolve).map(child=>({host:child.host, profileId:child.dnsProfileId}));
             children.forEach(child=>delete child.autoResolve);
-            k8sproxy.patch("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.bindDomain.parent,[{
+            return k8sproxy.patch("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.bindDomain.parent,[{
                 op: 'replace',
                 path: '/metadata/annotations/w7.cc~1child-hosts',
                 value: JSON.stringify(children)
@@ -1014,20 +1102,23 @@ export default {
                 );
                 const chineseName = item.metadata.annotations?.title || workload?.title || '';
                 return {
-                    name,
+                    name, namespace,
                     title: chineseName && chineseName!=name ? `${chineseName}（${name}）` : name,
                     label: chineseName && chineseName!=name ? `${name}（${chineseName}）` : name,
                     ports: (item.spec?.ports || []).filter(port=>(port.protocol || 'TCP')==='TCP').map(port=>String(port.port)),
                 };
             }).filter(item=>item.ports.length);
         },
-        async getWhiteList(){
+        async getWhiteList(isCurrent = () => true){
             this.whiteListReady = false;
             try {
-                this.whiteList = await loadDomainWhiteList();
+                const list = await loadDomainWhiteList();
+                if(!isCurrent()) return false;
+                this.whiteList = list;
                 this.whiteListReady = true;
                 return true;
             } catch {
+                if(!isCurrent()) return false;
                 this.whiteList = [];
                 this.$message.error('域名白名单加载失败，请重试');
                 return false;
@@ -1051,10 +1142,12 @@ export default {
                 }
                 this.grayRelease.multiple = true;
                 // this.grayRelease.show = true;
-                this.$nextTick(()=>{
-                    this.$refs.grayrelease.multipleAsync();
-                    this.multipleGrayreleaseShow = false;
-                    this.$message.success('操作成功');
+                this.$nextTick(async ()=>{
+                    if(await this.$refs.grayrelease.multipleAsync()){
+                        this.multipleGrayreleaseShow = false;
+                        this.$message.success('操作成功');
+                        this.getList();
+                    }
                 });
                 return;
             }
@@ -1065,47 +1158,49 @@ export default {
         },
         async openFormCard(obj){
             if(!await this.getWhiteList()){ return; }
-            const matched = obj.ing_name && (obj.whiteDomain == null || obj.whiteDomain === -1) ? this.matchWhiteDomain(obj.host) : null;
+            const matched = obj.ing_name && !this.groupTemplate ? this.matchWhiteDomain(obj.host) : null;
             this.formcard = {
                 show: true,
                 // originType: obj.originType || (this.inRvproxy? 1 : 2),
                 title: obj.ing_name? "修改域名" : "添加域名",
                 name: obj.config_name,
                 ins_name: obj.ing_name || '',
-                domain: matched?.domain ?? obj.host ?? '',
+                domain: this.groupTemplate ? (obj.host || '') : (matched?.domain ?? obj.host ?? ''),
                 auto_ssl: obj.auto_ssl || false,
                 autoResolve: false,
                 dnsProfileId: this.dataList.find(i=>i?.metadata?.name === obj.ing_name)?.metadata?.annotations?.['w7.cc/dns-profile'] || '',
                 ingressclass: this.ingressclassList?.[0] || '',
                 whiteDomain: obj.ing_name? (matched?.whiteDomain ?? obj.whiteDomain) : 0,
             }
-            if(this.whiteList?.length && this.whiteList[this.formcard?.whiteDomain]?.prefixRandom && !this.formcard.domain){
+            if(!this.groupTemplate && this.whiteList?.length && this.whiteList[this.formcard?.whiteDomain]?.prefixRandom && !this.formcard.domain){
                 this.formcard.domain = this.createShortUuid();
             }
         },
         // 卡片创建域名
-        formCardSubmit(){
+        async formCardSubmit(){
             if(!this.whiteListReady){ return; }
             let routes = this.domainCard?.find(i=>i.name==this.formcard.name)?.routes;
             if(!routes?.length){ return; }
             let primary = routes[0];
             let children = routes.filter((i,id)=>id!=0);
 
-            let fullDomain = this.formcard.domain;
-            if(this.whiteList.length && this.formcard.whiteDomain!=-1){
-                fullDomain = /\.$/.test(fullDomain)? fullDomain : (fullDomain + '.');
-                fullDomain = fullDomain + this.whiteList?.[this.formcard.whiteDomain]?.domain;
-            }
+            const fullDomain = this.formCardFullHost;
+            if(!this.checkDomainTemplates(fullDomain, [this.groupTemplate], this.whiteList)) return;
 
             this.domainForm = {
                 ...this.domainForm,
                 title: '',
                 show: false,
+                initializing: false,
                 originType: 2,
                 app: primary?.backend?.svc_name,
                 appPorts: [],
                 ingressclass: this.formcard.ingressclass || '',
                 domain: fullDomain || '',
+                whiteDomain: -1,
+                is_default: !!this.formcard.ins_name && this.list.some(row=>
+                    row.name===this.formcard.ins_name && row.fullDomain===this.appDefaultDomain),
+                forceSSL: false,
                 port: String(primary?.backend?.port || ''),
                 auto_ssl: this.formcard.auto_ssl || false,
                 autoResolve: this.formcard.autoResolve || false,
@@ -1114,16 +1209,12 @@ export default {
                 path: primary.path || '',
             }
 
-            let primaryData = null;
-            let primaryDataName = this.domainForm.name;
-            this.submitDomainForm({noMessage:true, fromCard:true}).then(res=>{
-                if(!primaryDataName){
-                    primaryData = res?.data;
-                }
-                return this.getList();
-            }).then(async ()=>{
-                if(this.formcard.ins_name){ return; }
-                let parentName = primaryDataName || primaryData?.metadata?.name;
+            const result = await this.submitDomainForm({noMessage:true, fromCard:true});
+            if(!result?.data) return;
+            const parentName = result.data.metadata.name;
+            if(!this.formcard.ins_name){
+                // Child routes need the newly created Ingress before the next refresh.
+                this.dataList.push(result.data);
                 for(let i=0; i<children.length; i++){
                     let item = children[i];
                     this.domain = {
@@ -1150,35 +1241,30 @@ export default {
                     }
                     await this.submitForm({noMessage:true});
                 }
-            }).then(()=>{
-                let find = this.ingressDomains.find(i=>i.ing_name==this.formcard.ins_name);
-                if(!find){
-                    this.ingressDomains.push({
-                        host: fullDomain,
-                        auto_ssl: this.formcard.auto_ssl,
-                        ing_name: primaryDataName || primaryData.metadata.name,
-                        config_name: this.formcard.name,
-                    });
-                }else{
-                    find.host = fullDomain;
-                    find.auto_ssl = this.formcard.auto_ssl;
-                }
-                
-                return k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName),
-                    {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(this.ingressDomains)}}},
-                    {headers: {'Content-Type': 'application/merge-patch+json'}},
-                )
-            }).then(res=>{
-                this.formcard.show = false;
-                this.$message.success('操作成功');
-                this.getList(this.patchApp);
-                this.refreshGroup();
-                this.$emit('refresh');
-            });
+            }
+            const entry = {
+                host: fullDomain, auto_ssl: this.formcard.auto_ssl,
+                ing_name: parentName, config_name: this.formcard.name,
+            };
+            const domains = [...this.ingressDomains];
+            const index = domains.findIndex(item=>item.ing_name===parentName);
+            if(index===-1) domains.push(entry);
+            else domains[index] = {...domains[index], ...entry};
+            await k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName),
+                {metadata: { annotations: {'w7panel.com/ingress-domains': JSON.stringify(domains)}}},
+                {headers: {'Content-Type': 'application/merge-patch+json'}},
+            );
+            this.ingressDomains = domains;
+            this.formcard.show = false;
+            this.$message.success('操作成功');
+            this.getList(this.patchApp);
+            this.refreshGroup();
+            this.$emit('refresh');
         },
-        refreshGroup(){
+        refreshGroup(isCurrent){
             if(this.inRvproxy){return;}
-            return k8sproxy.get(getAppGroupApi(this.groupIdentity.groupName)).then(res=>{
+            return k8sproxy.get(getAppGroupApi(this.groupIdentity.groupName), {noAlert: !!isCurrent}).then(res=>{
+                if(isCurrent && !isCurrent()) return;
                 this.groupData = res?.data;
                 this.appList = filterAppGroupWorkloadItems(res.data?.status?.runtime?.items || []).map(i=>{
                     return {
@@ -1336,6 +1422,7 @@ export default {
                     allGroup.push({
                         name: item.metadata.name,
                         title: getAppGroupTitle(item),
+                        domainTemplate: item.spec?.network?.domainTemplate || '',
                     })
                     allAppList[item.metadata.name] = [];
                 })
@@ -1506,6 +1593,7 @@ export default {
                     namespace: i.metadata.namespace,
                     name: i.metadata.name,
                     app: i?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.name,
+                    originType,
                     domain: domain,
                     whiteDomain: whiteDomain,
                     children: children,
@@ -1725,35 +1813,62 @@ export default {
         },
         // 修改添加域名
         async domainFormShow(item){
-            if(!await this.getWhiteList()){ return; }
-            const matched = item.name && item.whiteDomain === -1 ? this.matchWhiteDomain(item.domain) : null;
-            const forceSSL = this.dataList.some(i=>(i.metadata?.name===item.name || i.metadata?.labels?.parents===item.name) && i.metadata?.annotations?.[REQUIRE_HTTPS_ANNOTATION]==='true');
-            this.domainForm.appgroup = '';
-            let originType = item.originType || (this.inRvproxy? 1 : 2);
             this.domainForm = {
-                ...this.domainForm,
-                is_default: !this.inRvproxy && this.appDefaultDomain==item.fullDomain,
-                title: item.name?'修改域名':'添加域名',
                 show: true,
+                title: item.name ? '修改域名' : '添加域名',
+                name: item.name || '',
+                initializing: true,
+                loading: this.domainForm.loading,
+            };
+            // 关闭或切换域名后，旧请求不能再回填表单或共享的域名规则。
+            const form = this.domainForm;
+            const isCurrent = () => form.show && this.domainForm === form;
+            try {
+                const [ready] = await Promise.all([
+                    this.getWhiteList(isCurrent),
+                    !this.inRvproxy && !this.groupData && this.refreshGroup(isCurrent),
+                ]);
+                if(!isCurrent()) return;
+                if(!ready){
+                    form.show = false;
+                    return;
+                }
+                if(!this.inRvproxy && !this.groupData) throw new Error('缺少应用组信息');
+            } catch {
+                if(isCurrent()){
+                    form.show = false;
+                    this.$message.error('应用组信息加载失败，请重试');
+                }
+                return;
+            }
+            const matched = item.name ? this.matchWhiteDomain(item.host || item.domain) : null;
+            const forceSSL = this.dataList.some(i=>(i.metadata?.name===item.name || i.metadata?.labels?.parents===item.name) && i.metadata?.annotations?.[REQUIRE_HTTPS_ANNOTATION]==='true');
+            this.domainForm = {
+                ...form,
+                initializing: false,
+                is_default: !this.inRvproxy && this.appDefaultDomain==item.fullDomain,
+                appgroup: '',
                 app: item.name ? (item.app || '') : '',
 
-                originType: originType,
+                originType: item.originType || (this.inRvproxy? 1 : 2),
                 appPorts: item.name && !this.inRvproxy ? (this.appPorts?.[item.app] || []) : [],
                 ingressclass: item.ingressclass || this.ingressclassList?.[0] || '',
                 domain: matched?.domain ?? item.domain ?? '',
+                isPassthrough: !!item.is_passthrough,
                 port: item.name ? String(item.port || '') : '',
                 auto_ssl: forceSSL || item.is_auto_ssl || false,
                 autoResolve: false,
                 forceSSL,
                 dnsProfileId: this.dataList.find(i=>i?.metadata?.name === item.name)?.metadata?.annotations?.['w7.cc/dns-profile'] || '',
-                name: item.name || '',
                 path: '',
                 whiteDomain: item.name? (matched?.whiteDomain ?? item.whiteDomain) : 0,
                 destination: item.destination,
 
                 zdApp: this.inRvproxy? (item.zdApp || '') : this.currentDirectApp.name,
             }
-            if(this.whiteList?.length && this.whiteList[this.domainForm?.whiteDomain]?.prefixRandom && !this.domainForm.domain){
+            if(this.formTemplate){
+                this.domainForm.domain = item.host || '';
+            }else if(this.whiteList?.length && this.whiteList[this.domainForm?.whiteDomain]?.prefixRandom && !this.domainForm.domain){
                 this.domainForm.domain = this.createShortUuid();
             }
         },
@@ -1791,7 +1906,7 @@ export default {
             }).catch(()=>{})
         },
         submitDomainForm(eve){
-            if(!this.whiteListReady){ return Promise.reject(new Error('域名白名单尚未加载')); }
+            if(this.domainForm.initializing || !this.whiteListReady){ return Promise.reject(new Error('域名配置尚未加载')); }
             this.normalizeDirectAppTarget(this.domainForm);
             return new Promise((resolve,reject)=>{
                 if(!this.domainForm.name && this.domainForm.originType==2 && (!this.domainForm.app || !this.domainForm.port)){
@@ -1808,11 +1923,9 @@ export default {
                     resolve();
                 }
             }).then(async ()=>{
-                let fullDomain = this.domainForm.domain;
-                if(this.whiteList.length && this.domainForm.whiteDomain!=-1){
-                    fullDomain = /\.$/.test(fullDomain)? fullDomain : (fullDomain + '.');
-                    fullDomain = fullDomain + this.whiteList?.[this.domainForm.whiteDomain]?.domain;
-                }
+                const fullDomain = this.domainFormFullHost;
+                const templates = this.domainForm.name ? this.ingressTemplates(this.domainForm.name) : [this.formTemplate];
+                if(!this.checkDomainTemplates(fullDomain, templates, this.whiteList)) return;
                 if(this.domainForm.name){
                     let data = this.dataList.find(i=>i?.metadata?.name==this.domainForm.name)
                     if(!data || !data.spec){return}
@@ -1863,22 +1976,6 @@ export default {
                     //     data.metadata.labels['destination'] =this.domainForm.destination?.replace(/\..*$/,'');
                     // }
                     
-                    // 修改默认域名
-                    if(this.domainForm.is_default){
-                        let domain = (this.domainForm.auto_ssl?'https://':'http://') + fullDomain;
-                        try{
-                            await k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName), {
-                                metadata: {
-                                    annotations: { 'w7panel.com/default-domain': domain }
-                                }
-                            },{
-                                headers: {'Content-Type': 'application/merge-patch+json'}
-                            })
-                        }catch{}
-                        try{
-                            await this.patchFirstAppStartParamsDomainUrl(domain);
-                        }catch{}
-                    }
                     if(data.metadata.annotations?.[TLS_ROUTE]!=='passthrough') await applyWildcardSsl(data, this.domainForm.dnsProfileId);
                     const updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});
                     return Promise.resolve(updatedIngress).then(async res=>{
@@ -1891,7 +1988,6 @@ export default {
                                 if(!data || !data.spec || !data.spec.rules){return}
                                 
                                 data.spec.rules[0].host = fullDomain;
-                                updateSavedTLSHost(data, fullDomain);
                                 delete data.metadata.creationTimestamp;
     
                                 if(this.domainForm.auto_ssl){
@@ -1914,6 +2010,22 @@ export default {
                             });
                         }
 
+                        // 修改默认域名
+                        if(this.domainForm.is_default){
+                            let domain = (this.domainForm.auto_ssl?'https://':'http://') + fullDomain;
+                            try{
+                                await k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName), {
+                                    metadata: {
+                                        annotations: { 'w7panel.com/default-domain': domain }
+                                    }
+                                },{
+                                    headers: {'Content-Type': 'application/merge-patch+json'}
+                                })
+                            }catch{}
+                            try{
+                                await this.patchFirstAppStartParamsDomainUrl(domain);
+                            }catch{}
+                        }
                         const resolved = await ensureWildcardResolution(fullDomain, this.namespaceActive, this.domainForm.dnsProfileId, this.domainForm.autoResolve);
                         this.domainForm.show = false;
                         if(!eve.noMessage){
@@ -2052,12 +2164,7 @@ export default {
         domainShow(item){
             this.domain.appgroup = '';
             if(item.originType==2 && item.app && this.inRvproxy){
-                let find = this.allGroup.find(i=>{
-                    return this.allAppList[i.name].find(a=>a.name==item.app);
-                })
-                if(find){
-                    this.domain.appgroup = find.name;
-                }
+                this.domain.appgroup = this.serviceGroup(item.app) || '';
             }
             
             // app: this.$route.params.id,
@@ -2110,6 +2217,16 @@ export default {
                     this.$message.warning('请选择 Service 和端口');
                     reject();
                     return;
+                }
+                if(this.domain.originType===2){
+                    const source = this.dataList.find(i=>i.metadata.name===this.domain.parent);
+                    const rule = source?.spec?.rules?.[0];
+                    const target = rule?.http?.paths?.[this.domain.index]?.backend?.service?.name;
+                    if((this.domain.is_create || target !== this.domain.app) &&
+                        !this.validateRouteService(source, this.domain.app, this.domain.appgroup)){
+                        reject();
+                        return;
+                    }
                 }
                 if(this.$refs.dialog){
                     this.$refs.dialog.validate((err) => {

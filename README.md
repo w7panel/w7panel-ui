@@ -169,6 +169,7 @@ bash compress-ui-test.sh all
 | 工具 | 职责 |
 | --- | --- |
 | `src/utils/app-install-notice.ts` | 安装 / 升级授权提示及强制重装确认 |
+| `src/components/domain-template-input.vue` | 域名管理按 Service 所属应用组的 `spec.network.domainTemplate` 固定前后缀，输入一段并回传完整主机名。卡片、反向代理和绑定域名共用 |
 | `src/utils/app-install-domain-group-values.js` | 域名分组初始化、校验与提交值 |
 | `src/utils/app-install-resources.ts` | 安装资源参数识别、取值与校验 |
 | `src/utils/app-install-license-info.ts` | 已安装应用授权信息查询与可用性检查 |

@@ -139,3 +139,6 @@ src/api/*
 !scripts/store-install-capture.test.cjs
 !src/components/resource-quota-form.vue
 !src/utils/resource-quota.mjs
+
+!src/utils/domain-template.js
+!src/components/domain-template-input.vue
