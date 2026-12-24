@@ -122,7 +122,7 @@ import { useNamespaceStore } from '@/store';
 import CryptoJS  from 'crypto-js';
 
 export default {
-    props: ['show','namespace','groupName','appList','appPorts','parentName','parentPath','checkList','multiple'],
+    props: ['show','namespace','groupName','appList','appPorts','parentName','parentPath','checkList','multiple','validateService'],
     data(){
         return {
             namespaceActive: '',
@@ -167,14 +167,14 @@ export default {
         this.namespaceActive = this.namespace || useNamespaceStore().namespace;
     },
     methods: {
-        multipleAsync(){
+        async multipleAsync(){
             this.form.type = 'header';
             this.form.list = [];
             this.delList = [];
-            this.getList(()=>{
-                this.getData();
-                this.submit();
-            });
+            if(this.inRvproxy) await this.getAllAgent();
+            await this.getList();
+            this.getData();
+            return this.submit();
         },
         // 选择应用获取端口
         async checkAllAppPorts(appGroup,appName,callback){
@@ -185,6 +185,7 @@ export default {
             const items = await listIngressServices(panelApi, this.namespaceActive, group);
             const services = items.map(item=>({
                 name: item.metadata.name,
+                namespace: item.metadata.namespace || this.namespaceActive,
                 ports: (item.spec?.ports || []).filter(port=>(port.protocol || 'TCP')==='TCP').map(port=>port.port),
             })).filter(item=>item.ports.length);
             this.serviceList = services;
@@ -272,7 +273,7 @@ export default {
                 let type = i?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.name? 2 : 1;
                 if(type==2 && s.name && this.inRvproxy){
                     let find = this.allGroup.find(i=>{
-                        return this.allAppList[i.name].find(a=>a.name==s.name);
+                        return this.allAppList[i.name].find(a=>a.name==s.name && a.namespace===this.namespaceActive);
                     })
                     if(find){ appgroup = find.name; }
                 }
@@ -324,6 +325,14 @@ export default {
                 if(this.inRvproxy && item.type==2 && !item.port){
                     this.$message.error('请选择 Service 与端口');
                     return;
+                }
+                if(item.type===2){
+                    const targets = this.multiple
+                        ? this.dataList.filter(row=>this.checkList.includes(row.metadata.name))
+                        : [this.firstItem];
+                    const original = item.exist && this.dataList.find(row=>row.metadata.name===item.id);
+                    const unchanged = original?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.name===item.app;
+                    if((this.multiple || !unchanged) && targets.some(row=>!this.validateService(row,item.app,item.appgroup))) return;
                 }
                 if(this.form.type=='header'||this.form.type=='cookie'){
                     if(!item.name){
@@ -410,13 +419,14 @@ export default {
                             delete data.metadata.annotations['higress.io/destination'];
                         }
 
-                        await k8sproxy.post("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses", data, {loading:true}).then(()=>{}).catch(()=>{})
+                        await k8sproxy.post("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses", data, {loading:true});
 
                     }
                     for(let i=0; i<deleteList.length; i++){
                         await k8sproxy.delete("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+deleteList[i].metadata.name, {loading:true});
                     }
                 }
+                return true;
             }else{
                 for(let i=0; i<this.form.list.length; i++){
                     let item = this.form.list[i];
