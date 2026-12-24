@@ -33,11 +33,11 @@
                     </a-radio-group>
                 </a-form-item>
 
-                <a-form-item v-for="row in bandwidth" :key="row.key" :label="row.label" :required="bandwidthRequired(row.key)">
-                    <a-input v-model="row.value" size="large" style="width: 240px" :placeholder="bandwidthRequired(row.key) ? '请填写每个 Pod 的带宽' : '选填'">
+                <a-form-item v-for="row in bandwidth" :key="row.key" :label="row.label" :required="resourceRequired(row.key)">
+                    <a-input v-model="row.value" size="large" style="width: 240px" :placeholder="resourceRequired(row.key) ? '请填写每个 Pod 的带宽' : '选填'">
                         <template #append>Mbps</template>
                     </a-input>
-                    <span v-if="bandwidthRequired(row.key)" class="ml-10 c-99">分组上限 {{ bandwidthLimit(row.key) }} Mbps，按每个 Pod 计入配额</span>
+                    <span v-if="resourceRequired(row.key)" class="ml-10 c-99">分组上限 {{ bandwidthLimit(row.key) }} Mbps，按每个 Pod 计入配额</span>
                 </a-form-item>
 
                 <app-form-volumes
@@ -49,7 +49,6 @@
                 <app-form-container
                     ref="appformcontainer"
                     layout="cronjob"
-                    @task-limits-change="hasTaskLimits = $event"
                     :data="containerEditor.data"
                     :volumes="containerEditor.volumes || []"
                     @addVolumes="addVolumes"
@@ -134,7 +133,6 @@ export default {
         return {
             visible: false,
             saving: false,
-            hasTaskLimits: false,
             bandwidth: taskBandwidth(),
             namespaceActive: '',
             data: {},
@@ -201,12 +199,7 @@ export default {
         this.namespaceActive = useNamespaceStore().namespace;
     },
     methods: {
-        countsPodsOnly() {
-            const covered = this.group?.spec?.scheduling?.resourceLimits?.coveredResources || [];
-            return !this.hasTaskLimits && (covered.includes('cpu') || covered.includes('memory'));
-        },
-        bandwidthRequired(key) {
-            if (this.countsPodsOnly()) return false;
+        resourceRequired(key) {
             if (!this.group?.spec?.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
             // 暂停的周期计划允许先保存。单次任务另建 Job 时会取消原有的挂起。
             const spec = this.data?.spec;
@@ -214,12 +207,31 @@ export default {
             const job = spec?.jobTemplate?.spec;
             return !spec?.suspend && !job?.suspend && job?.parallelism !== 0;
         },
+        validateComputeLimits(task) {
+            const spec = (task.spec.jobTemplate?.spec || task.spec).template.spec;
+            for (const [key, label] of [['cpu', 'CPU'], ['memory', '内存']]) {
+                if (!this.resourceRequired(key)) continue;
+                const total = spec.resources?.limits?.[key];
+                if (total != null) {
+                    if (quantity(total) > 0) continue;
+                    this.$message.error('Pod 的' + label + '上限必须大于 0');
+                    return false;
+                }
+                const missing = [...spec.containers, ...(spec.initContainers || [])]
+                    .find(c => !(quantity(c.resources?.limits?.[key]) > 0));
+                if (missing) {
+                    this.$message.error('请为容器 ' + missing.name + ' 设置大于 0 的' + label + '上限');
+                    return false;
+                }
+            }
+            return true;
+        },
         bandwidthLimit(key) {
             return quantity(this.group.spec.scheduling.resourceLimits.resources[key]) / 1e6;
         },
         validateBandwidth() {
             for (const row of this.bandwidth) {
-                const required = this.bandwidthRequired(row.key);
+                const required = this.resourceRequired(row.key);
                 if (!required && (row.value === '' || row.value === row.original)) continue;
                 if ((!/^\d+(\.\d+)?$/.test(row.value) && row.value !== row.original) ||
                     !Number.isFinite(Number(row.value)) || Number(row.value) <= 0) {
@@ -360,7 +372,7 @@ export default {
 
         getData(){
             this.form.runtype = this.type=='job'?'2':'1';
-            // 修改周期任务时沿用 Pod 模板中的带宽，不生成需要校验或回写的表单项。
+            // 加载周期任务后只展示需补齐的带宽方向，保留已有合法注解的原值。
             this.bandwidth = this.id && this.type === 'cronjob' ? [] : taskBandwidth(this.defaultData);
             if(!this.id){
                 if(!this.defaultData){
@@ -393,6 +405,8 @@ export default {
                     
                     if (!canEdit(data)) return;
                     this.data = JSON.parse(JSON.stringify(data));
+                    const covered = this.group?.spec?.scheduling?.resourceLimits?.coveredResources || [];
+                    this.bandwidth = taskBandwidth(data).filter(row => covered.includes(row.key) && !(Number(row.value) > 0));
                     this.defaultSchedule = data?.spec?.schedule;
                     this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
@@ -589,6 +603,7 @@ export default {
                 }
                 if (this.saving || (this.id && !this.data) || !this.validateBandwidth()) return;
                 const data = this.formTodata();
+                if (!this.validateComputeLimits(data)) return;
                 const form = this.form;
                 this.saving = true;
                 try {

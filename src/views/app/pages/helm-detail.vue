@@ -234,7 +234,7 @@ export default {
         formatResource,
         statusColor(status) {
             if (status === '运行中') return 'success';
-            if (['未就绪','未全部就绪','启动中','停用中'].includes(status)) return 'warning';
+            if (['未就绪','未全部就绪','启动中','停用中','等待准入'].includes(status)) return 'warning';
             return 'normal';
         },
         limitsText({ app }) {

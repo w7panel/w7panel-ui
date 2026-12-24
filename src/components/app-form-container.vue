@@ -686,21 +686,7 @@ export default{
             this.getEnvFromResources();
         }
     },
-    computed: {
-        taskLimitsDeclared(){
-            if (this.layout !== 'cronjob') return;
-            const limits = this.data?.spec?.template?.spec?.resources?.limits;
-            if (limits?.cpu != null || limits?.memory != null) return true;
-            return this.fl.some(form => [form.cpu, form.memory].some(value => value != null && value !== ''));
-        },
-    },
     watch: {
-        taskLimitsDeclared: {
-            immediate: true,
-            handler(value){
-                if (value !== undefined) this.$emit('task-limits-change', value);
-            },
-        },
         data: 'init',
         showExtra(v){
             this.$emit('showExtra',v)

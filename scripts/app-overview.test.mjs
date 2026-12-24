@@ -2002,3 +2002,29 @@ test('direct group changes can update coverage alone without deleting values or 
     assert.deepEqual(groupQuotaChanges(form,'AppGroup'), {coveredResources:limits.coveredResources.filter(k=>k!=='pods')});
     assert.equal(limits.resources.pods,'6');
 });
+
+test('DaemonSet waiting for group admission is distinct from a stopped application', () => {
+    const {row, app, group} = fixture('DaemonSet');
+    const item = {name: 'api', namespace: 'team', kind: 'DaemonSet', isZeroReplicas: true};
+    group.status = {
+        runtime: {items: [item]},
+        scheduling: {items: [{uid: 'id', name: 'api', kind: 'DaemonSet', phase: 'Queued', desiredReplicas: 2}]},
+    };
+    app.spec.template.spec.nodeSelector = {pool: 'worker'};
+    app.status.desiredNumberScheduled = app.status.numberReady = 0;
+    const required = {nodeSelectorTerms: [{}]};
+    app.spec.template.spec.affinity = {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: required}};
+    assert.equal(workloadRow(row, app, group).status, '已停用');
+    app.metadata.annotations = {'w7panel.com/daemon-admission': '{}'};
+    const waiting = workloadRow(row, app, group);
+    assert.equal(waiting.status, '等待准入');
+    assert.equal(waiting.stopped, false);
+    assert.equal(waiting.targetReplicas, 2);
+    app.metadata.annotations['addon.w7panel.com/resume'] = 'saved';
+    assert.equal(workloadRow(row, app, group).status, '已停用');
+    delete app.metadata.annotations['addon.w7panel.com/resume'];
+    required.nodeSelectorTerms = [{matchFields: [{key: 'metadata.name', operator: 'In', values: ['node-a']}]}];
+    item.isZeroReplicas = false;
+    item.ready = true;
+    assert.equal(workloadRow(row, app, group).status, '运行中');
+});

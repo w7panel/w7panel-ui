@@ -1285,42 +1285,61 @@ test('node label picker keeps missing labels, supports switching values and leav
     [{key:'pool',operator:'In',values:['a','b']}]);
 });
 
-test('tasks without compute limits keep blank inputs absent and follow the group policy', () => {
-  const editor = vueMethods('components/app-form-container', {}, {});
+test('task limits are checked per dimension on the submitted Pod spec, including init containers', async () => {
+  const editor = vueMethods('components/app-form-container', {});
   editor.layout = 'cronjob';
   editor.handleAdd();
   editor.handleAdd();
   editor.fl[1].isInitContainers = true;
-  const view = vueMethods('views/app/cronjob/cronjob-drawer', {});
-  const coveredResources = ['pods', 'ingress-bandwidth'];
-  view.group = group({ resourceLimits: { coveredResources } });
-  view.$refs = { appformcontainer: editor };
-  view.hasTaskLimits = editor.taskLimitsDeclared;
-  assert.equal(view.countsPodsOnly(), false);
-  assert.equal(view.bandwidthRequired('ingress-bandwidth'), true);
-  coveredResources.push('memory');
-  assert.equal(view.countsPodsOnly(), true);
-  assert.equal(view.bandwidthRequired('ingress-bandwidth'), false);
   for (const runtype of ['1', '2']) {
+    const errors = [], sent = [];
+    const view = vueMethods('views/app/cronjob/cronjob-drawer', {post: async (_, data) => { sent.push(data); }});
+    view.group = group({queueingStrategy:'Disabled', resourceLimits:{coveredResources:['memory','cpu','ingress-bandwidth']}});
     view.form.runtype = runtype;
+    view.$refs = {form:{validate:fn=>fn()},appformcontainer:editor};
+    view.$message = {error: msg => errors.push(msg)};
+    assert.equal(view.resourceRequired('ingress-bandwidth'), true);
+    view.bandwidth[1].value = '1';
     const task = view.formTodata();
     const spec = (task.spec.jobTemplate?.spec || task.spec).template.spec;
-    for (const c of [...spec.containers, ...spec.initContainers]) {
-      assert.deepEqual(c.resources.limits, {});
-    }
+    for (const c of [...spec.containers, ...spec.initContainers]) assert.deepEqual(c.resources.limits, {});
+    await view.submit();
+    assert.match(errors.pop(), /CPU/);
+    assert.equal(sent.length, 0);
+    spec.resources = {limits:{cpu:'500m'}};
+    spec.containers[0].resources.limits.memory = '128Mi';
+    spec.initContainers[0].resources.limits.memory = '0';
+    assert.equal(view.validateComputeLimits(task), false);
+    assert.match(errors.pop(), /内存/);
+    spec.initContainers[0].resources.limits.memory = '256Mi';
+    assert.equal(view.validateComputeLimits(task), true);
+    spec.resources.limits.memory = '0';
+    assert.equal(view.validateComputeLimits(task), false);
+    assert.match(errors.pop(), /Pod.*内存/);
+    spec.resources.limits.memory = '1Gi';
+    assert.equal(view.validateComputeLimits(task), true);
+    view.data = {spec: {suspend:true}};
+    assert.equal(view.validateComputeLimits(view.formTodata()), runtype === '1');
   }
-  editor.fl[1].cpu = '0';
-  assert.equal(editor.taskLimitsDeclared, true);
-  assert.deepEqual(editor.formToData().initContainers[0].resources.limits, {cpu:'0'});
-  editor.fl[1].cpu = '';
-  editor.fl[0].memory = '2';
-  assert.equal(editor.taskLimitsDeclared, true);
-  assert.deepEqual(editor.formToData().containers[0].resources.limits, {memory:'2Gi'});
-  editor.fl[0].memory = '';
-  editor.data = {spec:{template:{spec:{resources:{limits:{memory:'1Gi'}}}}}};
-  view.hasTaskLimits = editor.taskLimitsDeclared;
-  assert.equal(view.countsPodsOnly(), false);
-  assert.equal(view.bandwidthRequired('ingress-bandwidth'), true);
+});
+
+test('CronJob edits allow filling missing covered bandwidth without changing the other direction', async () => {
+  const original = {metadata:{name:'old'},spec:{jobTemplate:{spec:{template:{
+    metadata:{annotations:{'kubernetes.io/ingress-bandwidth':'1234567'}},spec:{containers:[{name:'worker'}]}
+  }}}}};
+  const view = vueMethods('views/app/cronjob/cronjob-drawer', {get: async () => ({data:original})});
+  Object.assign(view, {id:'old',type:'cronjob',visible:true,
+    group:group({resourceLimits:{coveredResources:['egress-bandwidth','ingress-bandwidth']}}),
+    $refs:{appformcontainer:{formToData:()=>original.spec.jobTemplate.spec.template.spec}},
+    $message:{error:msg=>assert.match(msg,/上行带宽/)}});
+  view.getData();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(view.bandwidth.map(row=>row.key), ['egress-bandwidth']);
+  assert.equal(view.validateBandwidth(), false);
+  view.bandwidth[0].value='3';
+  assert.equal(view.validateBandwidth(), true);
+  assert.deepEqual(view.formTodata().spec.jobTemplate.spec.template.metadata.annotations,
+    {'kubernetes.io/ingress-bandwidth':'1234567','kubernetes.io/egress-bandwidth':'3M'});
 });
 
 test('both task types require only covered bandwidth and write the Pod template in Mbps', async () => {

@@ -98,8 +98,11 @@ export function workloadRow(row, app, group, namespace) {
     const replicas = suspended ? 0 : target;
     const ready = (daemon ? app.status?.numberReady : app.status?.readyReplicas) || 0;
     const stopped = suspended || (!daemon && replicas === 0);
-    // Replica targets and scheduling still govern actions, independently of the runtime badge.
-    const status = workloadStatus(row, group, namespace);
+    // 用户也可以自行配置空 term，只有面板保存了原始条件时才属于准入等待。
+    const terms = app.spec.template?.spec?.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms;
+    const waiting = daemon && !suspended && app.metadata.annotations?.['w7panel.com/daemon-admission']
+        && terms?.length === 1 && !terms[0].matchFields?.length && !terms[0].matchExpressions?.length;
+    const status = waiting ? '等待准入' : workloadStatus(row, group, namespace);
     const saved = Number(app.metadata.annotations?.[pausedKey]);
     const targetReplicas = stopped && !suspended ? (Number.isInteger(saved) && saved > 0 ? saved : 1) : target;
     return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended };
