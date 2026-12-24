@@ -209,7 +209,7 @@ test('task list excludes CronJob execution Jobs but retains logical tasks', () =
   const own = { metadata: { ...annotated, name: 'own' } };
   const labelOnly = { metadata: { labels: { 'w7panel.com/group-name': 'batch' }, name: 'label-only' } };
   const child = { metadata: { ...annotated, name: 'child', ownerReferences: [{ kind: 'CronJob', name: 'cron' }] } };
-  const manualRun = { metadata: { ...annotated, name: 'manual', labels: { 'w7.cc/job-source': 'cronjob' } } };
+  const manualRun = { metadata: { ...annotated, name: 'manual', labels: { 'w7panel.com/job-source': 'cronjob' } } };
   const tasks = vueMethods('views/app/cronjob/cronjob', {});
   tasks.namespaceActive = model.namespaceActive;
   tasks.selectedName = model.selectedName;
@@ -587,7 +587,7 @@ test('scheduled task deletion is scoped to the displayed Job or CronJob UID', as
 
 test('running a Job again retains application resources and discards the old controller and pause state', async () => {
   const group = 'w7panel.com/group-name';
-  const labels = { [group]: 'suite', 'w7.cc/job-source': 'appgroup' };
+  const labels = { [group]: 'suite', 'w7panel.com/job-source': 'appgroup' };
   const generated = { 'controller-uid': 'u', 'batch.kubernetes.io/controller-uid': 'u', 'job-name': 'old', 'batch.kubernetes.io/job-name': 'old' };
   const annotations = { [group]: 'suite', 'kubernetes.io/ingress-bandwidth': '1M', 'sysrunc.io/rootfs-disk-size': '512Mi' };
   const old = {
@@ -607,8 +607,9 @@ test('running a Job again retains application resources and discards the old con
   });
   view.createName = () => 'new';
   await view.copyJob({ name: 'old' });
-  assert.deepEqual(copy.metadata, { name: 'new', namespace: 'team', labels, annotations: { [group]: 'suite' } });
-  assert.deepEqual(copy.spec.template.metadata, { labels, annotations });
+  const migrated = { [group]: 'suite', 'w7panel.com/job-source': 'appgroup' };
+  assert.deepEqual(copy.metadata, { name: 'new', namespace: 'team', labels: migrated, annotations: { [group]: 'suite' } });
+  assert.deepEqual(copy.spec.template.metadata, { labels: migrated, annotations });
   assert.deepEqual(copy.spec.template.spec, old.spec.template.spec);
   assert.equal(copy.spec.suspend, false);
   assert.equal(copy.spec.parallelism, 2);
@@ -621,7 +622,7 @@ test('running a Job again retains application resources and discards the old con
   form.data = old;
   form.form.runtype = '2';
   form.$refs = { appformcontainer: { formToData: () => old.spec.template.spec } };
-  assert.deepEqual(form.formTodata().spec.template.metadata, { labels, annotations });
+  assert.deepEqual(form.formTodata().spec.template.metadata, { labels: migrated, annotations });
 });
 
 test('only new tasks in the resource group form opt in to same-node placement', () => {
@@ -948,7 +949,7 @@ test('home counts every page, ignores execution history and drops deleted tasks 
   const job = (name,meta={})=>({metadata:{name,namespace:'team',labels:{[g]:'team.shop'},...meta}});
   const jobs = [
     job('child',{ownerReferences:[{kind:'CronJob'}]}),
-    job('manual',{annotations:{'w7.cc/job-source':'cronjob'}}),
+    job('manual',{annotations:{'w7panel.com/job-source':'cronjob'}}),
     job('history',{labels:{[g]:'team.shop','w7panel.com/cronjob-uid':'old'}}),
     job('deleting',{deletionTimestamp:'2026-12-01T00:00:00Z'}),
     job('other',{annotations:{[g]:'team.other'}}),
@@ -1009,11 +1010,11 @@ test('batch detail reads only local jobs, protects lifecycle hooks and groups Cr
   global.window = {formatDate:()=>''};
   const g = 'w7panel.com/group-name';
   const group = groupsApi.newBatchGroup('team','suite');
-  const job = name=>({metadata:{uid:name,name,namespace:'team',labels:{[g]:'team.suite'},annotations:{'w7.cc/job-source-name':'main'}}});
+  const job = name=>({metadata:{uid:name,name,namespace:'team',labels:{[g]:'team.suite'},annotations:{'w7panel.com/job-source-name':'main'}}});
   const hook = job('hook');
   hook.metadata.annotations['helm.sh/hook']='post-install';
   const custom = job('custom');
-  custom.metadata.annotations['w7panel.com/custom-hook']='true';
+  custom.metadata.annotations['addon.w7panel.com/custom-hook']='true';
   custom.metadata.annotations['w7panel.com/title']='更新索引';
   const wrong = job('wrong');
   wrong.metadata.annotations[g]='other';
@@ -1022,7 +1023,7 @@ test('batch detail reads only local jobs, protects lifecycle hooks and groups Cr
   const child = job('auto');
   child.metadata.ownerReferences=[{kind:'CronJob',uid:'daily',name:'daily'}];
   const manual = job('manual');
-  Object.assign(manual.metadata.labels,{'w7.cc/job-source':'cronjob',searchJob:'x','w7panel.com/cronjob-uid':'daily'});
+  Object.assign(manual.metadata.labels,{'w7panel.com/job-source':'cronjob',searchJob:'x','w7panel.com/cronjob-uid':'daily'});
   const orphan = structuredClone(child);
   orphan.metadata.uid='old';
   orphan.metadata.ownerReferences[0].uid='deleted';
@@ -1131,21 +1132,22 @@ test('a delayed group response cannot populate the next group or its task list',
   assert.deepEqual(view.joblist,[]);
 });
 
-test('legacy installer markers stay read only and Helm-only edits retain their original binding', () => {
-  assert.ok(groupsApi.isInstallationJob({metadata:{annotations:{'w7.cc/helm-install':'true'}}}));
-  assert.ok(groupsApi.isInstallationJob({metadata:{labels:{'w7.cc/shell-type':'upgrade'}}}));
+test('installer markers stay read only and Helm-only edits retain their original binding', () => {
+  assert.ok(groupsApi.isInstallationJob({metadata:{annotations:{'w7panel.com/helm-install':'true'}}}));
+  assert.ok(groupsApi.isInstallationJob({metadata:{labels:{'w7panel.com/shell-type':'upgrade'}}}));
   const form = vueMethods('views/app/cronjob/cronjob-drawer', {});
   form.id='task';
   form.group=groupsApi.newBatchGroup('team', 'suite');
   form.form.runtype='2';
   form.data={
-    metadata:{name:'task',annotations:{'meta.helm.sh/release-name':'suite'},labels:{'w7.cc/job-source':'appgroup'}},
+    metadata:{name:'task',annotations:{'meta.helm.sh/release-name':'suite'},labels:{'w7panel.com/job-source':'appgroup'}},
     spec:{template:{spec:{containers:[{image:'worker'}]}}},
   };
   form.$refs={appformcontainer:{formToData:()=>({containers:form.data.spec.template.spec.containers})}};
   const job=form.formTodata();
   assert.equal(job.metadata.annotations['w7panel.com/group-name'],undefined);
-  assert.equal(job.metadata.annotations['w7.cc/job-source'],'appgroup');
+  assert.equal(job.metadata.annotations['w7panel.com/job-source'],'appgroup');
+  assert.equal(job.metadata.annotations['w7.cc/job-source'], undefined);
   assert.equal(groupsApi.taskGroupName(job,'team','Job'),'team.suite');
 });
 
@@ -1166,6 +1168,10 @@ test('migrated and build groups stay visible at zero, only ordinary batch groups
   assert.equal(model.canDeleteGroup(build),false);
   assert.equal(model.canDeleteGroup(applicationGroup('app')),false);
   const batch = groupsApi.newBatchGroup('team','batch');
+  assert.equal(model.canDeleteGroup(batch),true);
+  batch.metadata.annotations = {'w7panel.com/uninstall-crds':'plan'};
+  assert.equal(model.canDeleteGroup(batch),false);
+  batch.metadata.annotations = {'w7.cc/uninstall-crds':'ignored'};
   assert.equal(model.canDeleteGroup(batch),true);
   batch.spec.install = {type:'helm'};
   assert.equal(model.canDeleteGroup(batch),false);
@@ -1400,4 +1406,12 @@ test('editing a CronJob without bandwidth skips hidden requirements and resets t
   view.id='';
   view.getData();
   assert.deepEqual(view.bandwidth.map(row=>row.value),['','']);
+});
+
+test('only migrated job sources and custom hooks affect task classification', () => {
+  const meta = { name: 'manual', namespace: 'team', labels: { 'w7.cc/job-source': 'cronjob' } };
+  assert.equal(groupsApi.jobSourceField(meta), undefined);
+  meta.labels['w7panel.com/job-source'] = 'cronjob';
+  assert.equal(groupsApi.jobSourceField(meta), 'cronjob');
+  assert.equal(groupsApi.taskSource({metadata:{annotations:{'addon.w7panel.com/custom-hook':'true'}}}, 'Job'), '应用脚本');
 });

@@ -19,24 +19,75 @@ test('AppGroup metadata reads only migrated keys', () => {
     assert.equal(getAppGroupIdentifie(group), 'current');
     assert.equal(getAppGroupIdentifie({spec:{identifie:'demo'}}), 'demo');
     group.metadata.labels['w7panel.com/manifest-type'] = 'docker';
-    group.metadata.annotations['w7panel.com/app-attribute'] = '["official-app"]';
+    group.metadata.annotations['addon.w7panel.com/app-attribute'] = '["official-app"]';
     group.metadata.annotations['w7panel.com/domains'] = '[]';
     assert.equal(getAppGroupApplicationType(group), '');
     assert.equal(hasAppGroupAttribute(group, 'official-app'), false);
-    group.metadata.labels['w7panel.com/official-app'] = 'true';
+    group.metadata.labels['addon.w7panel.com/official-app'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'official-app'), true);
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
     assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
     group.metadata.labels['w7panel.com/addon-type'] = 'helm';
-    group.metadata.labels['w7panel.com/core-app'] = 'true';
+    group.metadata.labels['addon.w7panel.com/core-app'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'core-app'), true);
-    group.metadata.labels['w7panel.com/deny-delete'] = 'true';
+    group.metadata.labels['addon.w7panel.com/deny-delete'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), true);
-    delete group.metadata.labels['w7panel.com/deny-delete'];
+    delete group.metadata.labels['addon.w7panel.com/deny-delete'];
     assert.equal(getAppGroupApplicationType(group), 'helm');
     assert.equal(getAppGroupApplicationType({ spec: { addon: { type: 'docker' } } }), '');
-    group.metadata.annotations['w7panel.com/app-attribute'] = 'invalid';
+    group.metadata.annotations['addon.w7panel.com/app-attribute'] = 'invalid';
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+});
+
+test('node eviction reads legacy Pod protection only when the current key is missing', async () => {
+    const source = readFileSync(new URL('../src/views/cluster/nodes/index.vue', import.meta.url), 'utf8');
+    const methods = source.slice(source.indexOf('async delfuu(){'), source.indexOf('toDelete(item){'));
+    const pod = (name, annotations, overrides = {}, nodeName = 'node-a') => ({
+        spec: {nodeName},
+        metadata: {namespace: 'tenant', name, uid: name + '-uid', resourceVersion: '42', annotations, ...overrides},
+    });
+    const legacy = 'w7.cc/deny-delete';
+    const current = 'app.w7panel.com/deny-delete';
+    const protectedPods = [
+        pod('legacy', {[legacy]: 'true'}),
+        pod('protected', {[current]: 'true', [legacy]: 'false'}),
+        pod('panel', undefined, {labels: {app: 'w7panel'}}),
+        pod('offline', undefined, {labels: {app: 'w7panel-offline'}}),
+        pod('system', undefined, {namespace: 'kube-system'}),
+        pod('gateway', undefined, {namespace: 'higress-system'}),
+        pod('other', undefined, {}, 'node-b'),
+    ];
+    let items = [
+        ...protectedPods,
+        pod('plain'),
+        pod('disabled', {[current]: 'false', [legacy]: 'true'}),
+        pod('empty', {[current]: '', [legacy]: 'true'}),
+    ];
+    const deleted = [];
+    const page = runInNewContext('({' + methods + '})', {
+        k8sproxy: {
+            get: async (url, options) => {
+                assert.equal(url, '/api/v1/pods');
+                assert.equal(options.params.fieldSelector, 'spec.nodeName=node-a');
+                return { data: {items} };
+            },
+            delete: async (url, options) => deleted.push([url, options.data.preconditions]),
+        },
+    });
+    page.fuu = { list: [], show: false, start: false };
+    page.$message = { success() {}, info() {} };
+    await page.openFuu({ name: 'node-a' });
+    assert.equal(page.fuu.show, true);
+    assert.equal(deleted.length, 0);
+    await page.delfuu();
+    assert.deepEqual(structuredClone(deleted), ['plain', 'disabled', 'empty'].map(name => [
+        '/api/v1/namespaces/tenant/pods/' + name, { uid: name + '-uid', resourceVersion: '42' },
+    ]));
+    items = protectedPods;
+    await page.openFuu({ name: 'node-a' });
+    assert.equal(page.fuu.show, false);
+    assert.equal(page.fuu.list.length, 0);
+    assert.equal(deleted.length, 3);
 });
 
 test('one server-side selector per application list, without a fallback query', async () => {
@@ -241,4 +292,16 @@ test('detail routes use cluster names and keep all unrelated legacy query and ha
     await router.push('/appgroup/site/micro?namespace=platform');
     assert.equal(router.currentRoute.value.fullPath, '/appgroup/site/micro?namespace=platform');
     assert.equal(applicationRouteNamespace(router.currentRoute.value),'platform');
+});
+
+test('artifact flags take precedence over legacy labels without reading Pod settings', () => {
+    const labels = { 'w7panel.com/deny-delete': 'true', 'addon.w7panel.com/deny-delete': 'false',
+        'addon.w7panel.com/official-app': 'true', 'app.w7panel.com/core-app': 'true' };
+    const group = { metadata: { labels, annotations: { 'addon.w7panel.com/app-attribute': '["custom"]',
+        'addon.w7panel.com/domains': 'forged', 'w7panel.com/domains': '[]' } } };
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+    assert.equal(hasAppGroupAttribute(group, 'official-app'), true);
+    assert.equal(hasAppGroupAttribute(group, 'core-app'), false);
+    assert.equal(getAppGroupAnnotation(group, 'app-attribute'), '["custom"]');
+    assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
 });

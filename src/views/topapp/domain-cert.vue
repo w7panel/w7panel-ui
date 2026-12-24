@@ -30,6 +30,7 @@
 </template>
 <script>
 import { k8sproxy } from '@/utils/api';
+import { SSL_REDIRECT_ANNOTATION } from '@/utils/w7panel-resource';
     
 import axios from 'axios';
 import { useNamespaceStore,useLoadingStore } from '@/store';
@@ -74,7 +75,7 @@ export default{
             
             let host = domain?.spec?.rules?.[0]?.host;
             let autoSsl = domain?.metadata?.annotations?.['cert-manager.io/cluster-issuer'] == 'w7-letsencrypt-prod';
-            let sslRedirect = domain?.metadata?.annotations?.['w7panel.com/ssl-redirect'] == 'true';
+            let sslRedirect = domain?.metadata?.annotations?.[SSL_REDIRECT_ANNOTATION] == 'true';
             let secretName = domain?.spec?.tls?.[0]?.secretName || '';
 
             this.tlsForm.domainName = data.domainName;
@@ -123,7 +124,7 @@ export default{
             }else{
                 
                 this.tlsForm.auto_ssl = data?.metadata?.annotations?.['cert-manager.io/cluster-issuer'] == 'w7-letsencrypt-prod';
-                this.tlsForm.redirect = data?.metadata?.annotations?.['w7panel.com/ssl-redirect'] == 'true';
+                this.tlsForm.redirect = data?.metadata?.annotations?.[SSL_REDIRECT_ANNOTATION] == 'true';
                 this.tlsForm.domain = data?.spec?.rules?.[0]?.host;
 
                 secretName = data?.spec?.tls?.[0]?.secretName || '';
@@ -197,10 +198,10 @@ export default{
                 }]
             })
             // 强制跳转
-            // data.metadata.annotations['w7panel.com/ssl-redirect'] = this.tlsForm.redirect? 'true' : 'false';
+
             operation.push({
-                op: 'replace',
-                path: '/metadata/annotations/w7.cc~1ssl-redirect',
+                op: 'add',
+                path: '/metadata/annotations/' + SSL_REDIRECT_ANNOTATION.replace('/', '~1'),
                 value: this.tlsForm.redirect? 'true' : 'false'
             })
             // 修改证书
@@ -301,8 +302,8 @@ export default{
                     }]
                 })
                 operation.push({
-                    op: 'replace',
-                    path: '/metadata/annotations/w7.cc~1ssl-redirect',
+                    op: 'add',
+                    path: '/metadata/annotations/' + SSL_REDIRECT_ANNOTATION.replace('/', '~1'),
                     value: this.tlsForm.redirect? 'true' : 'false'
                 })
                 return k8sproxy.patch("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+ this.tlsForm.domainName +'-'+ i.name, operation, {

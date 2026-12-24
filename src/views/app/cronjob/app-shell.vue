@@ -37,8 +37,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, groupListPath } from '@/utils/appgroup';
-import { getAppGroupAnnotation } from '@/utils/appgroup';
+import { jobSourceField, getAppGroupTitle, groupListPath, getAppGroupAnnotation } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 
 import axios from 'axios';
@@ -121,9 +120,9 @@ export default {
                 let ml = this.allJobs.map(i=>{
                     let o = {
                         statusSuccess: Boolean(!i.spec?.suspend && i.status?.succeeded),
-                        source: i.metadata?.annotations?.['w7.cc/job-source'],
-                        sourceName: i.metadata?.annotations?.['w7.cc/job-source-name'],
-                        sourceTitle: i.metadata?.annotations?.['w7.cc/job-source-title'],
+                        source: jobSourceField(i.metadata, 'job-source'),
+                        sourceName: jobSourceField(i.metadata, 'job-source-name'),
+                        sourceTitle: jobSourceField(i.metadata, 'job-source-title'),
                         searchJob: i.metadata?.labels?.searchJob,
                         startTime: window.formatDate(i.status.startTime),
                         creationTimestamp: window.formatDate(i.metadata.creationTimestamp),
@@ -211,9 +210,9 @@ export default {
                     annotations: {
                         title: record.title,
                         recordApp: '["'+ record.appName +'"]',
-                        'w7.cc/job-source': 'deployment',
-                        'w7.cc/job-source-name': record.appName,
-                        'w7.cc/job-source-title': getAppGroupTitle(app),
+                        'w7panel.com/job-source': 'deployment',
+                        'w7panel.com/job-source-name': record.appName,
+                        'w7panel.com/job-source-title': getAppGroupTitle(app),
                     },
                     labels: {
                         searchJob: record.searchJob,

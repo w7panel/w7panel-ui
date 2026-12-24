@@ -34,6 +34,7 @@
 </template>
 
 <script>
+import { jobSourceField } from '@/utils/appgroup';
 import { k8sproxy } from '@/utils/api';
 
 import axios from 'axios'
@@ -79,9 +80,9 @@ export default {
                     namespace:  this.namespaceActive,
                     annotations: {
                         title: item.title || item.name,
-                        "w7.cc/job-source": 'job',
-                        "w7.cc/job-source-name": item.name,
-                        "w7.cc/job-source-title": item.title,
+                        "w7panel.com/job-source": 'job',
+                        "w7panel.com/job-source-name": item.name,
+                        "w7panel.com/job-source-title": item.title,
                     },
                     labels: {
                         searchJob: item.searchJob,
@@ -152,7 +153,7 @@ export default {
                 list = list.map(i=>{
                     return {
                         statusSuccess: Boolean(!i.spec?.suspend && i.status?.succeeded),
-                        sourceName: i.metadata.annotations['w7.cc/job-source-name'],
+                        sourceName: jobSourceField(i.metadata, 'job-source-name'),
                         startTime: new Date(i.status.startTime).getTime(),
                         searchJob: i.metadata?.labels?.searchJob,
                     }

@@ -6,8 +6,8 @@ export const WASM_PLUGIN_NAMESPACE = 'higress-system';
 export const WASM_PLUGIN_API = `/apis/extensions.higress.io/v1alpha1/namespaces/${WASM_PLUGIN_NAMESPACE}/wasmplugins`;
 
 export const GATEWAY_PLUGIN_ANNOTATIONS = {
-  supportGlobal: 'w7panel.com/plugin-support-global',
-  supportRule: 'w7panel.com/plugin-support-rule',
+  supportGlobal: 'addon.w7panel.com/plugin-support-global',
+  supportRule: 'addon.w7panel.com/plugin-support-rule',
 } as const;
 
 export function getPluginAnnotations(plugin: any) {
@@ -19,16 +19,11 @@ export function isGlobalPluginEnabled(plugin: any) {
 }
 
 export function supportsGlobalConfig(plugin: any) {
-  return getPluginAnnotations(plugin)[GATEWAY_PLUGIN_ANNOTATIONS.supportGlobal] !== 'false';
+  return getPluginAnnotations(plugin)?.[GATEWAY_PLUGIN_ANNOTATIONS.supportGlobal] !== 'false';
 }
 
 export function supportsRuleConfig(plugin: any) {
-  const annotations = getPluginAnnotations(plugin);
-  const explicit = annotations[GATEWAY_PLUGIN_ANNOTATIONS.supportRule];
-  if (explicit !== undefined) return explicit === 'true';
-
-  // 已经存在规则的旧插件继续兼容；没有规则的新旧插件都必须显式勾选。
-  return Boolean(plugin?.spec?.matchRules?.length);
+  return getPluginAnnotations(plugin)[GATEWAY_PLUGIN_ANNOTATIONS.supportRule] === 'true';
 }
 
 /**
@@ -195,14 +190,7 @@ export async function cleanupIngressPluginRules(k8sClient: any, namespace: strin
 }
 
 export function setGlobalPluginEnabled(plugin: any, enabled: boolean) {
-  const data = JSON.parse(JSON.stringify(plugin));
-  data.metadata = data.metadata || {};
-  data.metadata.annotations = data.metadata.annotations || {};
-  data.spec = data.spec || {};
-  data.spec.defaultConfigDisable = !enabled;
-  delete data.metadata.annotations['w7.cc/plugin-enabled'];
-  delete data.metadata.annotations['w7.cc/plugin-disabled-state'];
-  return data;
+  return { ...plugin, spec: { ...plugin.spec, defaultConfigDisable: !enabled } };
 }
 
 export function normalizePluginName(value: string) {

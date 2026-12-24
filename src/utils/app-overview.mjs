@@ -2,7 +2,7 @@ import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity } f
 import { installParamDefaults } from './app-install-params.ts';
 import { resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
-import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName } from './appgroup.ts';
+import { GROUP_NAMESPACE_LABEL, START_PARAMS_ANNOTATION, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName } from './appgroup.ts';
 
 export { quantity };
 
@@ -363,12 +363,10 @@ function isPrimaryWorkload(row, group) {
 function installOptionIndex(options, row, group) {
     const { metadata, spec } = row.app;
     const label = 'w7panel.com/identifie';
-    const legacy = 'w7.cc/identifie';
     const podLabels = spec.template.metadata?.labels;
     const root = group.spec?.identifie || group.spec?.addon?.name;
     const isMain = isPrimaryWorkload(row, group);
     const panelId = metadata.labels?.[label] || metadata.annotations?.[label] || podLabels?.[label]
-        || metadata.labels?.[legacy] || metadata.annotations?.[legacy] || podLabels?.[legacy]
         || group.status?.install?.items?.find(item => item.resources?.some(resource =>
             resource.kind === row.kind && resource.name === row.name &&
             (resource.namespace || groupNamespace(group)) === row.namespace))?.identifie
@@ -385,10 +383,8 @@ function installOptionIndex(options, row, group) {
     return matches[0].index;
 }
 
-function startParams(app, group) {
-    const annotations = app.metadata.annotations || {};
-    const source = annotations['w7.cc/start-params'] || annotations['w7panel.com/start-params']
-        || group?.metadata.annotations?.['w7.cc/start-params'];
+function startParams(app) {
+    const source = app.metadata.annotations?.[START_PARAMS_ANNOTATION];
     let params = [];
     if (source) {
         try { params = JSON.parse(source); } catch { throw new Error('启动参数声明解析失败'); }
@@ -581,7 +577,7 @@ function moduleConfig({ spec, record, modules }, group, row, chart, quotas, inde
     } else {
         const isRoot = !module || module === root || (!root && spec.installOptions.length === 1);
         const values = isRoot ? chart : chart?.[module];
-        ({ fields, capture } = startupFields(row.app, values || chart, startParams(row.app, group), option, entries, indices,
+        ({ fields, capture } = startupFields(row.app, values || chart, startParams(row.app), option, entries, indices,
             schema, spec, isRoot));
     }
     return {

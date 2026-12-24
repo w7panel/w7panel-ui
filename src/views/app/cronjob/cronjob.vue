@@ -421,7 +421,7 @@ export default {
             const { metadata, spec } = data.spec.jobTemplate;
             return this.createRun({
                 metadata: {
-                    labels: { ...data.metadata.labels, ...metadata?.labels, 'w7.cc/job-source': 'cronjob', 'w7panel.com/cronjob-uid': data.metadata.uid },
+                    labels: { ...data.metadata.labels, ...metadata?.labels, 'w7panel.com/job-source': 'cronjob', 'w7panel.com/cronjob-uid': data.metadata.uid },
                     annotations: { ...data.metadata.annotations, ...metadata?.annotations },
                 },
                 spec,

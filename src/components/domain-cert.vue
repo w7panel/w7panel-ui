@@ -60,7 +60,7 @@ import { useNamespaceStore, useLoadingStore } from '@/store';
 import dayjs from 'dayjs';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer, isWildcardHost } from '@/utils/wildcard-ssl';
-import { REQUIRE_HTTPS_ANNOTATION } from '@/utils/w7panel-resource';
+import { SSL_REDIRECT_ANNOTATION, REQUIRE_HTTPS_ANNOTATION } from '@/utils/w7panel-resource';
 import { TLS_ROUTE } from '@/utils/tls-route';
 
 const AUTO_SSL_ISSUER = 'w7-letsencrypt-prod';
@@ -217,7 +217,7 @@ export default {
 
             let host = domain?.spec?.rules?.[0]?.host;
             let autoSsl = isAutoSslIssuer(domain?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
-            let sslRedirect = domain?.metadata?.annotations?.['w7panel.com/ssl-redirect'] == 'true';
+            let sslRedirect = domain?.metadata?.annotations?.[SSL_REDIRECT_ANNOTATION] == 'true';
             let secretName = domain?.spec?.tls?.[0]?.secretName || '';
             let children = this.parseChildren(domain);
 
@@ -387,7 +387,7 @@ export default {
                 secretName = this.domainToname(this.tlsForm.domain) + "-tls-secret";
             }else{
                 let is_auto_ssl = isAutoSslIssuer(data?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
-                let redirect = data?.metadata?.annotations?.['w7panel.com/ssl-redirect'] == 'true';
+                let redirect = data?.metadata?.annotations?.[SSL_REDIRECT_ANNOTATION] == 'true';
 
                 this.tlsForm.auto_ssl = this.manualOnly ? false : is_auto_ssl;
                 this.tlsForm.dnsProfileId = data?.metadata?.annotations?.['w7.cc/dns-profile'] || '';
@@ -545,10 +545,10 @@ export default {
                     }]
                 })
                 // 强制跳转
-                // data.metadata.annotations['w7panel.com/ssl-redirect'] = this.tlsForm.redirect? 'true' : 'false';
+
                 operation.push({
                     op: 'add',
-                    path: '/metadata/annotations/w7.cc~1ssl-redirect',
+                    path: '/metadata/annotations/' + SSL_REDIRECT_ANNOTATION.replace('/', '~1'),
                     value: this.tlsForm.redirect? 'true' : 'false'
                 })
             }
@@ -679,7 +679,7 @@ export default {
                 })
                 operation.push({
                     op: 'add',
-                    path: '/metadata/annotations/w7.cc~1ssl-redirect',
+                    path: '/metadata/annotations/' + SSL_REDIRECT_ANNOTATION.replace('/', '~1'),
                     value: this.tlsForm.redirect? 'true' : 'false'
                 })
                 return k8sproxy.patch("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+data.metadata.name, operation, {

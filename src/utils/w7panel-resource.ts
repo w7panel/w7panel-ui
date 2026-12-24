@@ -5,10 +5,13 @@ export const APPGROUP_API = `/apis/w7panel.com/v1alpha1/appgroups`;
 
 export const RESOURCE_GROUP_LABEL = 'w7panel.com/group-name';
 export const RESOURCE_IDENTIFIE_LABEL = 'w7panel.com/identifie';
-export const MICROAPP_PRESENTATION_KEY_LABEL = 'w7panel.com/presentation-key';
-export const MICROAPP_PRESENTATION_MODE_ANNOTATION = 'w7panel.com/presentation-mode';
-export const DENY_DELETE_ANNOTATION = 'w7panel.com/deny-delete';
-export const REQUIRE_HTTPS_ANNOTATION = 'w7panel.com/require-https';
+export const MICROAPP_PRESENTATION_KEY_LABEL = 'addon.w7panel.com/presentation-key';
+export const MICROAPP_PRESENTATION_MODE_ANNOTATION = 'addon.w7panel.com/presentation-mode';
+export const DENY_DELETE_ANNOTATION = 'addon.w7panel.com/deny-delete';
+export const REQUIRE_HTTPS_ANNOTATION = 'addon.w7panel.com/require-https';
+
+export const MICROAPP_MANIFEST_TYPE_ANNOTATION = 'addon.w7panel.com/manifest-type';
+export const SSL_REDIRECT_ANNOTATION = 'addon.w7panel.com/ssl-redirect';
 
 export const getTopAppGroupName = getResourceGroupName;
 

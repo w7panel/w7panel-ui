@@ -262,7 +262,7 @@
       canDeleteGroup(group) {
         return this.canDeleteFromGroup(group) &&
           !group.spec?.install && !group.spec?.addon && !group.metadata.labels?.['w7panel.com/parent'] &&
-          !group.metadata.annotations?.['w7.cc/uninstall-crds'];
+          !group.metadata.annotations?.['w7panel.com/uninstall-crds'];
       },
       queueingLabel(policy) {
         if (policy?.queueingStrategy === 'Disabled') return '已关闭';

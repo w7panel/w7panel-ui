@@ -65,7 +65,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
-import { jobMetadataForCreate, isInstallationJob, isBatchGroup, isSystemBatchGroup } from '@/utils/appgroup';
+import { START_PARAMS_ANNOTATION, jobMetadataForCreate, isInstallationJob, isBatchGroup, isSystemBatchGroup } from '@/utils/appgroup';
 import { quantity } from '@/utils/app-overview.mjs';
 
 import cronJob from "@/components/cron-job.vue"
@@ -540,9 +540,9 @@ export default {
                         annotations: {
                             ...previousMetadata?.annotations,
                             title: this.form.title,
-                            "w7.cc/job-source": 'cronjob',
-                            "w7.cc/job-source-name": data.metadata?.annotations?.['w7.cc/job-source-name'] || data.metadata.name,
-                            "w7.cc/job-source-title": data.metadata?.annotations?.['w7.cc/job-source-title'] || this.form.title,
+                            "w7panel.com/job-source": 'cronjob',
+                            "w7panel.com/job-source-name": previousMetadata?.annotations?.['w7panel.com/job-source-name'] || data.metadata?.annotations?.['w7panel.com/job-source-name'] || data.metadata.name,
+                            "w7panel.com/job-source-title": previousMetadata?.annotations?.['w7panel.com/job-source-title'] || data.metadata?.annotations?.['w7panel.com/job-source-title'] || this.form.title,
                         },
                         labels: {
                             ...previousMetadata?.labels,
@@ -560,7 +560,7 @@ export default {
                 data.spec = { ...data.spec, ...cronjobSpec };
                 if (!this.id) data.spec.concurrencyPolicy = 'Forbid';
                 if(group) data.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'] = group;
-                data.spec.jobTemplate.metadata.labels['w7.cc/job-source'] = 'cronjob';
+                data.spec.jobTemplate.metadata.labels['w7panel.com/job-source'] = 'cronjob';
                 data.spec.schedule = this.form.schedule;
             }else{
                 // 单次任务会以新名称创建，选择器由 Kubernetes 重新生成。
@@ -569,9 +569,9 @@ export default {
                 delete jobSpec.suspend;
                 data.spec = jobSpec;
                 data.metadata.annotations = data.metadata.annotations || {};
-                data.metadata.annotations["w7.cc/job-source"] ||= data.metadata.labels?.["w7.cc/job-source"] || 'custom';
-                data.metadata.annotations["w7.cc/job-source-name"] = data.metadata?.annotations?.['w7.cc/job-source-name'] || data.metadata.name;
-                data.metadata.annotations["w7.cc/job-source-title"] = data.metadata?.annotations?.['w7.cc/job-source-title'] || this.form.title;
+                data.metadata.annotations["w7panel.com/job-source"] ||= data.metadata.labels?.["w7panel.com/job-source"] || 'custom';
+                data.metadata.annotations["w7panel.com/job-source-name"] = data.metadata?.annotations?.['w7panel.com/job-source-name'] || data.metadata.name;
+                data.metadata.annotations["w7panel.com/job-source-title"] = data.metadata?.annotations?.['w7panel.com/job-source-title'] || this.form.title;
                 data.metadata.labels = data.metadata?.labels || {};
                 data.metadata.labels.searchJob = data.metadata?.labels?.searchJob || this.createName(10);
                 data.metadata.labels.type = 'job';
@@ -619,9 +619,10 @@ export default {
             return k8sproxy.get('/apis/apps/v1/namespaces/'+ this.namespaceActive +'/deployments').then(res=>{
                 let list = res?.data?.items || [];
                 list = list.map(i=>{
-                    let startParams = i?.metadata?.annotations?.['w7.cc/start-params'];
+                    let startParams = i?.metadata?.annotations?.[START_PARAMS_ANNOTATION];
                     try{
                         startParams = JSON.parse(startParams);
+                        if (!Array.isArray(startParams)) startParams = [];
                     }catch(e){
                         startParams = [];
                     }

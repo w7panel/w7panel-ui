@@ -1,6 +1,7 @@
 import { getMicroAppOrder } from './microapp-menu';
 import { APPGROUP_DEPENDENCY_LABEL_PREFIX, APP_PLUGIN_APPLICATION_TYPE } from './appgroup';
 import {
+  MICROAPP_MANIFEST_TYPE_ANNOTATION,
   MICROAPP_PRESENTATION_KEY_LABEL,
   MICROAPP_PRESENTATION_MODE_ANNOTATION,
   getResourceGroupName,
@@ -19,8 +20,6 @@ export interface ReverseDependentAppItem {
   title: string;
   version: string;
 }
-
-const MICROAPP_MANIFEST_TYPE_ANNOTATION = 'w7panel.com/manifest-type';
 
 function getMicroAppApplicationType(microApp: any) {
   return microApp?.metadata?.annotations?.[MICROAPP_MANIFEST_TYPE_ANNOTATION] || '';

@@ -33,6 +33,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import { START_PARAMS_ANNOTATION } from '@/utils/appgroup';
 import axios from 'axios';
 import { useNamespaceStore } from '@/store';
 
@@ -58,9 +59,10 @@ export default {
     methods: {
         init(){
             this.env = this.data?.spec?.template?.spec?.containers[0]?.env || [];
-            let list = this.data?.metadata?.annotations?.['w7.cc/start-params'];
+            let list = this.data?.metadata?.annotations?.[START_PARAMS_ANNOTATION];
             try{
                 list = JSON.parse(list);
+                if (!Array.isArray(list)) list = [];
             }catch(e){
                 list = [];
             }

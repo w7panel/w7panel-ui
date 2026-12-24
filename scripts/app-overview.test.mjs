@@ -217,7 +217,7 @@ test('resource inputs ignore Chart declarations and workload or AppGroup start-p
     assert.deepEqual(config.fields,[]);
     await saveInstallConfig(client,config);
     assert.equal(calls.length,1);
-    row.app.metadata.annotations['w7.cc/start-params'] = 'invalid';
+    row.app.metadata.annotations['addon.w7panel.com/start-params'] = 'invalid';
     option.helmValues = {W7_RESOURCE_CPU:'2'};
     const [item] = await loadInstallConfigs(client,group,[row],chart);
     assert.match(item.startup.error,/启动参数声明解析失败/);
@@ -413,7 +413,9 @@ function installFixture() {
     const ref = { resource: 'installs', name: 'store-config', namespace: 'team', uid: 'install-id' };
     group.metadata = { name: 'team.store', labels: { 'w7panel.com/namespace': 'team' }, annotations: { 'w7panel.com/addon-record': JSON.stringify(ref) } };
     app.spec.template.metadata.labels = { 'w7panel.com/identifie': 'seller-api' };
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+    app.metadata.annotations['w7.cc/start-params'] = 'invalid';
+    app.metadata.annotations['w7panel.com/start-params'] = 'invalid';
+    app.metadata.annotations['addon.w7panel.com/start-params'] = JSON.stringify([
         {name:'PORT', title:'端口', required:true}, {name:'LOCKED', lock:true},
         {name:'LIMIT', type:'resource-cpu'}, {name:'INTERNAL', hidden:true},
     ]);
@@ -449,7 +451,7 @@ function batchFixture() {
     root.id = 'apps/v1/Deployment/team/store';
     root.app.metadata.uid = 'root';
     delete root.app.spec.template.metadata.labels;
-    delete root.app.metadata.annotations['w7.cc/start-params'];
+    delete root.app.metadata.annotations['addon.w7panel.com/start-params'];
     const [main, child] = record.spec.installOptions;
     main.replicas = child.replicas = 2;
     main.envkv.push({name:'W7_RESOURCE_CPU',value:'2'});

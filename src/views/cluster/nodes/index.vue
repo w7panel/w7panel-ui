@@ -120,7 +120,7 @@
                                             <icon-tag />
                                         </span>
                                     </a-tooltip>
-                                    <a-popconfirm content="驱逐功能会将当前节点下所有的pod驱逐并按照相应策略重新分配应用，是否继续执行" @ok="openFuu(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
+                                    <a-popconfirm content="将列出当前节点可驱逐的 Pod，跳过受保护的 Pod。是否继续？" @ok="openFuu(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                         <a-tooltip content="驱逐">
                                             <span class="opt-icon">
                                                 <icon-loop />
@@ -209,15 +209,15 @@
         <a-modal v-model:visible="fuu.show" title="重分应用" width="900px" :popup-container="$popupContainer">
             <template #title>重分应用</template>
             <div class="df df-c pods">
-                <div v-for="(item,index) in fuu.list" :key="index" class="item df ai-c jc-b">
-                    <span class="c-blue">{{item.name}}</span>
+                <div v-for="item in fuu.list" :key="item.uid" class="item df ai-c jc-b">
+                    <span class="c-blue">{{item.namespace}}/{{item.name}}</span>
                     <span v-if="item.check" class="fs-20 c-green"><icon-check /></span>
                     <span v-else-if="fuu.start" class="fs-12 c-99">等待中...</span>
                 </div>
             </div>
             <template #footer>
                 <a-button @click="fuu.show=false">取消</a-button>
-                <a-button type="primary" @click="delfuu">确定</a-button>
+                <a-button type="primary" :disabled="!fuu.list.length || fuu.start" @click="delfuu">确定</a-button>
             </template>
         </a-modal>
 
@@ -1101,42 +1101,38 @@ export default {
         },
         async delfuu(){
             this.fuu.start = true;
-            let i = 0;
-            for(i=0; i<this.fuu.list.length && this.fuu.show; i++){
-                await k8sproxy.delete("/api/v1/namespaces/"+ this.fuu.list[i].namespace +"/pods/"+this.fuu.list[i].name).then(res=>{
-                    this.fuu.list[i].check = true;
-                });
-            }
-            if(i==this.fuu.list.length){
+            try {
+                for(const item of this.fuu.list){
+                    if(!this.fuu.show){return}
+                    const {namespace, name, uid, resourceVersion} = item;
+                    await k8sproxy.delete(`/api/v1/namespaces/${namespace}/pods/${name}`, {
+                        data: {apiVersion: 'v1', kind: 'DeleteOptions', preconditions: {uid, resourceVersion}},
+                    });
+                    item.check = true;
+                }
                 this.$message.success('操作成功');
+            } finally {
+                this.fuu.start = false;
                 this.fuu.show = false;
             }
         },
-        openFuu(row){
-            k8sproxy.get('/api/v1/pods', {loading:true}).then(res=>{
-                if(!res?.data){return}
-                let list = res.data?.items || [];
-                list = list.filter(i=>{
-                    return i.status.hostIP == row.internalIP
-                        && i.metadata?.labels?.app != 'w7panel'
-                        && i.metadata?.labels?.app != 'w7panel-offline'
-                        && i.metadata?.annotations?.['w7.cc/deny-delete'] != 'true'
-                        && i.metadata?.namespace != 'kube-system'
-                        && i.metadata?.namespace != 'higress-system'
-                })
-                // console.log(list.length)
-                this.fuu.list = list.map(i=>{
-                    return {
-                        name: i.metadata.name,
-                        kind: res.data.kind,
-                        api_version: res.data.apiVersion,
-                        namespace: i.metadata?.namespace,
-                        check: false,
-                    }
-                });
-                this.fuu.start = false;
-                this.fuu.show = true;
-            })
+        async openFuu(row){
+            const {data} = await k8sproxy.get('/api/v1/pods', {
+                params: {fieldSelector: `spec.nodeName=${row.name}`},
+                loading: true,
+            });
+            this.fuu.list = (data?.items || []).filter(({spec, metadata}) => {
+                const {namespace, labels, annotations} = metadata;
+                const denyDelete = annotations?.['app.w7panel.com/deny-delete'] ?? annotations?.['w7.cc/deny-delete'];
+                return spec.nodeName === row.name && denyDelete !== 'true'
+                    && !['kube-system', 'higress-system'].includes(namespace)
+                    && !['w7panel', 'w7panel-offline'].includes(labels?.app);
+            }).map(({metadata: {namespace, name, uid, resourceVersion}}) => ({namespace, name, uid, resourceVersion}));
+            if(!this.fuu.list.length){
+                this.$message.info('当前节点没有可驱逐的 Pod');
+                return;
+            }
+            this.fuu.show = true;
         },
         toDelete(item){
             this.nodeDelete = {

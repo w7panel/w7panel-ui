@@ -1,5 +1,8 @@
 const APP_GROUP_WORKLOAD_KINDS = ['deployment', 'statefulset', 'daemonset'];
 
+export const PANEL_METADATA_PREFIX = 'w7panel.com/';
+export const ADDON_METADATA_PREFIX = 'addon.w7panel.com/';
+export const START_PARAMS_ANNOTATION = ADDON_METADATA_PREFIX + 'start-params';
 export const APP_GROUP_ADDON_TYPE_LABEL = 'w7panel.com/addon-type';
 export const GATEWAY_PLUGIN_APPLICATION_TYPE = 'gateway-plugin';
 export const METRICS_PLUGIN_APPLICATION_TYPE = 'metrics-plugin';
@@ -56,7 +59,8 @@ export function getAppGroupIdentifie(group: any) {
 }
 
 export function getAppGroupAnnotation(group: any, name: string) {
-    return group?.metadata?.annotations?.[`w7panel.com/${name}`];
+    const prefix = name === 'app-attribute' ? ADDON_METADATA_PREFIX : PANEL_METADATA_PREFIX;
+    return group?.metadata?.annotations?.[prefix + name];
 }
 
 export function getSchedulingGroup(resource: any, namespace: string, kind = resource?.kind): string {
@@ -110,7 +114,8 @@ export async function resolveManualReplicaPatch(client: any, resource: any, repl
 }
 
 export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete' | 'official-app') {
-    return group?.metadata?.labels?.[`w7panel.com/${name}`] === 'true';
+    const prefix = isBatchGroup(group) ? PANEL_METADATA_PREFIX : ADDON_METADATA_PREFIX;
+    return group?.metadata?.labels?.[prefix + name] === 'true';
 }
 
 export function getAppGroupApplicationType(appGroup: any) {
@@ -499,16 +504,19 @@ function taskAnnotations(task: any, kind: string) {
     return {};
 }
 
+export function jobSourceField(metadata: any, name = 'job-source') {
+    const key = PANEL_METADATA_PREFIX + name;
+    return metadata?.annotations?.[key] ?? metadata?.labels?.[key];
+}
+
 // 首页统计与详情共用展示归属。展示标签不参与调度，也不能在编辑时写成调度注解。
 export function taskGroupName(task: any, namespace: string, kind: string) {
     const meta = task?.metadata;
     if (!meta?.name || meta.deletionTimestamp) return '';
     const l = meta.labels || {};
-    const a = meta.annotations || {};
-    const source = 'w7.cc/job-source';
     let ns = meta.namespace || namespace;
     if (kind === 'Job') {
-        if (l[source] === 'cronjob' || a[source] === 'cronjob' || l['w7panel.com/cronjob-uid'] || meta.ownerReferences?.some((ref: any) => ref.kind === 'CronJob')) return '';
+        if (jobSourceField(meta) === 'cronjob' || l['w7panel.com/cronjob-uid'] || meta.ownerReferences?.some((ref: any) => ref.kind === 'CronJob')) return '';
         if (ns === 'default' && l['w7panel.com/helm-install'] === 'true') ns = l['w7panel.com/appgroup-namespace'] || ns;
     }
     if (ns !== namespace) return '';
@@ -524,8 +532,8 @@ export function isInstallationJob(task: any) {
     const a = task?.metadata?.annotations || {};
     const l = task?.metadata?.labels || {};
     return a['w7panel.com/helm-install'] === 'true' || l['w7panel.com/helm-install'] === 'true' ||
-        a['w7.cc/helm-install'] === 'true' || l['w7.cc/helm-install'] === 'true' || !!a['helm.sh/hook'] ||
-        ['install', 'upgrade', 'uninstall', 'requireinstall', 'helm'].includes(l['w7panel.com/shell-type'] || l['w7.cc/shell-type']) ||
+        !!a['helm.sh/hook'] ||
+        ['install', 'upgrade', 'uninstall', 'requireinstall', 'helm'].includes(l['w7panel.com/shell-type']) ||
         a['w7panel.com/skip-appgroup-scheduling'] === 'true' ||
         task.spec?.template?.metadata?.annotations?.['w7panel.com/skip-appgroup-scheduling'] === 'true';
 }
@@ -535,15 +543,15 @@ export function taskSource(task: any, kind: string, group?: any) {
     const l = task.metadata.labels || {};
     if (kind === 'Job' && isInstallationJob(task)) {
         if (a['helm.sh/hook']) return '应用生命周期脚本';
-        const shellType = l['w7panel.com/shell-type'] || l['w7.cc/shell-type'];
+        const shellType = l['w7panel.com/shell-type'];
         if (shellType === 'upgrade') return '应用升级';
         if (shellType === 'uninstall') return '应用卸载';
         return '应用安装';
     }
-    if (a['w7panel.com/custom-hook'] === 'true' || a['w7.cc/custom-hook'] === 'true') return '应用脚本';
+    if (a['addon.w7panel.com/custom-hook'] === 'true') return '应用脚本';
     if (isSystemBatchGroup(group)) return getAppGroupTitle(group);
-    if (['appgroup', 'deployment'].includes(a['w7.cc/job-source'] || l['w7.cc/job-source']) ||
-        a['meta.helm.sh/release-name'] || l['w7panel.com/group-name'] || l['w7.cc/group-name']) return '应用任务';
+    if (['appgroup', 'deployment'].includes(jobSourceField(task.metadata)) ||
+        a['meta.helm.sh/release-name'] || l['w7panel.com/group-name']) return '应用任务';
     return '计划任务';
 }
 

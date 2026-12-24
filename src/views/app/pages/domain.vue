@@ -305,7 +305,7 @@
                     <a-form-item label="域名" style="margin-bottom:0;" field="domain">
                         <div class="fc df df-c">
                             <a-input v-model="domainForm.domain" :disabled="whiteList.length && (domainForm.whiteDomain==-1||whiteList[domainForm.whiteDomain].prefixRandom)" placeholder="请输入域名" size="large" :spellcheck="false" >
-                                <template #prepend>{{domainForm.auto_ssl || (domainForm.name && dataList.some(item=>item.metadata.name===domainForm.name && item.metadata.annotations?.[TLS_ROUTE]==='passthrough'))?'https://':'http://'}}</template>
+                                <template #prepend>{{domainForm.auto_ssl || (domainForm.name && dataList.some(item=>item.metadata.name===domainForm.name && isPassthroughIngress(item)))?'https://':'http://'}}</template>
                                 
                                 <template v-if="whiteList.length && domainForm.whiteDomain!=-1" #append>
                                     <a-select v-model="domainForm.whiteDomain" @change="whiteList[domainForm.whiteDomain].prefixRandom?domainForm.domain=createShortUuid():null;">
@@ -318,7 +318,7 @@
                                 <span class="c-red">当前域名不符合管理员设置的域名白名单规则，是否需要更改？ </span>
                                 <span class="c-blue cursor ml-10" @click="domainForm.domain='';domainForm.whiteDomain=0;whiteList[domainForm.whiteDomain].prefixRandom?domainForm.domain=createShortUuid():null;">更改</span>
                             </span>
-                            <wildcard-auto-ssl v-model="domainForm.auto_ssl" :required="domainForm.forceSSL" :disabled="!!domainForm.name && dataList.some(item=>item.metadata.name===domainForm.name && item.metadata.annotations?.[TLS_ROUTE]==='passthrough')" v-model:profile-id="domainForm.dnsProfileId" v-model:auto-resolve="domainForm.autoResolve" :host="domainFormFullHost" :namespace="namespaceActive" class="mt-16" />
+                            <wildcard-auto-ssl v-model="domainForm.auto_ssl" :required="domainForm.forceSSL" :disabled="!!domainForm.name && dataList.some(item=>item.metadata.name===domainForm.name && isPassthroughIngress(item))" v-model:profile-id="domainForm.dnsProfileId" v-model:auto-resolve="domainForm.autoResolve" :host="domainFormFullHost" :namespace="namespaceActive" class="mt-16" />
                         </div>
                     </a-form-item>
 
@@ -637,7 +637,7 @@ import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
 import { filterAppGroupWorkloadItems, getAppGroupAnnotation } from '@/utils/appgroup';
 import { cleanupIngressPluginRules, WASM_PLUGIN_API, resolvePluginMicroapp } from '@/utils/gateway-plugin';
-import { DENY_DELETE_ANNOTATION, MICROAPP_API, REQUIRE_HTTPS_ANNOTATION, getResourceGroupName, loadResourcesByGroupNames } from '@/utils/w7panel-resource';
+import { SSL_REDIRECT_ANNOTATION, MICROAPP_MANIFEST_TYPE_ANNOTATION, DENY_DELETE_ANNOTATION, MICROAPP_API, REQUIRE_HTTPS_ANNOTATION, getResourceGroupName, loadResourcesByGroupNames } from '@/utils/w7panel-resource';
 import gatewayPluginConfig from '@/components/gateway-plugin-config.vue';
 
 const type3Backend = {
@@ -811,6 +811,9 @@ export default {
         },
     },
     methods: {
+        isPassthroughIngress(item){
+            return item.metadata?.annotations?.[TLS_ROUTE] === 'passthrough';
+        },
         isPlaceholderDomain(value) {
             if (!value) return false;
             try {
@@ -867,7 +870,7 @@ export default {
                 (data?.items || []).forEach(item=>{
                     const name = item?.metadata?.name || '';
                     const frontendUrl = String(item?.spec?.frontendUrl || '').trim();
-                    const manifestType = item?.metadata?.annotations?.['w7panel.com/manifest-type'];
+                    const manifestType = item?.metadata?.annotations?.[MICROAPP_MANIFEST_TYPE_ANNOTATION];
                     if(!name || !frontendUrl || manifestType=='gateway-plugin'){ return; }
                     appMap.set(name, {
                         name,
@@ -942,7 +945,7 @@ export default {
             const names = [row.name, ...(row.part || []).map(i=>i.name)];
             if(names.some(name=>this.ingressDeleteDenied(name))){ return true; }
             const annotations = this.dataList.find(i=>i.metadata?.name===row.name)?.metadata?.annotations || {};
-            return !(DENY_DELETE_ANNOTATION in annotations) && !this.inRvproxy && this.appDefaultDomain===row.fullDomain;
+            return annotations?.[DENY_DELETE_ANNOTATION] === undefined && !this.inRvproxy && this.appDefaultDomain===row.fullDomain;
         },
         async multipleDelete(){
             let arr = [];
@@ -1413,7 +1416,7 @@ export default {
                 
                 let is_auto_ssl = isAutoSslIssuer(i?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
                 let is_passthrough = i?.metadata?.annotations?.[TLS_ROUTE] === 'passthrough';
-                let redirect = i?.metadata?.annotations?.['w7panel.com/ssl-redirect'] == 'true';
+                let redirect = i?.metadata?.annotations?.[SSL_REDIRECT_ANNOTATION] == 'true';
                 
                 let {domain, whiteDomain} = this.matchWhiteDomain(i?.spec?.rules?.[0]?.host);
 
@@ -1819,9 +1822,9 @@ export default {
 
                     data.spec.rules[0].host = fullDomain;
                     data.metadata.annotations = data.metadata.annotations || {};
-                    if(data.metadata.annotations[TLS_ROUTE]!=='passthrough' && (this.domainForm.forceSSL || data.metadata.annotations[REQUIRE_HTTPS_ANNOTATION]==='true')){
+                    if(data.metadata.annotations?.[TLS_ROUTE]!=='passthrough' && (this.domainForm.forceSSL || data.metadata.annotations?.[REQUIRE_HTTPS_ANNOTATION]==='true')){
                         this.domainForm.auto_ssl = true;
-                        data.metadata.annotations['w7panel.com/ssl-redirect'] = 'true';
+                        data.metadata.annotations[SSL_REDIRECT_ANNOTATION] = 'true';
                         data.metadata.annotations['higress.io/ssl-redirect'] = 'true';
                     }
                     delete data.metadata.resourceVersion;
@@ -1837,7 +1840,7 @@ export default {
                     if(this.domainForm.path && data?.spec?.rules?.[0]?.http?.paths?.[0]){
                         data.spec.rules[0].http.paths[0].path = '/' + this.domainForm.path.replace(/^\//,'');
                     }
-                    if(this.domainForm.auto_ssl && data.metadata.annotations[TLS_ROUTE]!=='passthrough'){
+                    if(this.domainForm.auto_ssl && data.metadata.annotations?.[TLS_ROUTE]!=='passthrough'){
                         data.metadata.annotations['cert-manager.io/cluster-issuer'] = 'w7-letsencrypt-prod';
                         data.metadata.annotations['cert-manager.io/renew-before'] = '30m';
                         data.spec.tls = [{
@@ -1876,7 +1879,7 @@ export default {
                             await this.patchFirstAppStartParamsDomainUrl(domain);
                         }catch{}
                     }
-                    if(data.metadata.annotations[TLS_ROUTE]!=='passthrough') await applyWildcardSsl(data, this.domainForm.dnsProfileId);
+                    if(data.metadata.annotations?.[TLS_ROUTE]!=='passthrough') await applyWildcardSsl(data, this.domainForm.dnsProfileId);
                     const updatedIngress = await k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domainForm.name, data, {loading:true});
                     return Promise.resolve(updatedIngress).then(async res=>{
                         // 修改子目录 域名 ssl
@@ -1988,7 +1991,7 @@ export default {
                     if(this.domainForm.auto_ssl){
                         data.metadata.annotations['cert-manager.io/cluster-issuer'] = 'w7-letsencrypt-prod';
                         data.metadata.annotations['cert-manager.io/renew-before'] = '30m';
-                        data.metadata.annotations['w7panel.com/ssl-redirect'] = 'false';
+                        data.metadata.annotations[SSL_REDIRECT_ANNOTATION] = 'false';
                         data.spec.tls = [{
                             hosts: [fullDomain],
                             secretName:  this.domainToname(fullDomain) + "-tls-secret"
@@ -2189,6 +2192,8 @@ export default {
                     if(!data || !data.spec || !data.spec.rules){return}
                     data = JSON.parse(JSON.stringify(data))
                     delete data.metadata.annotations[TLS_ROUTE];
+
+
                     delete data.metadata.annotations[TLS_SERVICE];
                     delete data.metadata.annotations[TLS_PORT];
 
