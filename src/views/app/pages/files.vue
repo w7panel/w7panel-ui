@@ -75,9 +75,19 @@
                     </a-breadcrumb>
                 </div>
                 
-                <a-table :data="fileList" :loading="isInitializingFileList || loading" class="mt-20 filetable" :row-selection="rowSelection" v-model:selectedKeys="selectedKeys" :pagination="false">
+                <a-table
+                    :data="fileList"
+                    :loading="isInitializingFileList || loading"
+                    class="mt-20 filetable"
+                    :class="{ 'filetable-virtual': fileTableWindow }"
+                    :scroll="fileTableWindow ? { x: '100%', minWidth: 900 } : undefined"
+                    :virtual-list-props="fileTableWindow"
+                    :row-selection="rowSelection"
+                    v-model:selectedKeys="selectedKeys"
+                    :pagination="false"
+                >
                     <template #columns>
-                        <a-table-column title="名称">
+                        <a-table-column title="名称" data-index="name">
                             <template #cell="{ record }">
                                 <div class="df ai-c">
                                     <a-tooltip v-if="record.type!=='symlink'" :content="form.isMount || testForever(partPath + record.name)?'永久文件':'临时文件'">
@@ -97,17 +107,17 @@
                                     <img v-else-if="record.type=='symlink' &&!record.is_dir" src="@/assets/image/_lfile.png" style="width:20px;height:20px;" class="icon" />
                                     <img v-else src="@/assets/image/_file.png" style="width:20px;height:20px;" class="icon" />
 
-                                    <input v-if="rename.row && rename.row === record" type="text" class="renameinput" v-model="rename.name" @blur="renameSubmit" @keydown.enter="renameSubmit" :spellcheck="false" />
+                                    <input v-if="rename.row && rename.row === record" type="text" class="renameinput" v-model="rename.name" @blur="renameSubmit" @keydown.enter.prevent="$event.target.blur()" :spellcheck="false" />
                                     <span v-else class="ml-10 filename fs-14 one-hide" :title="record.name" style="display:-webkit-box;" :class="{'disabled-file': !canOpenRecord(record)}" @click="canOpenRecord(record) && intoFile(record)">{{ record.name }}</span>
                                 </div>
                             </template>
                         </a-table-column>
-                        <a-table-column title="权限/所有者">
+                        <a-table-column title="权限/所有者" data-index="power">
                             <template #cell="{ record }">{{ record.power }} / {{ record.user }}</template>
                         </a-table-column>
                         <a-table-column title="大小" data-index="filesize"></a-table-column>
-                        <a-table-column title="修改时间" data-index="utime"></a-table-column>
-                        <a-table-column title="操作" :width="320">
+                        <a-table-column title="修改时间" data-index="utime" :width="fileTableWindow ? 180 : undefined"></a-table-column>
+                        <a-table-column title="操作" data-index="fileOperations" :width="320">
                             <template #cell="{ record }">
                                 <div class="options">
                                     <a-tooltip v-if="canEditContent(record)" content="下载">
@@ -168,22 +178,29 @@
                         <div class="sidebar-path" v-if="file.sidebarPath">
                             <span class="path-text">{{file.sidebarPath}}</span>
                         </div>
-                        <div class="sidebar-content" v-if="file.sidebarFiles.length > 0">
-                            <div 
-                                v-for="(item, index) in file.sidebarFiles" 
-                                :key="index"
-                                class="sidebar-file-item"
-                                :class="{'active': isFileActive(item), 'is-dir': item.is_dir, 'is-symlink': item.is_symlink}"
-                                @click="openSidebarFile(item)"
-                                :title="getItemTitle(item)"
-                            >
-                                <icon-storage v-if="item.is_symlink" />
-                                <icon-file v-else-if="!item.is_dir" />
-                                <icon-folder v-else />
-                                <span class="file-name">{{item.name}}</span>
-                                <span class="file-size" v-if="!item.is_dir && item.size">{{formatSize(item.size)}}</span>
-                            </div>
-                        </div>
+                        <a-list
+                            v-if="file.sidebarFiles.length > 0"
+                            class="sidebar-file-list"
+                            :data="file.sidebarFiles"
+                            :bordered="false"
+                            :scrollbar="false"
+                            :virtual-list-props="{ height: '100%', itemKey: 'name', fixedSize: true, estimatedSize: 28, buffer: 30 }"
+                        >
+                            <template #item="{ item }">
+                                <div
+                                    class="sidebar-file-item"
+                                    :class="{'active': isFileActive(item), 'is-dir': item.is_dir, 'is-symlink': item.is_symlink}"
+                                    @click="openSidebarFile(item)"
+                                    :title="getItemTitle(item)"
+                                >
+                                    <icon-storage v-if="item.is_symlink" />
+                                    <icon-file v-else-if="!item.is_dir" />
+                                    <icon-folder v-else />
+                                    <span class="file-name">{{item.name}}</span>
+                                    <span class="file-size" v-if="!item.is_dir && item.size">{{formatSize(item.size)}}</span>
+                                </div>
+                            </template>
+                        </a-list>
                         <div class="sidebar-content" v-else-if="file.sidebarLoading">
                             <div class="sidebar-loading">
                                 <icon-loading /> 加载中...
@@ -750,15 +767,18 @@ export default {
         workloadContainerName(){
             return this.targetContainer || this.appData?.spec?.template?.spec?.containers?.[0]?.name;
         },
+        fileTableWindow(){
+            return this.fileList.length > 30
+                ? { height: 'min(60vh, 48rem)', fixedSize: true, estimatedSize: 52 }
+                : undefined;
+        },
         selectedRecord(){
             return this.fileList.find(f=>f.key===this.selectedKeys?.[0]) || null;
         },
         allSelectedOperable(){
             if(!this.selectedKeys?.length){ return false; }
-            return this.selectedKeys.every(key=>{
-                const row = this.fileList.find(f=>f.key===key);
-                return this.canOperateNode(row);
-            });
+            const records = new Map(this.fileList.map(row => [row.key, row]));
+            return this.selectedKeys.every(key => this.canOperateNode(records.get(key)));
         },
         pathArr(){
             if(!this.form.path){ return []; }
@@ -3256,34 +3276,30 @@ export default {
         },
         // 重命名 - 使用 WebDAV MOVE 替代 exec2
         async renameSubmit(){
-            let oldname = this.rename.row.type=='symlink'? this.rename.row.name.replace(/\s*->\s*.*$/,'') : this.rename.row.name;
-            if(this.rename.name == oldname || !this.rename.name){
-                this.rename.row = null;
-                this.rename.name = '';
-                return;
-            }
-            if(this.rename.row.fromFileCatch){
-                let find = this.fileCatch.find(i=>i.fileName == this.rename.row.name && i.path==this.showPath);
-                if(find){
-                    find.fileName = this.rename.name;
+            const { row, name } = this.rename;
+            if(!row){ return; }
+            this.rename.row = null;
+            this.rename.name = '';
+
+            const oldname = row.type === 'symlink' ? row.name.replace(/\s*->\s*.*$/, '') : row.name;
+            if(name === oldname || !name){ return; }
+            if(row.fromFileCatch){
+                const file = this.fileCatch.find(i=>i.fileName == row.name && i.path==this.showPath);
+                if(file){
+                    file.fileName = name;
                     this.$message.success('操作成功');
                     this.refreshCatch();
                 }
-                this.rename.row = null;
-                this.rename.name = '';
                 return;
             }
-            if(this.isMountFileRecord(this.rename.row)){
+            if(this.isMountFileRecord(row)){
                 this.$message.warning('挂载文件暂不支持重命名');
-                this.rename.row = null;
-                this.rename.name = '';
                 return;
             }
-            
-            // 使用 WebDAV MOVE 替代 exec2 mv
+
             const srcPath = this.normalizeWebdavPath(this.partPath + oldname);
-            const dstPath = this.normalizeWebdavPath(this.partPath + this.rename.name);
-            
+            const dstPath = this.normalizeWebdavPath(this.partPath + name);
+
             try {
                 await axios({
                     url: this.buildWebdavRequestUrl(srcPath),
@@ -3299,9 +3315,6 @@ export default {
                 console.error('重命名失败:', err);
                 this.$message.error('重命名失败: ' + (err.response?.data?.msg || err.message));
             }
-            
-            this.rename.row = null;
-            this.rename.name = '';
         },
         // 删除
         async deleteFile(row, multiple){
@@ -3850,6 +3863,9 @@ export default {
 }
 .btn-groups .arco-btn-outline{padding:0 10px; border-color:var(--color-border-3); color:var(--color-text-2);}
 .btn-groups .arco-btn-outline.arco-btn-disabled{border-color:var(--color-border-2); color:var(--color-text-4);}
+.filetable-virtual .arco-table-td { height: 52px; white-space: nowrap; }
+.filetable-virtual .filename,
+.filetable-virtual .renameinput { min-width: 0; }
 .filetable .opt-icon{cursor:pointer; box-sizing:border-box; display:inline-block; line-height:1; min-width:24px; padding:4px; border-radius:2px; font-size:16px; color:#165dff;}
 body[arco-theme='dark'] .filetable .opt-icon{color:#3c7eff;}
 .filetable .opt-icon:hover{background:var(--color-secondary-hover);}
@@ -3901,27 +3917,27 @@ body[arco-theme='dark'] .filetable .opt-icon{color:#3c7eff;}
 /* 编辑器内滚动条 */
 .editor-wrapper::-webkit-scrollbar,
 .editor-tabs-scroll::-webkit-scrollbar,
-.sidebar-content::-webkit-scrollbar,
+.sidebar-file-list .arco-virtual-list::-webkit-scrollbar,
 #editor_textarea .cm-scroller::-webkit-scrollbar {
     width: 10px;
     height: 10px;
 }
 .editor-wrapper::-webkit-scrollbar-track,
 .editor-tabs-scroll::-webkit-scrollbar-track,
-.sidebar-content::-webkit-scrollbar-track,
+.sidebar-file-list .arco-virtual-list::-webkit-scrollbar-track,
 #editor_textarea .cm-scroller::-webkit-scrollbar-track {
     background: var(--color-bg-1, #1e1e1e);
 }
 .editor-wrapper::-webkit-scrollbar-thumb,
 .editor-tabs-scroll::-webkit-scrollbar-thumb,
-.sidebar-content::-webkit-scrollbar-thumb,
+.sidebar-file-list .arco-virtual-list::-webkit-scrollbar-thumb,
 #editor_textarea .cm-scroller::-webkit-scrollbar-thumb {
     background: var(--color-fill-4, #424242);
     border-radius: 5px;
 }
 .editor-wrapper::-webkit-scrollbar-thumb:hover,
 .editor-tabs-scroll::-webkit-scrollbar-thumb:hover,
-.sidebar-content::-webkit-scrollbar-thumb:hover,
+.sidebar-file-list .arco-virtual-list::-webkit-scrollbar-thumb:hover,
 #editor_textarea .cm-scroller::-webkit-scrollbar-thumb:hover {
     background: var(--color-text-4, #4f4f4f);
 }
@@ -4137,7 +4153,14 @@ body[arco-theme='light'] .tabs-scroll-btn:hover {
 }
 .sidebar-path .path-text { word-break: break-all; }
 .sidebar-content { flex: 1 1 0; overflow-y: auto; padding: 2px 0; min-height: 0; }
-.sidebar-file-item { 
+.sidebar-file-list { flex: 1 1 0; min-height: 0; overflow: hidden; }
+.sidebar-file-list .arco-list-spin,
+.sidebar-file-list .arco-spin-children,
+.sidebar-file-list .arco-list,
+.sidebar-file-list .arco-list-content-wrapper { height: 100%; }
+.sidebar-file-item {
+    box-sizing: border-box;
+    height: 28px;
     padding: 4px 10px; 
     cursor: pointer; 
     display: flex; 
