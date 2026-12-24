@@ -241,10 +241,14 @@
             </div>
         </div>
         <!-- 添加修改域名 -->
-        <a-drawer :width="700" :visible="domainForm.show" @ok="submitDomainForm" @cancel="domainForm.show=false;" unmountOnClose :popup-container="$popupContainer">
+        <a-drawer :width="700" :visible="domainForm.show" :ok-button-props="{ disabled: domainForm.initializing }"
+            @ok="submitDomainForm" @cancel="domainForm.show=false;" unmountOnClose :popup-container="$popupContainer">
             <template #title>{{domainForm.title}}</template>
-            
-            <a-spin :loading="domainForm.loading" style="width:100%;">
+
+            <div v-if="domainForm.initializing" class="df jc-c padding-20" role="status">
+                <a-spin tip="正在加载域名配置" />
+            </div>
+            <a-spin v-else :loading="!domainForm.name && domainForm.loading" style="width:100%;">
                 <a-form :model="domainForm" ref="domainForm" :rules="rules" validate-trigger="blur" auto-label-width class="padding-20" >
                     <a-form-item v-if="!domainForm.name" label="">
                         <a-radio-group v-model="domainForm.originType" @change="chengeFormOriginType">
@@ -1021,13 +1025,16 @@ export default {
                 };
             }).filter(item=>item.ports.length);
         },
-        async getWhiteList(){
+        async getWhiteList(isCurrent = () => true){
             this.whiteListReady = false;
             try {
-                this.whiteList = await loadDomainWhiteList();
+                const list = await loadDomainWhiteList();
+                if(!isCurrent()) return false;
+                this.whiteList = list;
                 this.whiteListReady = true;
                 return true;
             } catch {
+                if(!isCurrent()) return false;
                 this.whiteList = [];
                 this.$message.error('域名白名单加载失败，请重试');
                 return false;
@@ -1101,6 +1108,7 @@ export default {
                 ...this.domainForm,
                 title: '',
                 show: false,
+                initializing: false,
                 originType: 2,
                 app: primary?.backend?.svc_name,
                 appPorts: [],
@@ -1176,9 +1184,10 @@ export default {
                 this.$emit('refresh');
             });
         },
-        refreshGroup(){
+        refreshGroup(isCurrent){
             if(this.inRvproxy){return;}
-            return k8sproxy.get(getAppGroupApi(this.groupIdentity.groupName)).then(res=>{
+            return k8sproxy.get(getAppGroupApi(this.groupIdentity.groupName), {noAlert: !!isCurrent}).then(res=>{
+                if(isCurrent && !isCurrent()) return;
                 this.groupData = res?.data;
                 this.appList = filterAppGroupWorkloadItems(res.data?.status?.runtime?.items || []).map(i=>{
                     return {
@@ -1725,19 +1734,44 @@ export default {
         },
         // 修改添加域名
         async domainFormShow(item){
-            if(!await this.getWhiteList()){ return; }
+            this.domainForm = {
+                show: true,
+                title: item.name ? '修改域名' : '添加域名',
+                name: item.name || '',
+                initializing: true,
+                loading: this.domainForm.loading,
+            };
+            // 关闭或切换域名后，旧请求不能再回填表单或共享的域名规则。
+            const form = this.domainForm;
+            const isCurrent = () => form.show && this.domainForm === form;
+            try {
+                const [ready] = await Promise.all([
+                    this.getWhiteList(isCurrent),
+                    !this.inRvproxy && !this.groupData && this.refreshGroup(isCurrent),
+                ]);
+                if(!isCurrent()) return;
+                if(!ready){
+                    form.show = false;
+                    return;
+                }
+                if(!this.inRvproxy && !this.groupData) throw new Error('缺少应用组信息');
+            } catch {
+                if(isCurrent()){
+                    form.show = false;
+                    this.$message.error('应用组信息加载失败，请重试');
+                }
+                return;
+            }
             const matched = item.name && item.whiteDomain === -1 ? this.matchWhiteDomain(item.domain) : null;
             const forceSSL = this.dataList.some(i=>(i.metadata?.name===item.name || i.metadata?.labels?.parents===item.name) && i.metadata?.annotations?.[REQUIRE_HTTPS_ANNOTATION]==='true');
-            this.domainForm.appgroup = '';
-            let originType = item.originType || (this.inRvproxy? 1 : 2);
             this.domainForm = {
-                ...this.domainForm,
+                ...form,
+                initializing: false,
                 is_default: !this.inRvproxy && this.appDefaultDomain==item.fullDomain,
-                title: item.name?'修改域名':'添加域名',
-                show: true,
+                appgroup: '',
                 app: item.name ? (item.app || '') : '',
 
-                originType: originType,
+                originType: item.originType || (this.inRvproxy? 1 : 2),
                 appPorts: item.name && !this.inRvproxy ? (this.appPorts?.[item.app] || []) : [],
                 ingressclass: item.ingressclass || this.ingressclassList?.[0] || '',
                 domain: matched?.domain ?? item.domain ?? '',
@@ -1746,7 +1780,6 @@ export default {
                 autoResolve: false,
                 forceSSL,
                 dnsProfileId: this.dataList.find(i=>i?.metadata?.name === item.name)?.metadata?.annotations?.['w7.cc/dns-profile'] || '',
-                name: item.name || '',
                 path: '',
                 whiteDomain: item.name? (matched?.whiteDomain ?? item.whiteDomain) : 0,
                 destination: item.destination,
@@ -1791,7 +1824,7 @@ export default {
             }).catch(()=>{})
         },
         submitDomainForm(eve){
-            if(!this.whiteListReady){ return Promise.reject(new Error('域名白名单尚未加载')); }
+            if(this.domainForm.initializing || !this.whiteListReady){ return Promise.reject(new Error('域名配置尚未加载')); }
             this.normalizeDirectAppTarget(this.domainForm);
             return new Promise((resolve,reject)=>{
                 if(!this.domainForm.name && this.domainForm.originType==2 && (!this.domainForm.app || !this.domainForm.port)){

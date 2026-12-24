@@ -107,3 +107,96 @@ test('changed Vue scripts and templates compile', () => {
     assert.deepEqual(template.errors, []);
   }
 });
+
+function drawerView(loadDomainWhiteList = async () => []) {
+  const writes = [], warnings = [];
+  const save = async (...args) => { writes.push(args); };
+  const options = component('src/views/app/pages/domain.vue', {
+    loadDomainWhiteList, k8sproxy: {post:save, put:save, patch:save},
+  });
+  return {
+    ...options.data(), ...options.methods, writes, warnings, $refs:{},
+    groupData:{spec:{}}, currentDirectApp:{name:'shop'}, appDefaultDomain:'',
+    $message:{error:message => warnings.push(message)},
+    get domainFormFullHost() { return options.computed.domainFormFullHost.call(this); },
+  };
+}
+
+test('placeholder drawer opens immediately and waits for both policies before allowing edits', async () => {
+  const rules = Promise.withResolvers(), group = Promise.withResolvers();
+  let requested = false;
+  const view = drawerView(() => { requested = true; return rules.promise; });
+  const root = ingress('root', {[REQUIRE_HTTPS_ANNOTATION]:'true'});
+  view.dataList = [root];
+  view.groupData = null;
+  view.refreshGroup = async () => { view.groupData = await group.promise; };
+  const host = root.spec.rules[0].host;
+  const opening = view.domainFormShow({name:'root',host,domain:host,whiteDomain:-1});
+  assert.equal(view.domainForm.show, true);
+  assert.equal(view.domainForm.title, '修改域名');
+  assert.equal(view.domainForm.initializing, true);
+  assert.equal(requested, true);
+  rules.resolve([]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.domainForm.initializing, true);
+  await assert.rejects(view.submitDomainForm({}), /尚未加载/);
+  assert.equal(view.writes.length, 0);
+  group.resolve({spec:{}});
+  await opening;
+  assert.equal(view.domainForm.initializing, false);
+  assert.equal(view.domainFormFullHost, host);
+  assert.equal(view.domainForm.auto_ssl, true);
+});
+
+test('cancelled edits cannot reopen the drawer or replace a newer whitelist', async () => {
+  const first = Promise.withResolvers();
+  let calls = 0;
+  const view = drawerView(async () => ++calls === 1 ? first.promise : [{domain:'example.com'}]);
+  const opening = view.domainFormShow({name:'root',host:'pending.invalid'});
+  view.domainForm.show = false;
+  await view.domainFormShow({name:'second',host:'shop.example.com',domain:'shop.example.com',whiteDomain:-1});
+  first.resolve([{domain:'old.test'}]);
+  await opening;
+  assert.equal(view.domainForm.name, 'second');
+  assert.equal(view.domainForm.domain, 'shop');
+  assert.equal(view.domainFormFullHost, 'shop.example.com');
+  assert.equal(view.whiteList[0].domain, 'example.com');
+  assert.equal(view.warnings.length, 0);
+});
+
+test('failed whitelist closes the drawer without permitting a save', async () => {
+  const view = drawerView(async () => { throw new Error('denied'); });
+  await view.domainFormShow({name:'root',host:'pending.invalid'});
+  assert.equal(view.domainForm.show, false);
+  assert.equal(view.whiteListReady, false);
+  assert.match(view.warnings[0], /白名单加载失败/);
+  assert.equal(view.writes.length, 0);
+});
+
+test('closing during initialization ignores late errors and allows a fresh add', async () => {
+  const rules = Promise.withResolvers();
+  let calls = 0;
+  const view = drawerView(() => ++calls === 1 ? rules.promise : []);
+  const opening = view.domainFormShow({name:'root',host:'pending.invalid'});
+  view.domainForm.show = false;
+  rules.reject(new Error('late response'));
+  await opening;
+  assert.equal(view.domainForm.show, false);
+  assert.equal(view.warnings.length, 0);
+  await view.domainFormShow({});
+  assert.equal(view.domainForm.title, '添加域名');
+  assert.equal(view.domainForm.show, true);
+  assert.equal(view.domainForm.initializing, false);
+  assert.equal(view.domainForm.domain, '');
+});
+
+test('missing group information blocks editing even when the whitelist succeeds', async () => {
+  const view = drawerView();
+  view.groupData = null;
+  view.refreshGroup = async () => { throw new Error('unavailable'); };
+  await view.domainFormShow({name:'root',host:'pending.invalid'});
+  assert.equal(view.domainForm.show, false);
+  assert.match(view.warnings[0], /应用组信息加载失败/);
+  await assert.rejects(view.submitDomainForm({}), /尚未加载/);
+  assert.equal(view.writes.length, 0);
+});
