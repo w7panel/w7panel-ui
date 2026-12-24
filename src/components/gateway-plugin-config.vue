@@ -34,7 +34,7 @@
             <template v-if="showFrontend">
                 <div
                     class="plugin-config-layout"
-                    :class="{'is-rule':scope === 'rule','without-menu':!showMenuNavigation}"
+                    :class="{'is-rule':scope === 'rule'}"
                 >
                     <template v-if="scope === 'global' && showMenuNavigation">
                         <aside class="plugin-config-menu">
@@ -424,10 +424,8 @@ export default {
 .plugin-config-layout{display:flex;height:calc(100vh - 164px);min-height:520px;}
 .plugin-config-menu{width:220px;flex:0 0 220px;border-right:1px solid var(--color-border-2);overflow:auto;padding-right:12px;}
 .plugin-config-role{padding:12px 16px 6px;color:var(--color-text-3);font-size:12px;}
-.plugin-config-content{flex:1;min-width:0;height:100%;padding-left:16px;}
-.plugin-config-layout.without-menu .plugin-config-content{padding-left:0;}
+.plugin-config-content{flex:1;min-width:0;height:100%;}
 .plugin-config-layout.is-rule{display:block;height:calc(100vh - 150px);}
-.plugin-config-layout.is-rule .plugin-config-content{padding-left:0;}
 .plugin-config-spin{display:block;width:100%;height:100%;}
 .plugin-config-spin :deep(.arco-spin-children){height:100%;}
 .plugin-yaml-config{height:calc(100vh - 180px);min-height:480px;}
