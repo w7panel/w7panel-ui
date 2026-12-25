@@ -113,7 +113,7 @@ export async function resolveManualReplicaPatch(client: any, resource: any, repl
     return patch;
 }
 
-export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete' | 'official-app') {
+export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete') {
     const prefix = isBatchGroup(group) ? PANEL_METADATA_PREFIX : ADDON_METADATA_PREFIX;
     return group?.metadata?.labels?.[prefix + name] === 'true';
 }

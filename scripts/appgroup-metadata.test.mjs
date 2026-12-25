@@ -19,12 +19,11 @@ test('AppGroup metadata reads only migrated keys', () => {
     assert.equal(getAppGroupIdentifie(group), 'current');
     assert.equal(getAppGroupIdentifie({spec:{identifie:'demo'}}), 'demo');
     group.metadata.labels['w7panel.com/manifest-type'] = 'docker';
-    group.metadata.annotations['addon.w7panel.com/app-attribute'] = '["official-app"]';
+    group.metadata.annotations['addon.w7panel.com/app-attribute'] = '["deny-delete"]';
     group.metadata.annotations['w7panel.com/domains'] = '[]';
     assert.equal(getAppGroupApplicationType(group), '');
-    assert.equal(hasAppGroupAttribute(group, 'official-app'), false);
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
     group.metadata.labels['addon.w7panel.com/official-app'] = 'true';
-    assert.equal(hasAppGroupAttribute(group, 'official-app'), true);
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
     assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
     group.metadata.labels['w7panel.com/addon-type'] = 'helm';
@@ -300,7 +299,6 @@ test('artifact flags take precedence over legacy labels without reading Pod sett
     const group = { metadata: { labels, annotations: { 'addon.w7panel.com/app-attribute': '["custom"]',
         'addon.w7panel.com/domains': 'forged', 'w7panel.com/domains': '[]' } } };
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
-    assert.equal(hasAppGroupAttribute(group, 'official-app'), true);
     assert.equal(hasAppGroupAttribute(group, 'core-app'), false);
     assert.equal(getAppGroupAnnotation(group, 'app-attribute'), '["custom"]');
     assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');

@@ -149,3 +149,27 @@ test('only migrated MicroApps share presentation groups', () => {
   list[0].metadata.annotations['addon.w7panel.com/presentation-mode'] = 'multiple';
   assert.equal(apps.resolvePresentedMicroApps(list).length, 3);
 });
+
+test('legacy official labels do not block editing or override uninstall protection', async () => {
+  const source = fs.readFileSync(path.join(root, 'src/views/gateway/plugins/index.vue'), 'utf8');
+  const page = load(source.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    '@/utils/gateway-plugin': helpers,
+    '@/utils/w7panel-resource': resources,
+    '@/utils/appgroup': require('../src/utils/appgroup.ts'),
+  }).default;
+  const labels = { 'addon.w7panel.com/official-app': 'true' };
+  const resource = { metadata: { name: 'plugin', labels: { 'w7panel.com/group-name': 'demo' } }, spec: {} };
+  const view = { appGroupMap: { demo: { metadata: { labels } } }, microapps: [], microappInfoMap: {}, upgradeInfoMap: {} };
+  const row = page.methods.buildListRow.call(view, resource);
+  assert.equal(row.denyDelete, false);
+  assert.equal('officialApp' in row, false);
+  page.methods.openForm.call(view, row);
+  assert.equal(view.form.edit, true);
+  assert.match(source, /record\.installed && permission\.includes\('gateway\/plugins\/edit'\)"\s+@click="openForm\(record\)"/);
+  labels['addon.w7panel.com/deny-delete'] = 'true';
+  const protectedRow = page.methods.buildListRow.call(view, resource);
+  assert.equal(protectedRow.denyDelete, true);
+  let warning;
+  await page.methods.uninstallPluginApplication.call({ $message: { warning: value => { warning = value; } } }, protectedRow);
+  assert.match(warning, /禁止卸载/);
+});

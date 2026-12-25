@@ -46,7 +46,6 @@
                         <template #cell="{ record }">
                             <div class="df ai-c" style="gap:8px;">
                                 <span>{{record.title}}</span>
-                                <a-tag v-if="record.officialApp" color="arcoblue" size="small">官方</a-tag>
                                 <a-popover
                                     v-if="record.upgrade?.canUpgrade"
                                     position="bottom"
@@ -105,7 +104,7 @@
                                 @click="openConfig(record)"
                             >全局配置</a-link>
                             <a-link
-                                v-if="record.installed && permission.includes('gateway/plugins/edit') && !record.officialApp"
+                                v-if="record.installed && permission.includes('gateway/plugins/edit')"
                                 @click="openForm(record)"
                             >编辑</a-link>
                             <a-link
@@ -326,7 +325,6 @@ export default {
                     pluginType: marketItem.plugin_type || '',
                     formulaUrl: marketItem.formula_url || '',
                     installed: false,
-                    officialApp: false,
                     denyDelete: false,
                     upgrade: null,
                     enabled: false,
@@ -355,7 +353,6 @@ export default {
                 microappInfo,
                 groupName,
                 appGroup,
-                officialApp: hasAppGroupAttribute(appGroup, 'official-app'),
                 denyDelete: hasAppGroupAttribute(appGroup, 'deny-delete'),
                 upgrade: this.upgradeInfoMap[groupName] || null,
                 enabled: isGlobalPluginEnabled(resource),
@@ -432,10 +429,6 @@ export default {
         openForm(row){
             if(!row){
                 this.form = { ...this.emptyForm(), show: true };
-                return;
-            }
-            if(row.officialApp){
-                this.$message.warning('官方应用提供的插件不允许编辑');
                 return;
             }
             const resource = row.resource;
