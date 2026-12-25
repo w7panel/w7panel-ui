@@ -1,7 +1,7 @@
 <template>
     <div>
-        <a-form-item v-if="!readonly" label="数据卷">
-            <table class="com-table ftable"><tbody>
+        <component :is="fullWidth ? 'div' : 'a-form-item'" v-if="!readonly" :label="fullWidth ? undefined : '数据卷'">
+            <table class="com-table ftable" style="width:100%;"><tbody>
                 <tr class="thead" >
                     <td>名称</td>
                     <td>类型</td>
@@ -32,7 +32,7 @@
                     </td>
                 </tr>
             </tbody></table>
-        </a-form-item>
+        </component>
         
         <table v-if="readonly" class="com-table ftable" style="width:100%;"><tbody>
             <tr class="thead" >
@@ -231,7 +231,7 @@ import configmapEditor from '@/views/config/configmap/form-drawer.vue'
 import { getToken } from '@/utils/auth';
 
 export default{
-    props: ['id','data','kind','readonly','isPlugin','isTemplate'],
+    props: ['fullWidth','id','data','kind','readonly','isPlugin','isTemplate'],
     data(){
         return {
             namespaceActive: 'default',

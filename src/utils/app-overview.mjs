@@ -395,6 +395,23 @@ function startParams(app) {
     return Array.isArray(params) ? params : [];
 }
 
+export function detailInstallRows(app) {
+    if (!app?.metadata) return [];
+    let params;
+    try { params = startParams(app); } catch { return []; }
+    const env = app.spec?.template?.spec?.containers?.[0]?.env || [];
+    return params.filter(param => typeof param?.name === 'string' && param.name.trim() && !param.hidden).map(param => {
+        const { name, title, description, unit } = param;
+        const entry = env.find(item => item.name === name);
+        const sensitive = param.password || param.type === 'password' || /password|passwd|secret|token|private[_-]?key|api[_-]?key/i.test(name);
+        let value = String(entry?.value ?? '');
+        if (entry?.valueFrom) value = '引用值';
+        else if (value && sensitive) value = '••••••';
+        else if (value && unit) value += ' ' + unit;
+        return { title: title || name, description, value };
+    });
+}
+
 function configurationRepoUrl(repoUrl) {
     const hash = repoUrl.indexOf('#');
     const url = hash < 0 ? repoUrl : repoUrl.slice(0, hash);

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const groupsApi = require('../src/utils/appgroup.ts');
 const quotaApi = require('../src/utils/resource-quota.mjs');
 const { quantity } = quotaApi;
+const resourcesApi = require('../src/utils/workload-resources.mjs');
 
 const page = fs.readFileSync('src/views/app/cronjob/jobgroup.vue', 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -267,7 +268,7 @@ function vueMethods(path, client, route) {
   const body = fs.readFileSync('src/' + path + '.vue', 'utf8').match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
     .replace(/^\s*import .*$/gm, '').replace(/components:\s*\{[^}]*\}/, 'components:{}')
     .replace('export default', 'return ');
-  const view = new Function('k8sproxy', 'quantity', ...Object.keys(groupsApi), body)(client, quantity, ...Object.values(groupsApi));
+  const view = new Function('k8sproxy', 'quantity', ...Object.keys(resourcesApi), ...Object.keys(groupsApi), body)(client, quantity, ...Object.values(resourcesApi), ...Object.values(groupsApi));
   const model = { ...view.data(), ...view.methods, namespaceActive: 'team' };
   if (route) {
     model.$route = route;

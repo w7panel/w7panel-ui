@@ -142,3 +142,8 @@ src/api/*
 
 !src/utils/domain-template.js
 !src/components/domain-template-input.vue
+
+!src/components/workload-resources.vue
+!src/utils/workload-resources.mjs
+!src/utils/workload-scheduling.mjs
+!scripts/workload-editor.test.mjs

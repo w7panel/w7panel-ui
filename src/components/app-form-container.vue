@@ -149,74 +149,6 @@
                 <!-- cronjob 高级配置 -->
                 <div v-show="showExtra || layout!='cronjob'">
 
-                <a-form-item label="CPU/内存限制" row-class="ac-form-item">
-                    <a-space direction="vertical" style="padding:20px;width:500px;background:var(--color-neutral-1);" fill :size="0">
-                        <a-form-item label="CPU内核" :label-col-style="subItemStyle">
-                            <a-input type="number" v-model="form.cpu" @blur="testLimitCpuMemory(form)" @change="testLimitCpuMemory(form)" size="large" placeholder="cpu内核">
-                                <template #append>
-                                    <a-select v-model="form.cpuDw" @blur="testLimitCpuMemory(form)" @change="testLimitCpuMemory(form)" style="width:80px;">
-                                        <a-option value="m" label="毫核"></a-option>
-                                        <a-option value="" label="核"></a-option>
-                                    </a-select>
-                                </template>
-                            </a-input>
-                        </a-form-item>
-                        <a-form-item label="内存大小" :label-col-style="subItemStyle" style="margin-bottom:0;">
-                            <a-input type="number" v-model="form.memory" @blur="testLimitCpuMemory(form)" @change="testLimitCpuMemory(form)" size="large" placeholder="内存大小">
-                                <template #append>
-                                    <a-select v-model="form.memoryDw" @blur="testLimitCpuMemory(form)" @change="testLimitCpuMemory(form)" style="width:80px;">
-                                        <a-option value="Gi" label="Gi"></a-option>
-                                        <a-option value="Mi" label="Mi"></a-option>
-                                    </a-select>
-                                </template>
-                            </a-input>
-                        </a-form-item>
-                    </a-space>
-                </a-form-item>
-
-                <a-form-item v-if="gpuSupport || isPlugin" label="GPU限制" row-class="ac-form-item">
-                    <a-space direction="vertical" fill :size="0">
-                        <a-form-item label="GPU支持状态" :label-col-style="subItemStyle" row-class="ac-form-item" :style="form.gpuEnabled?'margin-bottom:10px;':'margin-bottom:0;'">
-                            <a-switch v-model="form.gpuEnabled"></a-switch>
-                        </a-form-item>
-                        <div v-if="form.gpuEnabled" style="padding:20px;width:500px;background:var(--color-neutral-1);" >
-                            <a-form-item label="GPU数量" :label-col-style="subItemStyle">
-                                <template #label>
-                                    <span>GPU数量</span>
-                                    <a-tooltip content="表示当前Pod需要挂载几张物理卡，输入值必须为整数且小于等于宿主机上的卡数量。">
-                                        <icon-question-circle-fill class="ml-4 fs-14 c-99 cursor" />
-                                    </a-tooltip>
-                                </template>
-                                <a-input v-model="form.gpuNumber" type="number" size="large" placeholder="请输入">
-                                    <template #append>个</template>
-                                </a-input>
-                            </a-form-item>
-                            <a-form-item label="GPU算力" :label-col-style="subItemStyle">
-                                <template #label>
-                                    <span>GPU算力</span>
-                                    <a-tooltip content="表示每张卡占用的GPU算力，值范围为0-100；如果配置为0，则认为不强制隔离；配置为100，则认为独占整张卡。">
-                                        <icon-question-circle-fill class="ml-4 fs-14 c-99 cursor" />
-                                    </a-tooltip>
-                                </template>
-                                <a-input v-model="form.gpuCompute" type="number" size="large" placeholder="请输入">
-                                    <template #append>%</template>
-                                </a-input>
-                            </a-form-item>
-                            <a-form-item label="GPU显存" :label-col-style="subItemStyle" style="margin-bottom:0;">
-                                <template #label>
-                                    <span>GPU显存</span>
-                                    <a-tooltip content="表示每张卡占用的GPU显存，值单位为MB，最小值为1，最大值为整卡的显存值。">
-                                        <icon-question-circle-fill class="ml-4 fs-14 c-99 cursor" />
-                                    </a-tooltip>
-                                </template>
-                                <a-input v-model="form.gpuVm" type="number" size="large" placeholder="请输入">
-                                    <template #append>MB</template>
-                                </a-input>
-                            </a-form-item>
-                        </div>
-                    </a-space>
-                </a-form-item>
-                
                 <a-form-item label="应用镜像" field="image" row-class="ac-form-item">
                     <a-input type="text" size="large" v-model="form.image" @input="testImage(index)" :spellcheck="false" style="width:500px;" placeholder="应用镜像"></a-input>
                     
@@ -307,6 +239,24 @@
                 
                 <div v-show="showExtra || layout=='cronjob'" :class="{'mt-20':layout!='cronjob'}">
                     
+                    <a-form-item label="资源限制" row-class="ac-form-item">
+                        <workload-resources :form="form" :limits-only="layout === 'cronjob' || !!isPlugin">
+                            <div v-if="gpuSupport || isPlugin || form.gpuConfigured" class="resource-row">
+                                <span>GPU支持状态</span>
+                                <div><a-switch v-model="form.gpuEnabled" /></div>
+                            </div>
+                            <template v-if="form.gpuEnabled">
+                                <div v-for="item in gpuFields" :key="item.key" class="resource-row">
+                                    <span>{{ item.label }}<a-tooltip :content="item.tip">
+                                        <icon-question-circle-fill class="ml-4 fs-14 c-99 cursor" />
+                                    </a-tooltip></span>
+                                    <a-input v-model="form[item.key]" type="number" size="large" :placeholder="item.label" />
+                                    <span class="txt-c">{{ item.unit }}</span>
+                                </div>
+                            </template>
+                        </workload-resources>
+                    </a-form-item>
+
                     <a-form-item v-if="layout!='cronjob'" label="环境变量" prop="env" row-class="ac-form-item">
                         <div class="df df-c ai-s" style="flex:1;">
                             <a-button type="primary" @click="openEnvEdit(form)">批量编辑</a-button>
@@ -609,7 +559,9 @@
 <script>
 import { getImageBuildGroup } from '@/utils/appgroup';
 import { k8sproxy, panelApi } from '@/utils/api';
-import { getToken, getUserInfo } from '@/utils/auth';
+import WorkloadResources from './workload-resources.vue';
+import { containerResources, gpuForm, resourceForm } from '@/utils/workload-resources.mjs';
+import { getToken } from '@/utils/auth';
 import { useNamespaceStore } from '@/store';
 import axios from 'axios';
 import imageformDrawer from '@/views/config/sercet/imageform-drawer.vue';
@@ -625,12 +577,11 @@ export default{
         return {
             namespaceActive: 'default',
             activeIndex: '',
-            userInfo: {},
-            subItemStyle: {
-                flex: '0',
-                width: '120px',
-                minWidth: '120px',
-            },
+            gpuFields: [
+                { key: 'gpuNumber', label: 'GPU数量', unit: '个', tip: '物理卡数量须为整数，不能超过宿主机上的卡数量。' },
+                { key: 'gpuCompute', label: 'GPU算力', unit: '%', tip: '每张卡的算力占比，0 表示不强制隔离，100 表示独占整张卡。' },
+                { key: 'gpuVm', label: 'GPU显存', unit: 'MB', tip: '每张卡占用的显存，最小为 1 MB，最大为整卡显存。' },
+            ],
             showExtra: false,
             fieldData: [],
             fieldList: [
@@ -680,7 +631,7 @@ export default{
         getImageBuildGroup(k8sproxy, this.namespaceActive)
             .then(group => { this.buildGroupEnabled = Boolean(group); })
             .catch(() => { this.buildGroupEnabled = false; });
-        this.userInfo = getUserInfo();
+
         this.init();
         if(this.layout!='cronjob' && !this.isPlugin && !this.isTemplate){
             this.getEnvFromResources();
@@ -693,6 +644,7 @@ export default{
         }
     },
     components: {
+        WorkloadResources,
         imageformDrawer,
         healthProbe,
         buildImageDrawer,
@@ -978,10 +930,8 @@ export default{
                 keyid: name + this.createName(),
                 name: name,
                 customName: name,
-                cpu: this.layout === 'cronjob' ? '' : '0',
-                cpuDw: '',
-                memory: this.layout === 'cronjob' ? '' : '0',
-                memoryDw: 'Gi',
+                ...resourceForm(),
+                ...gpuForm(),
                 headless: this.data?.metadata?.annotations?.['w7.cc/create-headless-svc'] == 'true',
                 ports: [],
                 env: [],
@@ -1007,49 +957,8 @@ export default{
             const originalContainer = JSON.parse(JSON.stringify(containers));
             delete originalContainer.isInitContainers;
             let imagePS = this.data?.spec?.template?.spec?.imagePullSecrets || [];
-            let form = {};
-            
-            let cpu = String(containers?.resources?.limits?.cpu || '');
-            let cpuDw = /m$/.test(cpu)? 'm' : '';
-            cpu = cpu.replace('m','');
-            
-            let memory = String(containers?.resources?.limits?.memory || '');
-            
-            let memoryDw = 'Gi';
-            if(/Mi$/.test(memory)){
-                memoryDw = 'Mi';
-                memory = memory.replace('Mi','');
-            }else if(/Gi$/.test(memory)){
-                memory = memory.replace('Gi','');
-                memoryDw = 'Gi';
-            }else if(/Ti$/.test(memory)){
-                memory = String(Number(memory.replace('Ti','')) * 1024);
-                memoryDw = 'Gi';
-            }else{
-                memory = String(memory || '');
-            }
-            
-            let spec = this?.data?.spec?.template?.spec;
-            // gpu
-            if(spec?.runtimeClassName=='nvidia' || (this.isPlugin && this.pluginData.runtimeClassName=='nvidia')){
-                let convertStringToNumber = (str)=>{
-                    str = String(str);
-                    const isK = str.toLowerCase().endsWith('k');
-                    const numStr = str.replace(/[a-zA-Z]/g, '');
-                    let num = parseFloat(numStr);
-                    if (isK) { num *= 1000; }
-                    return num;
-                }
-                form.gpuEnabled = true;
-                form.gpuNumber = String(containers?.resources?.requests?.['nvidia.com/gpu'] || 0);
-                form.gpuVm = String(convertStringToNumber(containers?.resources?.requests?.['nvidia.com/gpumem'] || 0));
-                form.gpuCompute = String(containers?.resources?.requests?.['nvidia.com/gpucores'] || 0);
-            }else{
-                form.gpuEnabled = false;
-                form.gpuNumber = '0';
-                form.gpuVm = '0';
-                form.gpuCompute = '0';
-            }
+            let form = gpuForm(containers.resources, this.data?.spec?.template?.spec, this.pluginData?.runtimeClassName);
+            form.gpuConfigured = form.gpuEnabled;
 
             let ctn = containers;
             // 健康检查
@@ -1189,10 +1098,7 @@ export default{
                 keyid: containers.name + this.createName(),
                 name: containers.name,
                 customName: containers.name,
-                cpu: cpu,
-                cpuDw: cpuDw,
-                memory: memory,
-                memoryDw: memoryDw,
+                ...resourceForm(containers.resources),
                 headless: this.data?.metadata?.annotations?.['w7.cc/create-headless-svc'] == 'true',
                 ports: ports,
                 env: env,
@@ -1211,7 +1117,7 @@ export default{
                 easyCmd: easyCmd,
             }
 
-            this.testLimitCpuMemory(form);
+
             form.originalContainer = originalContainer;
             return form;
         },
@@ -1320,28 +1226,7 @@ export default{
                     };
                 });
 
-                let resources = {
-                    limits: {
-                        memory: (Number(form.memory) || 0) + form.memoryDw,
-                        cpu: (Number(form.cpu) || 0) + form.cpuDw,
-                    },
-                    requests: {},
-                }
-                // 任务的空输入表示未声明上限。显式填写的 0 保留给准入校验。
-                if (this.layout === 'cronjob') {
-                    for (const key of ['cpu', 'memory']) {
-                        if (form[key] == null || form[key] === '') delete resources.limits[key];
-                    }
-                }
-                if(form.gpuEnabled){
-                    resources.limits['nvidia.com/gpu'] = form.gpuNumber;
-                    resources.limits['nvidia.com/gpumem'] = form.gpuVm;
-                    resources.limits['nvidia.com/gpucores'] = form.gpuCompute;
-                    resources.requests['nvidia.com/gpu'] = form.gpuNumber;
-                    resources.requests['nvidia.com/gpumem'] = form.gpuVm;
-                    resources.requests['nvidia.com/gpucores'] = form.gpuCompute;
-                }
-
+                const resources = containerResources(form, this.layout === 'cronjob' || this.isPlugin);
                 let volumeMounts = form.volumeMounts || [];
                 volumeMounts = volumeMounts.map(value=>{
                     const i = {...value};
@@ -1462,59 +1347,6 @@ export default{
             }
         },
 
-        testLimitCpuMemory(form){
-            let ql = JSON.parse(this.userInfo?.['w7.cc/quota-limit']||'{}')
-            let lcpu = ql?.limit?.cpu;
-            let lmemory = ql?.limit?.memory;
-
-            let mcpu = this.minusCpu( (form.cpu||0)+form.cpuDw, lcpu);
-            let mmemory = this.minusMemory( (form.memory||0)+form.memoryDw, lmemory);
-            
-            if(lcpu && mcpu.value<0){
-                form.cpu = String(lcpu).replace(/[a-zA-Z]+$/,'');
-                form.cpuDw = /m$/.test(lcpu)? 'm' : '';
-            }
-            if(lmemory && mmemory.value<0){
-                form.memory = String(lmemory).replace(/[a-zA-Z]+$/,'');
-                form.memoryDw = 'Gi';
-            }
-        },
-        
-        minusCpu(a,b){
-            if(!a){a = '0'}
-            if(!b){b = '0'}
-            if(/^\d+(\.\d+)?$/.test(a)){ a = Number(a) * 1000; }
-            if(/m$/.test(a)){a = Number(a.replace(/m$/,''))}
-            if(/k$/.test(a)){a = Number(a.replace(/k$/,'')) * 1000 * 1000; }
-            if(/^\d+(\.\d+)?$/.test(b)){ b = Number(b) * 1000; }
-            if(/m$/.test(b)){b = Number(b.replace(/m$/,''))}
-            if(/k$/.test(b)){b = Number(b.replace(/k$/,'')) * 1000 * 1000; }
-            let value = a - b;
-            let unit = 'm';
-            if(value>0 && value%1000 == 0 ){
-                value = value / 1000;
-                unit = '';
-            }
-            return { value, unit };
-        },
-
-        minusMemory(a,b){
-            if(!a){a = '0'}
-            if(!b){b = '0'}
-            if(/Ti$/.test(a)){ a = parseInt(a.replace(/Ti$/,'') * 1024 * 1024); }
-            if(/Gi$/.test(a)){ a = parseInt(a.replace(/Gi$/,'') * 1024); }
-            if(/Mi$/.test(a)){ a = Number(a.replace(/Mi$/,'')) }
-            if(/Ti$/.test(b)){ b = parseInt(b.replace(/Ti$/,'') * 1024 * 1024); }
-            if(/Gi$/.test(b)){ b = parseInt(b.replace(/Gi$/,'') * 1024); }
-            if(/Mi$/.test(b)){ b = Number(b.replace(/Mi$/,'')) }
-            let value = Number(a) - Number(b);
-            let unit = 'Mi';
-            if(value > 0 && value % 1024 == 0){
-                value = value / 1024;
-                unit = 'Gi';
-            }
-            return {value, unit}
-        },
         // Split at the first separator; everything after it is the literal value.
         parseEnvText(text, allowColon=false){
             const entries = [];

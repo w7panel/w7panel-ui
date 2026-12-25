@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    batchPatch, collectResources, readInstall, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
+    batchPatch, collectResources, readInstall, detailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
@@ -440,6 +440,44 @@ function installFixture() {
     };
     return { row, group, client, calls, record };
 }
+
+test('workload detail ignores Helm ownership, other annotation prefixes and Pod template parameters', () => {
+    const { app } = fixture();
+    const params = JSON.stringify([{ name: 'PORT', title: '端口' }]);
+    app.metadata.annotations = {
+        'meta.helm.sh/release-name': 'store', 'meta.helm.sh/release-namespace': 'team',
+        'w7panel.com/start-params': params, 'w7.cc/start-params': params,
+    };
+    app.spec.template.metadata.annotations['addon.w7panel.com/start-params'] = params;
+    assert.deepEqual(detailInstallRows(app), []);
+    app.metadata.annotations['addon.w7panel.com/start-params'] = params;
+    assert.equal(detailInstallRows(app)[0].title, '端口');
+    delete app.metadata.annotations['addon.w7panel.com/start-params'];
+    assert.deepEqual(detailInstallRows(app), []);
+});
+
+test('workload detail hides missing, malformed, empty or hidden start parameters', () => {
+    const { app } = fixture();
+    for (const raw of [undefined, '', 'invalid', 'null', '{}', '[]', '[null,{},{"name":" "}]', '[{"name":"PORT","hidden":true}]']) {
+        app.metadata.annotations['addon.w7panel.com/start-params'] = raw;
+        assert.deepEqual(detailInstallRows(app), []);
+    }
+});
+
+test('workload detail shows only declared environment values and masks secrets', () => {
+    const { row: {app} } = installFixture();
+    app.metadata.annotations['addon.w7panel.com/start-params'] = JSON.stringify([
+        {name:'PORT',title:'端口'}, {name:'KEY'}, {name:'API_KEY'}, {name:'INTERNAL', hidden:true},
+        {name:'AUTH', type:'password'}, {name:'TIMEOUT', title:'超时', unit:'秒'},
+    ]);
+    app.spec.template.spec.containers[0].env.push({name:'API_KEY',value:'private-value'},
+        {name:'AUTH',value:'private-value'}, {name:'TIMEOUT',value:'0'}, {name:'OTHER_ENV',value:'private-value'});
+    const rows = detailInstallRows(app);
+    assert.deepEqual(rows.map(({title,value}) => [title,value]), [
+        ['端口','80'], ['KEY','引用值'], ['API_KEY','••••••'], ['AUTH','••••••'], ['超时','0 秒'],
+    ]);
+    assert.ok(!JSON.stringify(rows).includes('private-value'));
+});
 
 function batchFixture() {
     const source = installFixture();
