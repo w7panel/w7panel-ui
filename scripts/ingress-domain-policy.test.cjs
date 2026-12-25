@@ -101,7 +101,7 @@ test('domain policy only reads migrated annotations', () => {
 });
 
 test('changed Vue scripts and templates compile', () => {
-  for (const file of ['src/views/app/pages/domain.vue', 'src/components/domain-template-input.vue', 'src/components/domain-gray-release.vue', 'src/components/domain-cert.vue', 'src/components/wildcard-auto-ssl.vue', 'src/views/topapp/domain-cert.vue', 'src/views/gateway/plugins/index.vue']) {
+  for (const file of ['src/views/app/pages/domain.vue', 'src/components/domain-template-input.vue', 'src/components/domain-strategy.vue', 'src/components/domain-gray-release.vue', 'src/components/domain-cert.vue', 'src/components/wildcard-auto-ssl.vue', 'src/views/topapp/domain-cert.vue', 'src/views/gateway/plugins/index.vue']) {
     const { descriptor, errors } = parse(fs.readFileSync(file, 'utf8'), { filename: file });
     assert.deepEqual(errors, []);
     const script = compileScript(descriptor, { id: file });
@@ -232,7 +232,7 @@ function domainView() {
     return {data};
   };
   const options = component('src/views/app/pages/domain.vue',{
-    k8sproxy: { post:save, put:save, patch:save }, applyWildcardSsl:async()=>{},
+    k8sproxy: { post:save, put:save, patch:save }, applyWildcardSsl:async()=>{}, isAutoSslIssuer:()=>false,
     ensureWildcardResolution:async()=>true, getAppGroupApi:()=>'/group', loadDomainWhiteList:async()=>[{domain:'w7.com'}],
   });
   const view = {
@@ -247,6 +247,43 @@ function domainView() {
   }
   return view;
 }
+
+test('proxy path edits preserve bound hosts and hyphenated match keys when switching regex mode', async () => {
+  const view = domainView();
+  view.inRvproxy = true;
+  view.getTitleByName = () => {};
+  view.filterGrayRelease = () => [];
+  const bindings = '[{"name":"alias","host":"passport.example.com"}]';
+  const root = ingress('root', {'w7.cc/child-hosts':bindings});
+  const child = ingress('path', {}, 'root');
+  for (const item of [root, child]) {
+    const path = item.spec.rules[0].http.paths[0];
+    path.path = item === root ? '/(oauth|jsdata|util/captcha)' : '/api';
+    path.pathType = 'Prefix';
+    Object.assign(item.metadata.annotations, {
+      'higress.io/use-regex': item === root ? 'true' : 'false',
+      'higress.io/match-method': 'GET',
+      'higress.io/exact-match-header-X-Client': 'mobile',
+      'higress.io/regex-match-query-api-version': 'v[0-9]+',
+    });
+  }
+  view.getListData([root, child]);
+  for (const row of view.list[0].part) {
+    view.domainShow(row);
+    assert.equal(view.domain.path_type, row.is_root ? 'ImplementationSpecific' : 'Prefix');
+    view.domain.path_type = row.is_root ? 'Prefix' : 'ImplementationSpecific';
+    await view.submitForm({noMessage:true});
+    const {data} = view.writes.at(-1);
+    const annotations = data.metadata.annotations;
+    assert.equal(data.spec.rules[0].http.paths[0].path, row.path);
+    assert.equal(data.spec.rules[0].http.paths[0].pathType, 'Prefix');
+    assert.equal(annotations['higress.io/use-regex'], row.is_root ? 'false' : 'true');
+    assert.equal(annotations['higress.io/exact-match-header-X-Client'], 'mobile');
+    assert.equal(annotations['higress.io/regex-match-query-api-version'], 'v[0-9]+');
+    if (row.is_root) assert.equal(annotations['w7.cc/child-hosts'], bindings);
+  }
+  assert.equal(view.writes.length, 2);
+});
 
 test('all group services use a single template and submit the full host exactly once for HTTP and TLS', async () => {
   const view = domainView();
@@ -342,4 +379,106 @@ test('switching a path or copying a canary checks all hosts before writing', asy
   view.list = [];
   await instance.submit();
   assert.equal(view.warnings.length,2);
+});
+
+test('bulk strategy merges policy keys without replacing bindings, targets or per-path settings', async () => {
+  const view = domainView();
+  view.$refs.domainstrategy = component('src/components/domain-strategy.vue').methods;
+  const source = ingress('root', {
+    'w7.cc/child-hosts':'[]', 'higress.io/use-regex':'true', 'higress.io/destination':'source.dns',
+    'higress.io/rewrite-target':'/new', 'higress.io/enable-cors':'true',
+    'higress.io/request-header-control-add':'X-Name two words\nmicroapp_name source',
+    'disabled.higress.io/proxy-next-upstream-tries':'3',
+  });
+  const path = ingress('path', {
+    'higress.io/use-regex':'false', 'higress.io/destination':'path.dns', 'higress.io/rewrite-target':'/old',
+    'cert-manager.io/cluster-issuer':'keep', 'higress.io/ssl-redirect':'true', 'higress.io/route-limit-rps':'30',
+    'higress.io/request-header-control-add':'microapp_name target',
+  }, 'root');
+  path.metadata.resourceVersion = '27';
+  view.dataList = [source, path];
+  view.checkList = ['root','path'];
+  await view.openStrategy();
+  assert.equal(view.writes.length, 1);
+  assert.match(view.writes[0].url, /ingresses\/path$/);
+  assert.deepEqual(JSON.parse(JSON.stringify(view.writes[0].data)), {metadata:{resourceVersion:'27',annotations:{
+    'higress.io/enable-cors':'true', 'higress.io/route-limit-rps':null,
+    'disabled.higress.io/proxy-next-upstream-tries':'3',
+    'higress.io/request-header-control-add':'X-Name two words\nmicroapp_name target',
+  }}});
+});
+
+test('card creation respects different match and rewrite settings for each path', async () => {
+  const view = domainView();
+  view.domainCard = [{name:'card',routes:[
+    {path:'/(api|v1)',backend:{svc_name:'web',port:80,match:'ImplementationSpecific',
+      moreMatch:{header:[{type:'exact',key:'X-Client',value:'mobile'}]},rewrite:{host:'app.example.com',path:'/api'}}},
+    {path:'/metrics',backend:{svc_name:'api',port:8080,match:'Exact'}},
+  ]}];
+  view.formcard = {name:'card',domain:'abc.demo.w7.com'};
+  await view.formCardSubmit();
+  const [root, path] = view.writes.map(write=>write.data);
+  assert.equal(root.spec.rules[0].http.paths[0].pathType,'Prefix');
+  assert.equal(root.metadata.annotations['higress.io/use-regex'],'true');
+  assert.equal(root.metadata.annotations['higress.io/exact-match-header-X-Client'],'mobile');
+  assert.equal(root.metadata.annotations['higress.io/upstream-vhost'],'app.example.com');
+  assert.equal(path.spec.rules[0].http.paths[0].pathType,'Exact');
+  assert.equal(path.metadata.annotations['higress.io/use-regex'],'false');
+  assert.equal(path.metadata.annotations['higress.io/exact-match-header-X-Client'],undefined);
+  assert.equal(path.metadata.annotations['higress.io/enable-rewrite'],'false');
+});
+
+test('new path and canary keep route settings without cloning parent bindings', async () => {
+  const view = domainView();
+  view.inRvproxy = true;
+  const root = ingress('root', {
+    'w7.cc/child-hosts':'[{"name":"a","host":"alias.example.com"}]',
+    'higress.io/enable-header-control':'true', 'higress.io/request-header-control-add':'X-Label two words',
+  });
+  view.dataList = [root];
+  view.domainShow({name:'root', originType:1});
+  Object.assign(view.domain, {path:'(foo|bar)', path_type:'ImplementationSpecific', destination:'origin.dns',
+    matchQuery:[{key:'client-id', type:'exact', value:'abc'}], openOther:false});
+  await view.submitForm({noMessage:true});
+  const path = view.writes[0].data;
+  assert.equal(path.metadata.annotations['w7.cc/child-hosts'], undefined);
+  assert.equal(path.metadata.annotations['disabled.higress.io/exact-match-query-client-id'], 'abc');
+  assert.equal(path.metadata.annotations['higress.io/request-header-control-add'], 'X-Label two words');
+  assert.equal(path.metadata.annotations['higress.io/use-regex'], 'true');
+  assert.equal(path.metadata.labels.parents, 'root');
+  for (const multiple of [false,true]) {
+    const created = [];
+    const gray = component('src/components/domain-gray-release.vue', {
+      k8sproxy:{patch:async()=>{}, post:async(_, data)=>created.push(data)},
+    });
+    const modal = {
+      ...gray.methods, multiple, inRvproxy:true, firstItem:root, dataList:[root], namespaceActive:'default',
+      checkList:['root'], parentPath:'/', computedSubMd5:()=> 'path-hash', createName:()=> 'gray',
+      form:{type:'weight',list:[{}, {type:1,agent:'beta.dns',canary:'true',weight:'20'}]},
+      delList:[], close(){}, $message:view.$message,
+    };
+    await modal.submit();
+    assert.equal(created.length,1);
+    const {annotations,labels} = created[0].metadata;
+    assert.equal(annotations['w7.cc/child-hosts'],undefined);
+    assert.equal(annotations['higress.io/canary-type'],'weight');
+    assert.equal(annotations['higress.io/destination'],'beta.dns');
+    assert.equal(labels.destination,'beta');
+    assert.equal(labels.parents,'root');
+    assert.equal(labels.parentsPath,'path-hash');
+  }
+});
+
+test('header policy retains spaces and removal without a value', () => {
+  const options = component('src/components/domain-strategy.vue');
+  const original = {
+    'higress.io/enable-header-control':'true',
+    'higress.io/request-header-control-add':'X-Title two words',
+    'higress.io/response-header-control-remove':'X-Secret',
+  };
+  let saved;
+  const view = {...options.data(), ...options.methods, data:ingress('root',original), submit:ops=>{saved=ops[0].value;}};
+  view.getData();
+  view.headerSubmit();
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)), original);
 });

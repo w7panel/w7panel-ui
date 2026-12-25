@@ -381,6 +381,8 @@ export default {
                         delete data.status;
 
                         delete data.metadata.creationTimestamp;
+                        delete data.metadata.annotations['w7.cc/child-hosts'];
+                        data.metadata.annotations['higress.io/canary-type'] = this.form.type;
                         delete data.metadata.annotations['higress.io/canary-weight'];
                         delete data.metadata.annotations['higress.io/canary-by-cookie'];
                         delete data.metadata.annotations['higress.io/canary-by-header'];
@@ -400,6 +402,7 @@ export default {
                         if(item.type==1){
                             data.metadata.labels['higress.io/destination'] = item.agent;
                             data.metadata.annotations['higress.io/destination'] = item.agent;
+                            data.metadata.labels.destination = data.metadata.annotations.destination = item.agent.split('.')[0];
                             data.spec.rules[0].http.paths[0].backend = {
                                 "resource": {
                                     "apiGroup": "networking.higress.io",
@@ -461,6 +464,8 @@ export default {
                     if(!data){continue;}
     
                     delete data.metadata.creationTimestamp;
+                    delete data.metadata.annotations['w7.cc/child-hosts'];
+                    data.metadata.annotations['higress.io/canary-type'] = this.form.type;
                     delete data.metadata.annotations['higress.io/canary-weight'];
                     delete data.metadata.annotations['higress.io/canary-by-cookie'];
                     delete data.metadata.annotations['higress.io/canary-by-header'];
@@ -485,6 +490,7 @@ export default {
                         if(item.type==1){
                             data.metadata.labels['higress.io/destination'] = item.agent;
                             data.metadata.annotations['higress.io/destination'] = item.agent;
+                            data.metadata.labels.destination = data.metadata.annotations.destination = item.agent.split('.')[0];
                             data.spec.rules[0].http.paths[0].backend = {
                                 "resource": {
                                     "apiGroup": "networking.higress.io",

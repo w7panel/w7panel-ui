@@ -588,7 +588,7 @@
         <!-- yaml -->
         <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
         <!-- 策略 -->
-        <domain-strategy ref="domainstrategy" :namespace="namespaceActive" :show="strategy.show" :data="strategy.data" :multiple="strategy.multiple" :hideRewrite="true" @submit="strategy.submit" @refresh="getList()" @cancel="strategy.show=false;"></domain-strategy>
+        <domain-strategy ref="domainstrategy" :namespace="namespaceActive" :show="strategy.show" :data="strategy.data" :hideRewrite="true" @submit="strategy.submit" @refresh="getList()" @cancel="strategy.show=false;"></domain-strategy>
         <gateway-plugin-config :show="pluginConfig.show" :plugin="pluginConfig.plugin" :microapp="pluginConfig.microapp" :ingress="pluginConfig.ingress" scope="rule" @close="pluginConfig.show=false" />
         <!-- 证书 -->
         <domain-cert ref="domainCert" :data-list="dataList" :domain-list="list" @success="getList(patchApp)"></domain-cert>
@@ -653,6 +653,62 @@ import { filterAppGroupWorkloadItems, getAppGroupAnnotation } from '@/utils/appg
 import { cleanupIngressPluginRules, WASM_PLUGIN_API, resolvePluginMicroapp } from '@/utils/gateway-plugin';
 import { SSL_REDIRECT_ANNOTATION, MICROAPP_MANIFEST_TYPE_ANNOTATION, DENY_DELETE_ANNOTATION, MICROAPP_API, REQUIRE_HTTPS_ANNOTATION, getResourceGroupName, loadResourcesByGroupNames } from '@/utils/w7panel-resource';
 import gatewayPluginConfig from '@/components/gateway-plugin-config.vue';
+
+const matchCondition = /^(?:disabled\.)?higress\.io\/(prefix|exact|regex)-match-(query|header)-(.+)$/;
+
+function readPathMatches(annotations = {}){
+    const methods = annotations['higress.io/match-method'] ?? annotations['disabled.higress.io/match-method'];
+    const matchHeader = [], matchQuery = [];
+    let matchOpen = annotations['higress.io/match-method'] !== undefined;
+    for(const [name, value] of Object.entries(annotations)){
+        const match = name.match(matchCondition);
+        if(!match) continue;
+        if(name.startsWith('higress.io/')) matchOpen = true;
+        const [, type, field, key] = match;
+        const items = field === 'header' ? matchHeader : matchQuery;
+        items.push({type, key, value});
+    }
+    return {
+        matchHeader, matchQuery,
+        matchMethod: methods ? methods.split(' ') : [],
+        matchOpen,
+    };
+}
+
+function cardRouteOptions(backend = {}){
+    const match = backend.match?.toLowerCase();
+    const path_type = match === 'exact' ? 'Exact' :
+        (match === 'regex' || match === 'implementationspecific' ? 'ImplementationSpecific' : 'Prefix');
+    return {
+        path_type,
+        rewrite: !!(backend.rewrite?.host || backend.rewrite?.path),
+        rewrite_path: backend.rewrite?.path || '',
+        rewrite_host: backend.rewrite?.host || '',
+        openOther: !!backend.moreMatch,
+        matchHeader: backend.moreMatch?.header || [],
+        matchMethod: backend.moreMatch?.method || [],
+        matchQuery: backend.moreMatch?.query || [],
+    };
+}
+
+function writePathOptions(annotations, form){
+    annotations['higress.io/enable-rewrite'] = String(!!form.rewrite);
+    annotations['higress.io/rewrite-target'] = form.rewrite ? form.rewrite_path : '';
+    annotations['higress.io/upstream-vhost'] = form.rewrite ? form.rewrite_host : '';
+    // Higress 的正则和前缀都使用 Prefix，通过注解区分。
+    annotations['higress.io/use-regex'] = String(form.path_type === 'ImplementationSpecific');
+    for(const key of Object.keys(annotations)){
+        if(matchCondition.test(key)) delete annotations[key];
+    }
+    const prefix = form.openOther ? 'higress.io/' : 'disabled.higress.io/';
+    delete annotations[form.openOther ? 'disabled.higress.io/match-method' : 'higress.io/match-method'];
+    annotations[prefix + 'match-method'] = form.matchMethod.join(' ');
+    for(const [field, items] of [['header', form.matchHeader], ['query', form.matchQuery]]){
+        for(const {type, key, value} of items){
+            if(key && value) annotations[prefix + type + '-match-' + field + '-' + key] = value;
+        }
+    }
+}
 
 const type3Backend = {
     service: {
@@ -1014,7 +1070,7 @@ export default {
             const resolutions = children.filter(child=>child.autoResolve).map(child=>({host:child.host, profileId:child.dnsProfileId}));
             children.forEach(child=>delete child.autoResolve);
             return k8sproxy.patch("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.bindDomain.parent,[{
-                op: 'replace',
+                op: 'add',
                 path: '/metadata/annotations/w7.cc~1child-hosts',
                 value: JSON.stringify(children)
             }],{
@@ -1209,7 +1265,7 @@ export default {
                 path: primary.path || '',
             }
 
-            const result = await this.submitDomainForm({noMessage:true, fromCard:true});
+            const result = await this.submitDomainForm({noMessage:true, fromCard:true, route:cardRouteOptions(primary.backend)});
             if(!result?.data) return;
             const parentName = result.data.metadata.name;
             if(!this.formcard.ins_name){
@@ -1230,14 +1286,8 @@ export default {
                         isroot: false,
                         path: item?.path || '',
                         parent: parentName,
-                        path_type: 'Prefix',
+                        ...cardRouteOptions(item.backend),
                         ingressclass: this.formcard.ingressclass || '',
-                        rewrite: false,
-                        rewrite_path: '',
-                        rewrite_host: '',
-                        matchHeader: [],
-                        matchMethod: [],
-                        matchQuery: [],
                     }
                     await this.submitForm({noMessage:true});
                 }
@@ -1513,22 +1563,6 @@ export default {
                 let index = 0;
                 // i?.spec?.rules?.[0]?.http?.paths?.map((p,index)=>{})
                 
-                let matchMethod = i?.metadata?.annotations?.['higress.io/match-method'] || i?.metadata?.annotations?.['disabled.higress.io/match-method'] || '';
-                matchMethod = matchMethod? matchMethod.split(' ') : [];
-                let matchHeader = [];
-                let matchQuery = [];
-                let matchOpen = i?.metadata?.annotations?.['higress.io/match-method'] !== undefined;
-                for(let f in i?.metadata?.annotations){
-                    let match = f.match(/^(disabled\.)?higress\.io\/(prefix|exact|regex)\-match\-(query|header)\-([^-]+)$/);
-                    if(!match){continue}
-                    let o = {
-                        type: match[2],
-                        key: match[4],
-                        value: i.metadata.annotations[f],
-                    }
-                    if(match[3]=='query'){ matchQuery.push(o) }
-                    if(match[3]=='header'){ matchHeader.push(o) }
-                }
                 let grayRelease = this.filterGrayRelease({
                     data,
                     iname: i.metadata.name,
@@ -1543,7 +1577,7 @@ export default {
                 let registrycache = i?.metadata?.annotations?.['w7.cc/registrycache'] == 'true';
 
                 let originType = i?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.name? 2 : 1;
-                originType = i?.metadata?.labels['w7.cc/zhida'] == 'true' ? 3 : originType;
+                originType = i?.metadata?.labels?.['w7.cc/zhida'] == 'true' ? 3 : originType;
 
                 let RHC = i?.metadata?.annotations?.['higress.io/request-header-control-add'] || i?.metadata?.annotations?.['disabled.higress.io/request-header-control-add'];
                 RHC = RHC? parseConfig(RHC) : {};
@@ -1577,10 +1611,7 @@ export default {
                     filecache: filecache,
                     registrycache: registrycache,
                     
-                    matchHeader: matchHeader || [],
-                    matchQuery: matchQuery || [],
-                    matchMethod: matchMethod || [],
-                    matchOpen: matchOpen,
+                    ...readPathMatches(i.metadata.annotations),
 
                     grayRelease: grayRelease,
                 })
@@ -1629,23 +1660,6 @@ export default {
                 let index = 0;
                 // partItem?.spec?.rules?.[0]?.http?.paths?.map((p,index)=>{})
                 
-                let matchMethod = i?.metadata?.annotations?.['higress.io/match-method'] || i?.metadata?.annotations?.['disabled.higress.io/match-method'] || '';
-                matchMethod = matchMethod? matchMethod.split(' ') : [];
-                let matchHeader = [];
-                let matchQuery = [];
-                let matchOpen = i?.metadata?.annotations?.['higress.io/match-method'] !== undefined;
-                for(let f in partItem?.metadata?.annotations){
-                    let match = f.match(/^(disabled\.)?higress\.io\/(prefix|exact|regex)\-match\-(query|header)\-([^-]+)$/);
-                    if(!match){continue}
-                    let o = {
-                        type: match[2],
-                        key: match[4],
-                        value: i.metadata.annotations[f],
-                    }
-                    if(match[3]=='query'){ matchQuery.push(o) }
-                    if(match[3]=='header'){ matchHeader.push(o) }
-                }
-                
                 let grayRelease = this.filterGrayRelease({
                     data,
                     iname: partItem.metadata.name,
@@ -1658,7 +1672,7 @@ export default {
                 let filecache = partItem?.metadata?.annotations?.['w7.cc/filecache'] == 'true';
                 let registrycache = partItem?.metadata?.annotations?.['w7.cc/registrycache'] == 'true';
                 let originType = partItem?.spec?.rules?.[0]?.http?.paths?.[0]?.backend?.service?.name? 2 : 1;
-                originType = partItem?.metadata?.labels['w7.cc/zhida'] == 'true' ? 3 : originType;
+                originType = partItem?.metadata?.labels?.['w7.cc/zhida'] == 'true' ? 3 : originType;
 
                 let RHC = partItem?.metadata?.annotations?.['higress.io/request-header-control-add'] || partItem?.metadata?.annotations?.['disabled.higress.io/request-header-control-add'];
                 RHC = RHC? parseConfig(RHC) : {};
@@ -1692,10 +1706,7 @@ export default {
                     rewrite_host: partItem.metadata.annotations?.['higress.io/upstream-vhost'],
                     destination: partItem?.metadata?.annotations?.['higress.io/destination'],
 
-                    matchHeader: matchHeader || [],
-                    matchQuery: matchQuery || [],
-                    matchMethod: matchMethod || [],
-                    matchOpen: matchOpen,
+                    ...readPathMatches(i.metadata.annotations),
 
                     grayRelease: grayRelease,
                 })
@@ -1740,7 +1751,7 @@ export default {
         // 灰度发布
         filterGrayRelease({data,iname,ipath,type}){
             let list = data.filter(i=>{
-                let lbs = i.metadata.labels;
+                let lbs = i.metadata.labels || {};
                 let parentsPath = lbs.parentsPath;
                 if(parentsPath===''){
                     parentsPath = this.computedSubMd5('/');
@@ -1966,7 +1977,9 @@ export default {
                         delete data.spec.tls;
                     }
                     if(this.domainForm.ingressclass){
-                        data.metadata.annotations['kubernetes.io/ingress.class'] = this.inRvproxy? 'higress' : (this.domainForm?.ingressclass || 'higress');
+                        const ingressClass = this.inRvproxy ? 'higress' : this.domainForm.ingressclass;
+                        data.metadata.annotations['kubernetes.io/ingress.class'] = ingressClass;
+                        if(data.spec.ingressClassName) data.spec.ingressClassName = ingressClass;
                     }
                     
                     // if(this.inRvproxy){
@@ -2100,6 +2113,10 @@ export default {
                             ],
                         },
                     }
+                    if(eve.route){
+                        data.spec.rules[0].http.paths[0].pathType = eve.route.path_type === 'Exact' ? 'Exact' : 'Prefix';
+                        writePathOptions(data.metadata.annotations, eve.route);
+                    }
                     if(this.domainForm.auto_ssl){
                         data.metadata.annotations['cert-manager.io/cluster-issuer'] = 'w7-letsencrypt-prod';
                         data.metadata.annotations['cert-manager.io/renew-before'] = '30m';
@@ -2203,15 +2220,6 @@ export default {
         // 提交子目录
         submitForm(eve){
             this.normalizeDirectAppTarget(this.domain);
-            const parseConfig = (str)=>{
-                return str.split('\n').reduce((obj, line) => {
-                    const [k, v] = line.trim().split(/\s+/)
-                    if(k){
-                        obj[k] = (v==='true'||v==='false')? v==='true' : v;
-                    }
-                    return obj
-                }, {})
-            }
             return new Promise((resolve,reject)=>{
                 if(this.domain.originType==2 && (!this.domain.app || !this.domain.port)){
                     this.$message.warning('请选择 Service 和端口');
@@ -2237,9 +2245,7 @@ export default {
                     resolve();
                 }
             }).then(async ()=>{
-                let data = null;
-                // 添加子目录 = 创建新域名 设置metadata.labels.parents
-                
+
                 let backend = {
                     "resource": {
                         "apiGroup": "networking.higress.io",
@@ -2275,209 +2281,98 @@ export default {
                             delete data.metadata.labels['destination'];
                         }
                     }
-                    if(this.domain.originType==3){
-                        data.metadata.labels['w7.cc/zhida'] = 'true';
-                        
-                        let key = (data.metadata.annotations['higress.io/enable-header-control']==='true')? 'higress.io/request-header-control-add' : 'disabled.higress.io/request-header-control-add';
-                        let obj = parseConfig(data.metadata?.annotations?.[key] || '');
-                        obj = {
-                            ...obj,
-                            microapp_name: this.domain.zdApp,
-                            microapp_do: '/',
-                            microapp_leftmenu:  true,
-                            microapp_breadcrumb: true,
-                            microapp_needlogin: true,
+                    const annotations = data.metadata.annotations;
+                    writePathOptions(annotations, this.domain);
+                    const direct = this.domain.originType == 3;
+                    if(direct || data.metadata.labels['w7.cc/zhida'] === 'true'){
+                        const key = 'higress.io/request-header-control-add';
+                        for(const name of [key, 'disabled.' + key]){
+                            if(!annotations[name]) continue;
+                            annotations[name] = annotations[name].split('\n').filter(line =>
+                                !/^\s*microapp_(name|do|leftmenu|breadcrumb|needlogin)(?:\s|$)/.test(line)).join('\n');
                         }
-                        data.metadata.annotations[key] = Object.entries(obj).map(([k,v])=>`${k} ${v}`).join('\n');
-                    }else{
-                        
-                        delete data.metadata.labels?.['w7.cc/zhida'];
-                        let key = (data.metadata.annotations['higress.io/enable-header-control']==='true')? 'higress.io/request-header-control-add' : 'disabled.higress.io/request-header-control-add';
-                        let obj = parseConfig(data.metadata?.annotations?.[key] || '');
-                        delete obj.microapp_name;
-                        delete obj.microapp_do;
-                        delete obj.microapp_leftmenu;
-                        delete obj.microapp_breadcrumb;
-                        delete obj.microapp_needlogin;
-                        data.metadata.annotations[key] = Object.entries(obj).map(([k,v])=>`${k} ${v}`).join('\n');
+                        if(direct){
+                            data.metadata.labels['w7.cc/zhida'] = 'true';
+                            annotations['higress.io/enable-header-control'] = 'true';
+                            annotations[key] = [annotations[key], 'microapp_name ' + this.domain.zdApp, 'microapp_do /',
+                                'microapp_leftmenu true', 'microapp_breadcrumb true', 'microapp_needlogin true'].filter(Boolean).join('\n');
+                        }else{
+                            delete data.metadata.labels['w7.cc/zhida'];
+                        }
                     }
                 }
 
-
+                const source = this.dataList.find(row=>row.metadata?.name===this.domain.parent);
+                if(!source?.spec?.rules?.[0]?.http?.paths) return;
+                const data = JSON.parse(JSON.stringify(source));
+                data.metadata.annotations ||= {};
+                data.metadata.labels ||= {};
+                const path = {
+                    path: '/' + this.domain.path.replace(/^\//,''),
+                    pathType: this.domain.path_type === 'ImplementationSpecific' ? 'Prefix' : this.domain.path_type,
+                    backend,
+                };
                 if(this.domain.is_create){
-                    data = this.dataList.find(i=>i?.metadata?.name==this.domain.parent)
-                    if(!data || !data.spec || !data.spec.rules){return}
-                    data = JSON.parse(JSON.stringify(data))
+                    delete data.metadata.annotations['w7.cc/child-hosts'];
                     delete data.metadata.annotations[TLS_ROUTE];
-
-
                     delete data.metadata.annotations[TLS_SERVICE];
                     delete data.metadata.annotations[TLS_PORT];
-
-                    // 正则匹配也是Prefix 并且 higress.io/use-regex == true
-                    data.metadata.annotations['higress.io/use-regex'] = String(this.domain.path_type=='ImplementationSpecific')
-
-                    data.spec.rules[0].http.paths = [{
-                        path: '/' + this.domain.path.replace(/^\//,''),
-                        pathType: this.domain.path_type=='ImplementationSpecific'? 'Prefix' : this.domain.path_type,
-                        backend: backend,
-                    }];
-                    
-                    delete data.metadata.resourceVersion;
-                    delete data.metadata.generation;
-                    delete data.metadata.creationTimestamp;
-                    delete data.metadata.uid;
-                    delete data.status;
-                    
-                    for(let i in data.metadata?.annotations){
-                        if(/^higress\.io\/(prefix|exact|regex)\-match\-(header|query)\-[^-]+$/.test(i)){
-                            delete data.metadata.annotations[i];
-                        }
-                    }
-                    // 请求方法
-                    delete data.metadata.annotations[(this.domain.openOther?'disabled.':'') + 'higress.io/match-method'];
-                    data.metadata.annotations[(this.domain.openOther?'':'disabled.') + 'higress.io/match-method'] = this.domain.matchMethod.join(' ');
-                    // 请求头
-                    for(let i in data.metadata.annotations){
-                        if(/(disabled\.)?higress\.io\/(prefix|exact|regex)-match-header-.+/.test(i)){ delete data.metadata.annotations[i]; }
-                    }
-                    this.domain.matchHeader.filter(i=>i.key&&i.value).map(i=>{
-                        let key = (this.domain.openOther?'':'disabled.') + 'higress.io/' + i.type +'-match-header-' + i.key;
-                        data.metadata.annotations[key] = i.value;
-                    });
-                    // 请求参数
-                    for(let i in data.metadata.annotations){
-                        if(/(disabled\.)?higress\.io\/(prefix|exact|regex)-match-query-.+/.test(i)){ delete data.metadata.annotations[i]; }
-                    }
-                    this.domain.matchQuery.filter(i=>i.key&&i.value).map(i=>{
-                        let key = (this.domain.openOther?'':'disabled.') + 'higress.io/'+ i.type +'-match-query-' + i.key;
-                        data.metadata.annotations[key] = i.value;
-                    });
-
+                    delete data.metadata.annotations['w7panel.com/tls-restore'];
+                    data.spec.rules[0].http.paths = [path];
                     data.metadata.labels.parents = this.domain.parent;
                     data.metadata.name = 'ing-'+this.createName();
-                    // if(data?.spec?.tls?.length){
-                    //     let arr = data.spec.tls[0];
-                    //     arr.secretName = data.metadata.name + "-tls-secret";
-                    // }
-                    data.metadata.annotations['higress.io/enable-rewrite'] = this.domain.rewrite? 'true' : 'false';
-                    data.metadata.annotations['higress.io/rewrite-target'] = this.domain.rewrite? this.domain.rewrite_path : '';
-                    data.metadata.annotations['higress.io/upstream-vhost'] = this.domain.rewrite? this.domain.rewrite_host : '';
-                    if(this.domain.ingressclass){
-                        data.metadata.annotations['kubernetes.io/ingress.class'] = this.domain.ingressclass;
-                    }
-                    
-                    setAnn(data)
-                    
-                    return k8sproxy.post("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses", data).then(res=>{
-                        this.domain.show = false;
-                        if(!eve.noMessage){
-                            this.$message.success("创建成功");
-                            this.getList(this.patchApp);
-                        }
-                        return res;
-                    })
-                } else {
-                    data = this.dataList.find(i=>i?.metadata?.name==this.domain.parent)
-                    if(!data || !data.spec || !data.spec.rules){return}
-                    data = JSON.parse(JSON.stringify(data))
-                    
-                    // 正则匹配也是Prefix 并且 higress.io/use-regex == true
-                    data.metadata.annotations['higress.io/use-regex'] = String(this.domain.path_type=='ImplementationSpecific')
-
-                    data.spec.rules[0].http.paths[this.domain.index] = {
-                        path: '/' + this.domain.path.replace(/^\//,''),
-                        // pathType: this.domain.path_type,
-                        pathType: this.domain.path_type=='ImplementationSpecific'? 'Prefix' : this.domain.path_type,
-                        backend: backend,
-                    };
-                    
                     delete data.metadata.resourceVersion;
                     delete data.metadata.generation;
                     delete data.metadata.creationTimestamp;
                     delete data.metadata.uid;
-                    delete data.status;
-                    
-                    for(let i in data.metadata?.annotations){
-                        if(/^higress\.io\/(prefix|exact|regex)\-match\-(header|query)\-[^-]+$/.test(i)){
-                            delete data.metadata.annotations[i];
-                        }
-                    }
-                    // 请求方法
-                    delete data.metadata.annotations[(this.domain.openOther?'disabled.':'') + 'higress.io/match-method'];
-                    data.metadata.annotations[(this.domain.openOther?'':'disabled.') + 'higress.io/match-method'] = this.domain.matchMethod.join(' ');
-                    // 请求头
-                    for(let i in data.metadata.annotations){
-                        if(/(disabled\.)?higress\.io\/(prefix|exact|regex)-match-header-.+/.test(i)){ delete data.metadata.annotations[i]; }
-                    }
-                    this.domain.matchHeader.filter(i=>i.key&&i.value).map(i=>{
-                        let key = (this.domain.openOther?'':'disabled.') + 'higress.io/' + i.type +'-match-header-' + i.key;
-                        data.metadata.annotations[key] = i.value;
-                    });
-                    // 请求参数
-                    for(let i in data.metadata.annotations){
-                        if(/(disabled\.)?higress\.io\/(prefix|exact|regex)-match-query-.+/.test(i)){ delete data.metadata.annotations[i]; }
-                    }
-                    this.domain.matchQuery.filter(i=>i.key&&i.value).map(i=>{
-                        let key = (this.domain.openOther?'':'disabled.') + 'higress.io/'+ i.type +'-match-query-' + i.key;
-                        data.metadata.annotations[key] = i.value;
-                    });
-
-                    data.metadata.annotations['higress.io/enable-rewrite'] = this.domain.rewrite ? 'true' : 'false';
-                    data.metadata.annotations['higress.io/rewrite-target'] = this.domain.rewrite? this.domain.rewrite_path : '';
-                    data.metadata.annotations['higress.io/upstream-vhost'] = this.domain.rewrite? this.domain.rewrite_host : '';
-                    if(this.domain.ingressclass){
-                        data.metadata.annotations['kubernetes.io/ingress.class'] = this.domain.ingressclass;
-                    }
-
-                    setAnn(data)
-                    
-                    return k8sproxy.put("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses/"+this.domain.parent, data, {loading:true}).then(res=>{
-                        this.domain.show = false;
-                        if(!eve.noMessage){
-                            this.$message.success("修改成功");
-                            this.getList(this.patchApp);
-                        }
-                        return res;
-                    })
+                }else{
+                    data.spec.rules[0].http.paths[this.domain.index] = path;
                 }
+                delete data.status;
+                if(this.domain.ingressclass){
+                    data.metadata.annotations['kubernetes.io/ingress.class'] = this.domain.ingressclass;
+                    if(data.spec.ingressClassName) data.spec.ingressClassName = this.domain.ingressclass;
+                }
+                setAnn(data);
+                const url = '/apis/networking.k8s.io/v1/namespaces/'+this.namespaceActive+'/ingresses';
+                const res = this.domain.is_create
+                    ? await k8sproxy.post(url, data)
+                    : await k8sproxy.put(url+'/'+this.domain.parent, data, {loading:true});
+                this.domain.show = false;
+                if(!eve.noMessage){
+                    this.$message.success(this.domain.is_create ? '创建成功' : '修改成功');
+                    this.getList(this.patchApp);
+                }
+                return res;
             });
         },
         overStrategy(){
             if(!this.checkList?.length || this.checkList.length<=1){return}
             
         },
-        openStrategy(item){
+        async openStrategy(item){
             if(!item && this.checkList.length){
-
-                let data = this.dataList.find(i=>i?.metadata?.name==this.checkList[0]) || {};
-                if(!data || !data.spec){return}
-                this.strategy = {
-                    show: false,
-                    data: data,
-                    multiple: true,
+                const [source, ...targets] = this.checkList.map(name=>this.dataList.find(row=>row.metadata.name===name));
+                if(!source || targets.some(row=>!row)){
+                    this.$message.warning('域名规则已变化，请刷新后重试');
+                    return;
                 }
-                this.$nextTick(async ()=>{
-                    let ann = this.$refs.domainstrategy.multipleAsync();
-                    let operations = [{
-                        op: 'replace',
-                        path: '/metadata/annotations',
-                        value: ann,
-                    }]
-                    // console.log(ann);
-                    // return;
-                    for(let i in this.checkList){
-                        let name = this.checkList[i];
-                        await k8sproxy.patch('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses/'+name, operations, {
-                            headers: {'Content-Type': 'application/json-patch+json'},
-                            loading: true,
-                        }).then(res=>{}).catch(()=>{});
+                try{
+                    for(const target of targets){
+                        const annotations = this.$refs.domainstrategy.strategyPatch(source.metadata.annotations, target.metadata.annotations);
+                        if(!Object.keys(annotations).length) continue;
+                        await k8sproxy.patch('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses/'+target.metadata.name,
+                            {metadata: {resourceVersion: target.metadata.resourceVersion, annotations}}, {
+                                headers: {'Content-Type': 'application/merge-patch+json'}, loading: true,
+                            });
                     }
-                    
                     this.$message.success("操作成功");
                     this.multipleStrategyShow = false;
+                }catch(error){
+                    this.$message.error(error?.response?.data?.message || error.message || '策略同步失败，请刷新后重试');
+                }finally{
                     this.getList();
-                })
+                }
                 return;
             }
             let data = this.dataList.find(i=>i?.metadata?.name==item.name) || {};
@@ -2485,10 +2380,11 @@ export default {
                 this.$message.warning('数据异常，无法编辑策略');
                 return;
             }
-            this.strategy.multiple = false;
             this.strategy.data = data;
             this.strategy.submit = (operations, callback)=>{
-                k8sproxy.patch('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses/'+item.name, operations, {
+                const version = this.strategy.data?.metadata?.resourceVersion;
+                if(version) operations = [{op:'test', path:'/metadata/resourceVersion', value:version}, ...operations];
+                return k8sproxy.patch('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses/'+item.name, operations, {
                     headers: {'Content-Type': 'application/json-patch+json'},
                 }).then(res=>{
                     this.$message.success("保存成功");

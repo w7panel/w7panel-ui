@@ -306,8 +306,22 @@ import { panelApi } from '@/utils/api';
 import domainStrategyPlugin from './domain-strategy-plugin.vue';
 import axios from 'axios';
 
+const strategyKeys = new Set([
+    'higress.io/enable-header-control',
+    'higress.io/request-header-control-add', 'higress.io/request-header-control-remove', 'higress.io/request-header-control-update',
+    'higress.io/response-header-control-add', 'higress.io/response-header-control-remove', 'higress.io/response-header-control-update',
+    'higress.io/enable-cors', 'higress.io/cors-allow-origin', 'higress.io/cors-allow-methods', 'higress.io/cors-allow-headers',
+    'higress.io/cors-expose-headers', 'higress.io/cors-allow-credentials', 'higress.io/cors-max-age',
+    'higress.io/enable-proxy-next-upstream', 'higress.io/proxy-next-upstream-tries',
+    'higress.io/proxy-next-upstream-timeout', 'higress.io/proxy-next-upstream',
+    'higress.io/permanent-redirect', 'higress.io/temporal-redirect', 'higress.io/route-limit-rpm',
+    'higress.io/route-limit-rps', 'higress.io/route-limit-burst-multiplier',
+    'nginx.ingress.kubernetes.io/whitelist-source-range', 'nginx.ingress.kubernetes.io/default-backend',
+    'nginx.ingress.kubernetes.io/custom-http-errors',
+]);
+
 export default {
-    props: ['namespace', 'title', 'show', 'data', 'hideRewrite','multiple','isMicroComponents'],
+    props: ['namespace', 'title', 'show', 'data', 'hideRewrite','isMicroComponents'],
     emits: ['cancel', 'submit', 'refresh'],
 
     data() {
@@ -441,16 +455,25 @@ export default {
     beforeUnmount(){},
     methods: {
         
-        multipleAsync(){
-            this.getData();
-            let o = {}
-            if(!this.hideRewrite){ o = {...o,...this.rewriteSubmit()} }
-            o = {...o,...this.headerSubmit()};
-            o = {...o,...this.crossSubmit()};
-            o = {...o,...this.retrySubmit()};
-            o = {...o,...this.requestsSubmit()};
-            o = {...this.appData,...o};
-            return o;
+        // 批量策略只更新策略页中的字段。保留目标路径、后端、绑定域名和证书。
+        strategyPatch(source = {}, target = {}){
+            const patch = {};
+            for(const key of new Set([...Object.keys(source), ...Object.keys(target)])){
+                const name = key.replace(/^disabled\./, '');
+                if(!strategyKeys.has(name)) continue;
+                if(name === 'higress.io/enable-header-control' &&
+                    /(^|\n)microapp_name /.test(target['higress.io/request-header-control-add'] || '')) continue;
+                let value = source[key] ?? null;
+                if(name === 'higress.io/request-header-control-add'){
+                    // 直达应用标记属于目标后端，不能随请求头策略复制。
+                    const direct = line => /^\s*microapp_(name|do|leftmenu|breadcrumb|needlogin)(?:\s|$)/.test(line);
+                    const lines = (source[key] || '').split('\n').filter(line=>line && !direct(line));
+                    lines.push(...(target[key] || '').split('\n').filter(direct));
+                    value = lines.join('\n') || null;
+                }
+                if(value !== (target[key] ?? null)) patch[key] = value;
+            }
+            return patch;
         },
 
         changeGroup(v){
@@ -494,7 +517,7 @@ export default {
                     let v = values[j].trim();
                     if(!v){continue}
                     let key = v.split(' ')[0].trim();
-                    let value = v.split(' ')[1].trim();
+                    let value = v.slice(key.length).trim();
                     list.push({type:match[2],operation:match[3],key,value});
                 }
             }
@@ -536,7 +559,6 @@ export default {
             let c = this.routelimitSubmit();
             let d = this.errorPageSubmit();
 
-            if(this.multiple){ return {} }
             
             if(a && b && c && d){
                 this.submit([{
@@ -588,8 +610,6 @@ export default {
             delete this.appData[(this.rewrite.enable?'disabled.':'')+"higress.io/upstream-vhost"];
             delete this.appData[(this.rewrite.enable?'disabled.':'')+"higress.io/rewrite-target"];
 
-            if(this.multiple){ return o.annotations; }
-
             this.submit([{
                 op: 'replace',
                 path: '/metadata/annotations',
@@ -601,10 +621,10 @@ export default {
         },
         headerSubmit(){
             let o = { annotations:{"higress.io/enable-header-control": this.header.enable.toString() }};
-            this.header.list?.filter(i=>i.key&&i.value&&i.type&&i.operation)?.map(item=>{
+            this.header.list?.filter(i=>i.key && (i.value || i.operation==='remove') && i.type && i.operation)?.map(item=>{
                 let objkey = `${this.header.enable?'':'disabled.'}higress.io/${item.type}-header-control-${item.operation}`;
                 o['annotations'][objkey] = o['annotations'][objkey] || [];
-                o['annotations'][objkey].push(`${item.key} ${item.value}`);
+                o['annotations'][objkey].push(item.value ? `${item.key} ${item.value}` : item.key);
             })
             for(let i in o.annotations){
                 if(i=="higress.io/enable-header-control"){continue}
@@ -616,7 +636,6 @@ export default {
                 delete this.appData[i];
             }
             
-            if(this.multiple){ return o.annotations; }
 
             this.submit([{
                 op: 'replace',
@@ -642,8 +661,6 @@ export default {
             delete this.appData[(this.cross.enable?'disabled.':'')+"higress.io/cors-allow-credentials"];
             delete this.appData[(this.cross.enable?'disabled.':'')+"higress.io/cors-max-age"];
 
-            if(this.multiple){ return o.annotations; }
-
             this.submit([{
                 op: 'replace',
                 path: '/metadata/annotations',
@@ -662,7 +679,6 @@ export default {
             delete this.appData[(this.retry.enable?'disabled.':'')+"higress.io/proxy-next-upstream-timeout"]
             delete this.appData[(this.retry.enable?'disabled.':'')+"higress.io/proxy-next-upstream"]
             
-            if(this.multiple){ return o.annotations; }
 
             this.submit([{
                 op: 'replace',
