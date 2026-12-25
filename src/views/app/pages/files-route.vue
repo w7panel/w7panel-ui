@@ -1,5 +1,5 @@
 <template>
-    <div>
+    <div class="files-route">
         <app-files ref="files" :key="sessionKey" v-bind="$attrs" :data="data"
             :target-container="lockedContainer || selectedContainer"
             :target-pod="selectedPod" :target-pod-uid="$route.query.filePodUid || undefined"
@@ -145,6 +145,7 @@ export default {
 </script>
 
 <style scoped>
+.files-route { height: 100%; }
 .file-target-select { display: flex; align-items: center; gap: 8px; width: 220px; max-width: 100%; }
 .file-pod-select { width: 320px; }
 .file-target-select > span { flex: none; }

@@ -1,7 +1,6 @@
 <template>
-    <div>
-        <!-- <div class="page-title df ai-c">文件管理</div> -->
-        <div class="bg-white" :class="{'padding-20': !compact}">
+    <div class="file-manager">
+        <div class="file-manager-panel bg-white df df-c" :class="{'padding-20': !compact}">
             <div class="file-toolbar">
                 <div class="file-toolbar-items" :class="{ 'file-toolbar-with-targets': $slots.targets }">
                     <a-button-group v-if="!initializationError && appStatus == 1" class="btn-groups" size="small" type="outline" status="normal">
@@ -67,7 +66,7 @@
                     <div class="mt-20">暂无数据</div>
                 </div>
             </div>
-            <div v-else class="bg-white ">
+            <template v-else>
                 <div class="df mt-20">
                     <a-breadcrumb separator="/" class="pathbox bg-white fc" style="overflow:hidden;">
                         <a-breadcrumb-item @click="toPath('root')" class="item cursor">根目录</a-breadcrumb-item>
@@ -79,9 +78,9 @@
                     :data="fileList"
                     :loading="isInitializingFileList || loading"
                     class="mt-20 filetable"
-                    :class="{ 'filetable-virtual': fileTableWindow }"
-                    :scroll="fileTableWindow ? { x: 'calc(100% - 16px)', minWidth: 900 } : undefined"
-                    :virtual-list-props="fileTableWindow"
+                    :scrollbar="false"
+                    :scroll="{ x: 'calc(100% - 16px)', minWidth: 900 }"
+                    :virtual-list-props="{ height: '100%', fixedSize: true, estimatedSize: 52, buffer: 20 }"
                     :row-selection="rowSelection"
                     v-model:selectedKeys="selectedKeys"
                     :pagination="false"
@@ -116,7 +115,7 @@
                             <template #cell="{ record }">{{ record.power }} / {{ record.user }}</template>
                         </a-table-column>
                         <a-table-column title="大小" data-index="filesize"></a-table-column>
-                        <a-table-column title="修改时间" data-index="utime" :width="fileTableWindow ? 180 : undefined"></a-table-column>
+                        <a-table-column title="修改时间" data-index="utime" :width="180"></a-table-column>
                         <a-table-column title="操作" data-index="fileOperations" :width="320">
                             <template #cell="{ record }">
                                 <div class="options">
@@ -151,7 +150,7 @@
                         </a-table-column>
                     </template>
                 </a-table>
-            </div>
+            </template>
             
         </div>
         
@@ -766,11 +765,6 @@ export default {
     computed:{
         workloadContainerName(){
             return this.targetContainer || this.appData?.spec?.template?.spec?.containers?.[0]?.name;
-        },
-        fileTableWindow(){
-            return this.fileList.length > 30
-                ? { height: 'min(calc(60vh - 24px), 48rem)', fixedSize: true, estimatedSize: 52 }
-                : undefined;
         },
         selectedRecord(){
             return this.fileList.find(f=>f.key===this.selectedKeys?.[0]) || null;
@@ -3863,9 +3857,16 @@ export default {
 }
 .btn-groups .arco-btn-outline{padding:0 10px; border-color:var(--color-border-3); color:var(--color-text-2);}
 .btn-groups .arco-btn-outline.arco-btn-disabled{border-color:var(--color-border-2); color:var(--color-text-4);}
-.filetable-virtual .arco-table-td { height: 52px; white-space: nowrap; }
-.filetable-virtual .filename,
-.filetable-virtual .renameinput { min-width: 0; }
+.file-manager,
+.file-manager-panel { height: 100%; }
+.file-manager .filetable,
+.file-manager .arco-table-container,
+.file-manager .arco-table-body { flex: 1; min-height: 0; }
+.file-manager .arco-table-header,
+.file-manager .arco-table-body { scrollbar-gutter: stable; }
+.file-manager .arco-table-td { height: 52px; white-space: nowrap; }
+.file-manager .filename,
+.file-manager .renameinput { min-width: 0; }
 .filetable .opt-icon{cursor:pointer; box-sizing:border-box; display:inline-block; line-height:1; min-width:24px; padding:4px; border-radius:2px; font-size:16px; color:#165dff;}
 body[arco-theme='dark'] .filetable .opt-icon{color:#3c7eff;}
 .filetable .opt-icon:hover{background:var(--color-secondary-hover);}
