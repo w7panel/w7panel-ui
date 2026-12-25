@@ -5,7 +5,6 @@
             <a-checkbox v-model="node_exists" @change="changeNodeExists" class="ml-10">模糊匹配</a-checkbox>
         </div>
         <div v-if="preservedExpressions.length" class="c-99 mt-10">另有 {{ preservedExpressions.length }} 条当前表格无法表示的调度条件，将保留原配置；可通过 YAML 编辑。</div>
-        <div v-if="labels !== undefined" class="c-99">同一标签键只能选一个值，节点须同时匹配所有已选标签。</div>
         <div v-if="loadFailed" class="c-99">无法读取节点列表，已配置的标签会保留。</div>
         <a-table :data="nodes" class="cptable mt-10" :scroll="labels === undefined ? {x:'100%',y:'320px'} : {x:'100%',maxHeight:'320px'}" row-key="id" :row-selection="rowSelection" :selected-keys="node_selector" @selection-change="selectRows" :pagination="false">
             <template #columns>

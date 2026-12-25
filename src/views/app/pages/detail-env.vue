@@ -1,111 +1,58 @@
 <template>
-    <div class="padding-20">
-          <a-table :data="list" :pagination="false">
-            <template #columns>
-                <a-table-column title="名称">
-                    <template #cell="{ record }">
-                        <span class="va-middle">{{record.title}}</span>
-                        <a-popover v-if="record.description">
-                            <icon-question-circle class="ml-4 fs-18 cursor c-66 va-middle" />
-                            <template #content>
-                                <div>{{record.description}}</div>
-                            </template>
-                        </a-popover>
-                    </template>
-                </a-table-column>
-                <a-table-column title="键">
-                    <template #cell="{ record }">
-                        {{record.name}}
-                    </template>
-                </a-table-column>
-                <a-table-column title="值">
-                    <template #cell="{ record }">
-                        <a-input v-model="formEnv[record.name]" size="small" :spellcheck="false" />
-                    </template>
-                </a-table-column>
+    <section v-if="rows.length" class="install-section">
+        <slot />
+        <dl class="install-info" aria-label="安装配置" tabindex="0">
+            <template v-for="(row, index) in rows" :key="index">
+                <dt>
+                    {{ row.title }}
+                    <a-popover v-if="row.description">
+                        <icon-question-circle class="ml-4 cursor c-66 va-middle" />
+                        <template #content>{{ row.description }}</template>
+                    </a-popover>
+                </dt>
+                <dd>{{ row.value || '—' }}</dd>
             </template>
-        </a-table>
-        <div class="mt-20 txt-c">
-            <a-button type="primary" @click="save">保存编辑的内容</a-button>
-        </div>
-    </div>
+        </dl>
+    </section>
 </template>
 
-<script>
+<script setup>
+import { ref, watch } from 'vue';
 import { k8sproxy } from '@/utils/api';
-import { START_PARAMS_ANNOTATION } from '@/utils/appgroup';
-import axios from 'axios';
-import { useNamespaceStore } from '@/store';
+import { detailInstallRows, loadAppInstallation } from '@/utils/app-overview.mjs';
 
-export default {
-    props: ['data'],
-    data(){
-        return {
-            namespaceActive: 'default',
-            env: [],
-            formEnv: {},
-            list: [],
-        }
-    },
-    created(){
-        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
-        this.init();
-    },
-    watch:{
-        data(v,ov){
-            this.init();
-        },
-    },
-    methods: {
-        init(){
-            this.env = this.data?.spec?.template?.spec?.containers[0]?.env || [];
-            let list = this.data?.metadata?.annotations?.[START_PARAMS_ANNOTATION];
-            try{
-                list = JSON.parse(list);
-                if (!Array.isArray(list)) list = [];
-            }catch(e){
-                list = [];
-            }
-            list = list.map(item=>{
-                let value = this.env.find(v=>v.name==item.name);
-                item.value = value?.value || item?.values_text || '';
-                this.formEnv[item.name] = value?.value || '';
-                return item;
-            });
-            this.list = list;
-            console.log(list);
-        },
-        save(){
-            let env = JSON.parse(JSON.stringify(this.env));
-            for(let i in this.formEnv){
-                let find = env.find(v=>v.name==i);
-                if(!find){
-                    env.push({name:i,value:this.formEnv[i]});
-                }else{
-                    find.value = this.formEnv[i];
-                }
-            }
-            let containers = JSON.parse(JSON.stringify(this.data?.spec?.template?.spec?.containers));
-            containers[0].env = env;
-
-            k8sproxy.patch("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.$route.params.kind +"/"+this.$route.params.id, {
-                spec: {
-                    template: {
-                        spec: { containers: containers, }
-                    }
-                }
-            }, {
-                headers: {'Content-Type': 'application/strategic-merge-patch+json'}
-            }).then(res=>{
-                this.changeServerEdit = false;
-                this.$message.success("修改成功");
-                this.$emit('refresh');
-            }).catch(()=>{})
-        },
-    },
-}
+const props = defineProps(['data', 'group', 'canEdit']);
+const rows = ref([]);
+watch([() => props.data, () => props.group], async ([app, group], _, onCleanup) => {
+    rows.value = [];
+    if (!app?.metadata) return;
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    const installation = await loadAppInstallation(k8sproxy, group, props.canEdit);
+    if (!stale) rows.value = detailInstallRows(app, { group, installOptions: installation?.installOptions });
+}, { immediate: true });
 </script>
 
-<style>
-
+<style scoped>
+.install-section { position: relative; }
+.install-section::before { content: ''; position: absolute; inset: 20px auto 0 -40px; width: 1px; background: var(--color-border-2); }
+.install-info {
+    display: grid;
+    grid-template-columns: fit-content(42%) minmax(0, 1fr);
+    grid-auto-rows: minmax(32px, auto);
+    align-content: start;
+    align-items: center;
+    gap: 20px 16px;
+    height: 400px;
+    overflow-y: auto;
+    margin: 0;
+    font-size: 14px;
+    line-height: 22px;
+    overflow-wrap: anywhere;
+}
+.install-info dt { color: var(--color-text-2); }
+.install-info dd { margin: 0; white-space: pre-wrap; }
+@container (width < 700px) {
+    .install-section::before { inset: 0 0 auto; width: auto; height: 1px; }
+}
 </style>

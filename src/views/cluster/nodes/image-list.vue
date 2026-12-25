@@ -283,7 +283,9 @@ export default {
                     const group = data ? JSON.parse(JSON.stringify(data)) : newBatchGroup(namespace, IMAGE_BUILD_GROUP.name);
                     if (data && isBatchGroup(group)) Object.assign(group.metadata.labels, IMAGE_BUILD_GROUP.labels);
                     group.spec.scheduling = { ...group.spec.scheduling, queueingStrategy: 'StrictFIFO' };
-                    group.spec.scheduling.resourceLimits = { coveredResources: ['pods'], resources: { pods: String(concurrency) } };
+                    const limits = group.spec.scheduling.resourceLimits ||= {};
+                    limits.coveredResources = [...new Set([...(limits.coveredResources || []), 'pods'])];
+                    limits.resources = { ...limits.resources, pods: String(concurrency) };
                     const result = data ? await k8sproxy.put(path, group) : await k8sproxy.post(url, group);
                     this.buildGroup.data = result.data;
                 }

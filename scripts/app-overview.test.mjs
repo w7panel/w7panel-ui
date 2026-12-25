@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    batchPatch, collectResources, readInstall, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
+    batchPatch, collectResources, readInstall, loadAppInstallation, detailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
@@ -217,7 +217,7 @@ test('resource inputs ignore Chart declarations and workload or AppGroup start-p
     assert.deepEqual(config.fields,[]);
     await saveInstallConfig(client,config);
     assert.equal(calls.length,1);
-    row.app.metadata.annotations['addon.w7panel.com/start-params'] = 'invalid';
+    row.app.metadata.annotations['w7.cc/start-params'] = 'invalid';
     option.helmValues = {W7_RESOURCE_CPU:'2'};
     const [item] = await loadInstallConfigs(client,group,[row],chart);
     assert.match(item.startup.error,/启动参数声明解析失败/);
@@ -413,9 +413,9 @@ function installFixture() {
     const ref = { resource: 'installs', name: 'store-config', namespace: 'team', uid: 'install-id' };
     group.metadata = { name: 'team.store', labels: { 'w7panel.com/namespace': 'team' }, annotations: { 'w7panel.com/addon-record': JSON.stringify(ref) } };
     app.spec.template.metadata.labels = { 'w7panel.com/identifie': 'seller-api' };
-    app.metadata.annotations['w7.cc/start-params'] = 'invalid';
+    app.metadata.annotations['addon.w7panel.com/start-params'] = 'invalid';
     app.metadata.annotations['w7panel.com/start-params'] = 'invalid';
-    app.metadata.annotations['addon.w7panel.com/start-params'] = JSON.stringify([
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
         {name:'PORT', title:'端口', required:true}, {name:'LOCKED', lock:true},
         {name:'LIMIT', type:'resource-cpu'}, {name:'INTERNAL', hidden:true},
     ]);
@@ -441,6 +441,94 @@ function installFixture() {
     return { row, group, client, calls, record };
 }
 
+test('workload detail selects the matching Install module and does not mix in stale environment values', async () => {
+    const { group, client, row, record } = installFixture();
+    const option = record.spec.installOptions[1];
+    option.envkv = [
+        {name:'PORT',value:'8081'}, {name:'INTERNAL',value:'hidden'}, {name:'KEY',value:'reference'},
+        {name:'PASSWORD',value:'sensitive'}, {name:'COUNT',value:'0'}, {name:'EMPTY',value:''},
+    ];
+    option.helmValues = {PORT:'9090', unrelated:'not-a-param'};
+    const {installOptions} = await loadAppInstallation(client, group);
+    const rows = detailInstallRows(row.app, {group, installOptions});
+    assert.deepEqual(rows.map(f => [f.title,f.value,f.copyValue]), [
+        ['端口','9090','9090'], ['KEY','引用值',''], ['PASSWORD','••••••',''], ['COUNT','0','0'], ['EMPTY','',''],
+    ]);
+    assert.doesNotMatch(JSON.stringify(rows), /sensitive|reference|not-a-param|hidden/);
+});
+
+test('Install without a workload annotation still supplies its saved startup, domain and storage values', async () => {
+    const { group, client, row, record } = installFixture();
+    delete row.app.metadata.annotations['w7.cc/start-params'];
+    record.spec.installOptions[1] = {identifie:'seller-api',envKv:[{name:'PORT',value:'8181'}],
+        domainGroups:[{param:'default',host:'app.example.com',autoSSL:true}],pvcname:'app-data'};
+    const {installOptions} = await loadAppInstallation(client, group);
+    assert.deepEqual(detailInstallRows(row.app,{group,installOptions}).map(f=>[f.title,f.value]), [
+        ['域名','app.example.com'], ['自动 SSL','开启'], ['PORT','8181'], ['存储','app-data'],
+    ]);
+});
+
+test('an unavailable, empty or ambiguous Install falls back to w7.cc only, then to empty', async () => {
+    const { group, client, row, record } = installFixture();
+    const app = row.app;
+    const fields = async () => {
+        const installation = await loadAppInstallation(client,group);
+        return detailInstallRows(app,{group,installOptions:installation?.installOptions}).map(f=>[f.title,f.value]);
+    };
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{name:'PORT',title:'端口'}]);
+    const option = record.spec.installOptions[1];
+    for (const options of [[], [record.spec.installOptions[0]], [option,option], [{...option,envkv:[]}], [{...option,envkv:'bad'}]]) {
+        record.spec.installOptions = options;
+        assert.deepEqual(await fields(), [['端口','80']]);
+    }
+    record.spec.installOptions = [option];
+    record.metadata.uid = 'wrong';
+    assert.deepEqual(await fields(), [['端口','80']]);
+    client.get = async () => {throw {response:{status:403}};};
+    assert.deepEqual(await fields(), [['端口','80']]);
+    app.metadata.annotations['addon.w7panel.com/start-params'] = app.metadata.annotations['w7.cc/start-params'];
+    delete app.metadata.annotations['w7.cc/start-params'];
+    assert.deepEqual(await fields(), []);
+});
+
+test('workload detail ignores Helm ownership, other annotation prefixes and Pod template parameters', () => {
+    const { app } = fixture();
+    const params = JSON.stringify([{ name: 'PORT', title: '端口' }]);
+    app.metadata.annotations = {
+        'meta.helm.sh/release-name': 'store', 'meta.helm.sh/release-namespace': 'team',
+        'w7panel.com/start-params': params, 'addon.w7panel.com/start-params': params,
+    };
+    app.spec.template.metadata.annotations['w7.cc/start-params'] = params;
+    assert.deepEqual(detailInstallRows(app), []);
+    app.metadata.annotations['w7.cc/start-params'] = params;
+    assert.equal(detailInstallRows(app)[0].title, '端口');
+    delete app.metadata.annotations['w7.cc/start-params'];
+    assert.deepEqual(detailInstallRows(app), []);
+});
+
+test('workload detail hides missing, malformed, empty or hidden start parameters', () => {
+    const { app } = fixture();
+    for (const raw of [undefined, '', 'invalid', 'null', '{}', '[]', '[null,{},{"name":" "}]', '[{"name":"PORT","hidden":true}]']) {
+        app.metadata.annotations['w7.cc/start-params'] = raw;
+        assert.deepEqual(detailInstallRows(app), []);
+    }
+});
+
+test('workload detail shows only declared environment values and masks secrets', () => {
+    const { row: {app} } = installFixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'PORT',title:'端口'}, {name:'KEY'}, {name:'API_KEY'}, {name:'INTERNAL', hidden:true},
+        {name:'AUTH', type:'password'}, {name:'TIMEOUT', title:'超时', unit:'秒'},
+    ]);
+    app.spec.template.spec.containers[0].env.push({name:'API_KEY',value:'private-value'},
+        {name:'AUTH',value:'private-value'}, {name:'TIMEOUT',value:'0'}, {name:'OTHER_ENV',value:'private-value'});
+    const rows = detailInstallRows(app);
+    assert.deepEqual(rows.map(({title,value}) => [title,value]), [
+        ['端口','80'], ['KEY','引用值'], ['API_KEY','••••••'], ['AUTH','••••••'], ['超时','0 秒'],
+    ]);
+    assert.ok(!JSON.stringify(rows).includes('private-value'));
+});
+
 function batchFixture() {
     const source = installFixture();
     const { group, record, row } = source;
@@ -451,7 +539,7 @@ function batchFixture() {
     root.id = 'apps/v1/Deployment/team/store';
     root.app.metadata.uid = 'root';
     delete root.app.spec.template.metadata.labels;
-    delete root.app.metadata.annotations['addon.w7panel.com/start-params'];
+    delete root.app.metadata.annotations['w7.cc/start-params'];
     const [main, child] = record.spec.installOptions;
     main.replicas = child.replicas = 2;
     main.envkv.push({name:'W7_RESOURCE_CPU',value:'2'});
@@ -948,6 +1036,7 @@ async function overviewFixture(auth = {}) {
     }};
     const deps = {
         vue:{defineAsyncComponent:()=>({})}, '@/utils/appgroup':groupApi, '@/utils/auth':{getK8sinfo:()=>auth},
+        '@/utils/workload-resources.mjs':await import('../src/utils/workload-resources.mjs'),
         '@/utils/app-overview.mjs':overview, '@/utils/api':{k8sproxy,panelApi},
         '@/utils/w7panel-resource':{RESOURCE_GROUP_LABEL:'w7panel.com/group-name'},
         'js-yaml':{default:await import('js-yaml')},
@@ -959,7 +1048,7 @@ async function overviewFixture(auth = {}) {
     new Function('require','exports',output.outputText)(id=>deps[id] || {},mod);
     const component = mod.default;
     const ctx = {
-        ...component.methods, request:0, editable:false,
+        ...component.methods, request:0, editable:false, isFounder: auth['w7.cc/role'] === 'founder',
         $modal:{confirm(dialog) { ctx.dialog = dialog; }},
         $route:{params:{group:'team.store'}, query:{}},
         groupIdentity: groupApi.appGroupIdentity(group,group.metadata.name),
@@ -1052,7 +1141,7 @@ test('quota editing requires founder, edit permission and a verified target, inc
     ctx.editable = true;
     auth['w7.cc/role']='normal';
     ctx.openQuota();
-    assert.equal(ctx.canConfigure,true);
+    assert.equal(!!ctx.lifecycle?.configurable,true);
     assert.equal(ctx.canEditQuota,false);
     assert.equal(ctx.editQuota,null);
     auth['w7.cc/role']='founder';
@@ -1096,7 +1185,7 @@ test('BootstrapInstall receives quota writes while the summary and editor use Ap
     ctx.editable = true;
     await ctx.load();
     ctx.openQuota();
-    assert.equal(ctx.canConfigure,false);
+    assert.equal(!!ctx.lifecycle?.configurable,false);
     assert.equal(ctx.canBatch('start'),true);
     assert.equal(ctx.canBatch('stop'),false);
     assert.equal(ctx.canEditQuota,true);
@@ -1182,7 +1271,7 @@ test('unmanaged groups edit only the changed limits and covered keys on the exis
     ctx.refreshQuotaRole();
     await ctx.load();
     ctx.openQuota();
-    assert.equal(ctx.canConfigure,false);
+    assert.equal(!!ctx.lifecycle?.configurable,false);
     assert.equal(ctx.editQuota.record.kind,'AppGroup');
     const fields=ctx.editQuota.form.quotas;
     fields.cpu.value='1.5';
@@ -1270,7 +1359,7 @@ test('overview shows AppGroup runtime status even if workload details are unavai
     await ctx.load();
     assert.equal(ctx.apps[0].status,'运行中');
     assert.equal(ctx.apps[0].app,null);
-    assert.equal(ctx.readyText,'—');
+    assert.equal(ctx.configApps.length, 0);
     assert.equal(ctx.groupStatus,'运行中');
     runtime.isZeroReplicas = runtime.items[0].isZeroReplicas = true;
     await ctx.load();
@@ -1284,11 +1373,11 @@ test('per-replica limits collapse only the two unrestricted values', async () =>
     app.spec.template.spec.containers = [{resources:{limits}}];
     assert.equal(ctx.limitsText({app}), '不限制');
     limits.cpu = '500m';
-    assert.equal(ctx.limitsText({app}), '0.5 核 · 不限制');
+    assert.equal(ctx.limitsText({app}), '0.5C/不限制 * 2 = 1C/不限制');
     limits.memory = '2Gi';
-    assert.equal(ctx.limitsText({app}), '0.5 核 · 2 GB');
+    assert.equal(ctx.limitsText({app}), '0.5C/2Gi * 2 = 1C/4Gi');
     delete limits.cpu;
-    assert.equal(ctx.limitsText({app}), '不限制 · 2 GB');
+    assert.equal(ctx.limitsText({app}), '不限制/2Gi * 2 = 不限制/4Gi');
     assert.equal(ctx.limitsText({app:null}), '—');
 });
 
@@ -1348,7 +1437,7 @@ test('overview uses live group membership for Services and MicroApps, including 
     await ctx.load();
     assert.equal(selector, 'w7panel.com/group-name=team.store');
     assert.deepEqual(ctx.resources.map(r => r.namespace + '/' + r.name), ['worker-space/api','team/config','shared/web','team/ui']);
-    assert.deepEqual(ctx.chartValues, {replicas:2});
+    assert.equal(ctx.configApps.length, 1);
     ctx.apis = {core:{v1:{Service:{resource:'services',scope:'Namespaced'}}}};
     ctx.$message.warning = msg => { ctx.warning = msg; };
     k8sproxy.get = async () => ({data:{metadata:{...web.metadata,uid:'replacement'}}});
@@ -1385,7 +1474,7 @@ test('read-only overview ignores conflicting and additional Install quotas', asy
         return {data:source.record};
     };
     await ctx.load();
-    assert.equal(ctx.canConfigure, false);
+    assert.equal(ctx.canEditQuota, false);
     assert.deepEqual(ctx.quotaSummary.map(q => [q.name, formatResource(q.key, q.total)]), [
         ['CPU','4 核'], ['内存','8 GB'], ['带宽','100 Mbps'], ['系统盘','—'], ['并发数','—'],
     ]);
@@ -1482,26 +1571,96 @@ test('batch rechecks every edited workload even when a replacement has identical
     assert.equal(patches.length,0);
 });
 
-test('batch configuration requires edit access and a verified Install regardless of enabled state', async () => {
-    const {ctx, group, k8sproxy} = await overviewFixture();
+test('overview shares one verified Install read with lifecycle and clears stale values on refresh', async () => {
+    const {ctx, group, app, k8sproxy} = await overviewFixture();
     const source = installFixture();
     group.metadata.annotations = source.group.metadata.annotations;
+    app.metadata.labels = {'w7panel.com/identifie':'seller-api'};
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{name:'PORT',title:'端口',unit:'号'}]);
+    app.spec.template.spec.containers[0].env = [{name:'PORT',value:'80'}];
+    source.record.spec.installOptions[1].envkv = [{name:'PORT',value:'8081'}];
     const get = k8sproxy.get;
-    k8sproxy.get = async path => path.endsWith('/installs/store-config') ? {data:source.record} : get(path);
+    let reads = 0;
+    k8sproxy.get = async path => {
+        if (!path.endsWith('/installs/store-config')) return get(path);
+        reads++;
+        assert.match(path,/namespaces\/team\/installs\//);
+        return {data:source.record};
+    };
+    await ctx.load();
+    assert.equal(reads,1);
+    assert.deepEqual(ctx.activeConfig.fields.map(f => [f.title,f.value,f.unit]), [['端口','8081','号']]);
+    source.record.spec.installOptions = [];
+    await ctx.load();
+    assert.equal(ctx.activeConfig.fields[0].value,'80');
+    delete app.metadata.annotations['w7.cc/start-params'];
+    await ctx.load();
+    assert.deepEqual(ctx.activeConfig.fields,[]);
+});
+
+test('overview configuration is read-only, tabbed by workload, and only copies non-sensitive values', async () => {
+    const {ctx, app} = await overviewFixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'TIME', title:'超时', unit:'秒', description:'请求超时时间'}, {name:'PASSWORD'}, {name:'KEY'}, {name:'PRIVATE',hidden:true},
+        {name:'NOTE',type:'textarea'}, {name:'LINES'},
+    ]);
+    app.spec.template.spec.containers[0].env = [
+        {name:'TIME',value:'0'}, {name:'PASSWORD',value:'sensitive'}, {name:'KEY',valueFrom:{secretKeyRef:{}}},
+        {name:'NOTE',value:'text'}, {name:'LINES',value:'a\nb'},
+    ];
+    await ctx.load();
+    assert.equal(ctx.configure, undefined);
+    assert.equal(ctx.activeConfig.fields[0].description, '请求超时时间');
+    assert.deepEqual(ctx.activeConfig.fields.map(f => [f.title, f.value, f.unit, f.copyValue, f.multiline]), [
+        ['超时','0','秒','0',false], ['PASSWORD','••••••','','',false], ['KEY','引用值','','',false],
+        ['NOTE','text','','text',true], ['LINES','a\nb','','a\nb',true],
+    ]);
+    let copied;
+    ctx.copy = value => { copied = value; };
+    await ctx.copyConfig(ctx.activeConfig.fields[0].copyValue);
+    assert.equal(copied, '0');
+    ctx.resources.push({id:'b',isApp:true,name:'b',app:{metadata:{}}});
+    ctx.configId = 'b';
+    assert.deepEqual(ctx.activeConfig.fields, []);
+});
+
+test('usage bars use actual measurements, separate unequal directions and distinguish zero from missing', async () => {
+    const {ctx,group} = await overviewFixture();
+    group.status.scheduling = {resources:{allocated:{cpu:'2',pods:'3'},used:{
+        cpu:'500m',memory:'0','egress-bandwidth':'150M','ingress-bandwidth':'20M',
+    }}};
+    await ctx.load();
+    assert.deepEqual(ctx.usage.map(q => [q.name,q.ratio]), [
+        ['CPU',0.125],['内存',0],['上行带宽',1.5],['下行带宽',0.2],['系统盘',null],['并发数',null],
+    ]);
+    assert.equal(ctx.usage.at(-1).used, 3);
+    assert.ok(Number.isNaN(ctx.usage.at(-2).used));
+});
+
+test('Pod resource edits validate quota and patch only changed fields in the workload namespace', async () => {
+    const {ctx, patches, workloadPath} = await overviewFixture();
+    await ctx.load();
+    const row = ctx.apps[0];
+    ctx.openPod(row);
+    assert.ok(!ctx.editPod);
     ctx.editable = true;
-    assert.equal(ctx.canConfigure, false);
-    for (const enabled of [true, false]) {
-        source.record.spec.enabled = enabled;
-        await ctx.load();
-        assert.equal(ctx.canConfigure, true);
-        ctx.configure();
-        assert.equal(ctx.config, true);
-        ctx.config = null;
-    }
-    ctx.editable = false;
-    assert.equal(ctx.canConfigure, false);
-    ctx.configure();
-    assert.equal(ctx.config, null);
+    ctx.openPod(row);
+    const form = ctx.editPod.form;
+    form.cpu = '3';
+    assert.equal(await ctx.savePod(), false);
+    assert.match(ctx.editPod.error, /超出配额/);
+    assert.equal(patches.length, 0);
+    form.cpu = '1.5';
+    form.cpuRequest = '1';
+    form.down = '10';
+    assert.equal(await ctx.savePod(), true);
+    assert.deepEqual(patches, [{path:workloadPath,body:{
+        metadata:{uid:'id',resourceVersion:'12'},
+        spec:{template:{
+            metadata:{annotations:{'kubernetes.io/ingress-bandwidth':'10M'}},
+            spec:{resources:{limits:{cpu:'1.5'},requests:{cpu:'1'}}},
+        }},
+    }}]);
 });
 
 for (const kind of ['Install','BootstrapInstall']) {
@@ -1548,7 +1707,7 @@ for (const kind of ['Install','BootstrapInstall']) {
         ctx.confirmBatch('start');
         await ctx.dialog.onOk();
         assert.equal(ctx.canBatch('stop'), true);
-        assert.equal(ctx.canConfigure,!bootstrap);
+        assert.equal(!!ctx.lifecycle?.configurable,!bootstrap);
         assert.equal(patches.length, 2);
         for (const [i, patch] of patches.entries()) {
             assert.equal(patch.url, path);
@@ -1614,7 +1773,7 @@ test('unmanaged groups use replica start and stop in the workload namespace', as
     ctx.editable = true;
     await ctx.load();
     assert.equal(ctx.warning, '');
-    assert.equal(ctx.canConfigure, false);
+    assert.equal(!!ctx.lifecycle?.configurable, false);
     assert.equal(ctx.canBatch('stop'), true);
     ctx.confirmBatch('stop');
     await ctx.dialog.onOk();
@@ -1647,7 +1806,7 @@ test('a migrated BootstrapInstall can start without founder quota access and wit
     };
     await ctx.load();
     assert.equal(ctx.canEditQuota,false);
-    assert.equal(ctx.canConfigure,false);
+    assert.equal(!!ctx.lifecycle?.configurable,false);
     assert.equal(ctx.groupStatus,'已停用');
     ctx.confirmBatch('start');
     await ctx.dialog.onOk();
@@ -1710,11 +1869,9 @@ for (const scenario of ['forbidden', 'missing reference', 'UID mismatch', 'inval
             };
             await ctx.load();
             assert.match(ctx.warning,/无法确认应用来源/);
-            assert.equal(ctx.canConfigure,false);
+            assert.equal(!!ctx.lifecycle?.configurable,false);
             assert.deepEqual(ctx.quotaSummary,quotaSummary(group));
-            ctx.config = null;
-            ctx.configure();
-            assert.equal(ctx.config,null);
+            assert.equal(ctx.configure, undefined);
             for (const action of ['start','stop']) {
                 assert.equal(ctx.canBatch(action),false);
                 ctx.confirmBatch(action);
@@ -1979,7 +2136,7 @@ test('overview uses per-field addon fallbacks and only patches the instance titl
     group.spec.addon = {name:'demo', title:'Demo', description:'addon description', iconUrl:'demo.svg', repoUrl:'repo'};
     await ctx.load();
     assert.equal(ctx.appIcon, 'demo.svg');
-    assert.deepEqual(ctx.info, {应用名称:'Demo',当前版本:'1.0',应用描述:'local description',应用标识:'demo',命名空间:'team'});
+    assert.deepEqual(ctx.info, {应用名称:'Demo',当前版本:'1.0',应用描述:'local description'});
     ctx.editable=true;
     ctx.openInfo();
     assert.deepEqual(ctx.editInfo,{title:'Demo'});
@@ -2027,4 +2184,20 @@ test('DaemonSet waiting for group admission is distinct from a stopped applicati
     item.isZeroReplicas = false;
     item.ready = true;
     assert.equal(workloadRow(row, app, group).status, '运行中');
+});
+
+test('a replaced workload cannot receive stale Pod edits even without limits', async () => {
+    const {ctx, group, k8sproxy, patches, app, workloadPath} = await overviewFixture();
+    group.spec.scheduling.resourceLimits = {};
+    await ctx.load();
+    ctx.editable = true;
+    ctx.openPod(ctx.apps[0]);
+    ctx.editPod.form.cpu = '2';
+    const get = k8sproxy.get;
+    const replacement = structuredClone(app);
+    replacement.metadata.uid = 'replacement';
+    k8sproxy.get = async path => path === workloadPath ? {data:replacement} : get(path);
+    assert.equal(await ctx.savePod(), false);
+    assert.match(ctx.editPod.error, /工作负载已变化/);
+    assert.deepEqual(patches, []);
 });

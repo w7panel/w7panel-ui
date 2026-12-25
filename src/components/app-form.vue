@@ -67,9 +67,15 @@
                     <span class="ml-20 cursor c-blue" @click="createImage.name='';createImage.show=true;">新建</span>
                 </a-form-item> -->
 
-                <!-- 数据卷 -->
+                <div class="title">全局设置</div>
+                <a-form-item label="资源限制">
+                    <workload-resources :form="podResources" />
+                </a-form-item>
+
+                <div class="title">数据卷（Volumes）</div>
                 <app-form-volumes
                     ref="appformvolumes"
+                    :full-width="true"
                     :id="id"
                     :data="data"
                     :kind="form.kind"
@@ -94,8 +100,8 @@
                     @showExtra="v=>showExtra=v"
                 ></app-form-container>
                 <div class="mt-20" v-show="showExtra">
-                    <div class="title">节点调度</div>
-                    <a-form-item label="节点调度">
+                    <div class="title">调度策略</div>
+                    <a-form-item label="调度节点">
                         <node-select :ns="affinity" @select="v=>form.affinity=v"></node-select>
                     </a-form-item>
     
@@ -116,6 +122,9 @@ import { k8sproxy } from '@/utils/api';
 import axios from 'axios'
 import { clusterGroupName } from '@/utils/appgroup';
 import { useNamespaceStore } from '@/store';
+import WorkloadResources from './workload-resources.vue';
+import { resourceForm, resourceError, applyPodResources } from '@/utils/workload-resources.mjs';
+import { toleratesCordon, setCordonTolerance } from '@/utils/workload-scheduling.mjs';
 import nodeSelect from '@/components/node/node-select.vue';
 
 import { getUserInfo } from '@/utils/auth';
@@ -172,6 +181,7 @@ export default {
             namespaceActive: '',
 
             data: {},
+            podResources: resourceForm(null, {}),
             affinity: null,
             tlrt: false,
 
@@ -221,6 +231,7 @@ export default {
         this.init();
     },
     components: {
+        WorkloadResources,
         nodeSelect,
         appFormContainer,
         appFormVolumes,
@@ -340,7 +351,10 @@ export default {
                     affinity: null,
                 };
                 this.form.nameAfter = '-' + nameAfter;
-                this.data = dataTemplate;
+                this.data = JSON.parse(JSON.stringify(dataTemplate));
+                this.podResources = resourceForm(null, {});
+                this.affinity = null;
+                this.tlrt = false;
                 this.data.kind = 'deployments';
                 this.data.metadata.labels['w7panel.com/suffix'] = nameAfter;
                 this.data.spec.suffix = nameAfter;
@@ -366,8 +380,8 @@ export default {
         },
         dataToForm(){
             let spec = this?.data?.spec?.template?.spec;
-            // 容忍度
-            this.tlrt = Boolean(spec?.tolerations?.find(i=>i.key=='node.kubernetes.io/unschedulable'));
+            this.podResources = resourceForm(spec?.resources, this.data.spec.template.metadata?.annotations || {});
+            this.tlrt = toleratesCordon(spec);
             // 启动用户
             // this.form.security_context = {
             //     runAsNonRoot: spec?.securityContext?.runAsNonRoot || false,
@@ -394,7 +408,7 @@ export default {
                 name: this.data?.metadata?.name,
                 nameBefore: this.data?.metadata?.name,
                 nameAfter: '',
-                title: this.data?.metadata?.annotations?.title || "",
+                title: this.data?.metadata?.annotations?.['w7panel.com/title'] || this.data?.metadata?.annotations?.title || "",
                 // imagePullSecrets: imagePullSecrets,
             }
             if(this.id && !this.form.title){
@@ -432,14 +446,8 @@ export default {
             let spec = data?.spec?.template?.spec || {};
             
             
-            // Toggle only this control's toleration; keep unrelated scheduling rules.
-            const originalTolerations = spec.tolerations || [];
-            const hasToleration = originalTolerations.some(i=>i.key=='node.kubernetes.io/unschedulable');
-            if(this.tlrt && !hasToleration){
-                spec.tolerations = [...originalTolerations, {key:'node.kubernetes.io/unschedulable',operator:'Exists',effect:'NoSchedule'}];
-            }else if(!this.tlrt && hasToleration){
-                spec.tolerations = originalTolerations.filter(i=>i.key!='node.kubernetes.io/unschedulable');
-            }
+            applyPodResources(data.spec.template, this.podResources);
+            setCordonTolerance(spec, this.tlrt);
 
             // 节点调度
             if(this.form.affinity){
@@ -485,6 +493,13 @@ export default {
             return data;
         },
         validate(){
+            for (const form of [this.podResources, ...this.$refs.appformcontainer.fl]) {
+                const error = resourceError(form);
+                if (error) {
+                    this.$message.error((form.pod ? '全局设置' : '容器 ' + form.name) + '：' + error);
+                    return Promise.reject(new Error(error));
+                }
+            }
             return new Promise((resolve,reject)=>{
                 this.$refs.form.validate((err) => {
                     if (err) {
@@ -502,9 +517,13 @@ export default {
                     initContainers,
                     containers,
                     hostPorts,
+                    pluginData,
                     imagePullSecrets,
                 } = this.$refs.appformcontainer.formToData();
                 
+                const pod = data.spec.template.spec;
+                if (pluginData.gpu && !pod.runtimeClassName) pod.runtimeClassName = 'nvidia';
+                if (!pluginData.gpu && pod.runtimeClassName === 'nvidia') delete pod.runtimeClassName;
                 data.spec.template.spec.volumes = this.volumes || [];
                 data.spec.volumeClaimTemplates = this.volumeClaimTemplates || [];
                 data.spec.template.spec.initContainers = initContainers;

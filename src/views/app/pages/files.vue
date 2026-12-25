@@ -80,7 +80,7 @@
                     :loading="isInitializingFileList || loading"
                     class="mt-20 filetable"
                     :class="{ 'filetable-virtual': fileTableWindow }"
-                    :scroll="fileTableWindow ? { x: '100%', minWidth: 900 } : undefined"
+                    :scroll="fileTableWindow ? { x: 'calc(100% - 16px)', minWidth: 900 } : undefined"
                     :virtual-list-props="fileTableWindow"
                     :row-selection="rowSelection"
                     v-model:selectedKeys="selectedKeys"
@@ -769,7 +769,7 @@ export default {
         },
         fileTableWindow(){
             return this.fileList.length > 30
-                ? { height: 'min(60vh, 48rem)', fixedSize: true, estimatedSize: 52 }
+                ? { height: 'min(calc(60vh - 24px), 48rem)', fixedSize: true, estimatedSize: 52 }
                 : undefined;
         },
         selectedRecord(){

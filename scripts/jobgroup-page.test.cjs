@@ -5,6 +5,9 @@ const groupsApi = require('../src/utils/appgroup.ts');
 const resources = require('../src/utils/w7panel-resource.ts');
 const quotaApi = require('../src/utils/resource-quota.mjs');
 const { quantity } = quotaApi;
+const { groupQuotaForm, saveGroupQuotas } = require('../src/utils/app-overview.mjs');
+const panelApi = { post: async () => ({ data: [['ce'], ['shi']] }) };
+const resourcesApi = require('../src/utils/workload-resources.mjs');
 
 const page = fs.readFileSync('src/views/app/cronjob/jobgroup.vue', 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -16,19 +19,17 @@ let deleteOptions;
 const api = {
   post: async (_path, group) => { saved = group; },
   put: async (path, group) => { requestPath = path; saved = group; },
-  get: async () => ({ data: { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'default', uid: 'uid-1', resourceVersion: '42', annotations: { 'w7panel.com/group-name': 'batch' } }, spec: { replicas: 1 } } }),
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaForm', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaModal', 'panelApi', 'groupQuotaForm', 'saveGroupQuotas', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, panelApi, groupQuotaForm, saveGroupQuotas, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];
   const model = {
     ...component.data(), ...component.methods,
-    namespaceActive: 'default', currentGroup: group, tasks: [],
+    namespaceActive: 'default', rows: group ? [{ name: group.metadata.name, group }] : [],
     permission: ['app/jobgroups','app/jobgroups/edit','app/jobgroups/delete'],
-    get selectedName() { return component.computed.selectedName.call(this); },
-    $message: { error: (message) => errors.push(message) },
+    $message: { success() {}, error: (message) => errors.push(message) },
     $emit() {},
   };
   return { model, errors };
@@ -39,6 +40,63 @@ function group(spec) {
   batch.spec.scheduling = {nodeLabels:{}, tolerations:[], ...spec};
   return batch;
 }
+
+// Exercise the independent modal against an AppGroup merge-patch endpoint.
+function quotaModel(existing) {
+  existing = structuredClone(existing);
+  const { model } = pageModel();
+  Object.assign(existing.metadata, { uid: 'group-uid', resourceVersion: '17' });
+  model.rows = [{ name: existing.metadata.name, group: existing }];
+  model.openQuota(existing);
+  api.patch = async (path, body) => {
+    requestPath = path;
+    assert.equal(path, groupsApi.getAppGroupApi(existing.metadata.name));
+    assert.deepEqual(body.metadata, { uid: 'group-uid', resourceVersion: '17' });
+    assert.deepEqual(Object.keys(body.spec.scheduling), ['resourceLimits']);
+    const patch = body.spec.scheduling.resourceLimits;
+    saved = structuredClone(existing);
+    const limits = saved.spec.scheduling.resourceLimits ||= {};
+    if (patch.coveredResources) limits.coveredResources = patch.coveredResources;
+    limits.resources = { ...limits.resources, ...patch.resources };
+    return { data: saved };
+  };
+  return model;
+}
+
+test('group title derives an editable identifier, creates without quotas and preserves manual changes', async () => {
+  const {model,errors} = pageModel();
+  model.editGroup();
+  model.form.title = '测试App-123';
+  await model.titleInput(model.form.title);
+  assert.equal(model.form.name, 'csapp-123');
+  await model.saveGroup();
+  assert.deepEqual(errors, []);
+  assert.equal(saved.spec.info.title, '测试App-123');
+  assert.equal(saved.spec.scheduling.placementStrategy, 'binpack');
+  assert.equal(saved.spec.scheduling.queueingStrategy, 'BestEffortFIFO');
+  assert.equal('resourceLimits' in saved.spec.scheduling, false);
+  model.editGroup();
+  const pending = model.titleInput(model.form.title = '测试');
+  model.form.manual = true;
+  model.form.name = 'custom';
+  await pending;
+  assert.equal(model.form.name, 'custom');
+});
+
+test('group advanced settings start collapsed on each open without resetting saved scheduling', () => {
+  const existing = group({ placementStrategy: 'spread', queueingStrategy: 'Disabled' });
+  const { model } = pageModel(existing);
+  model.editGroup();
+  assert.equal(model.showExtra, false);
+  model.showExtra = true;
+  model.editGroup(existing);
+  assert.equal(model.showExtra, false);
+  assert.equal(model.form.placementStrategy, 'spread');
+  assert.equal(model.form.queueing, false);
+  model.showExtra = true;
+  model.editGroup();
+  assert.equal(model.showExtra, false);
+});
 
 test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit', async () => {
   const existing = group({ queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: ['pods','ephemeral-storage'], resources: {pods:'2','ephemeral-storage':'5Gi'} } });
@@ -61,7 +119,7 @@ test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit
   assert.equal(saved.spec.scheduling.queueingStrategy, 'BestEffortFIFO');
 });
 
-test('quota-only edits retain custom durations and partially configured node tolerations', async () => {
+test('separate group and quota edits retain custom durations and partially configured node tolerations', async () => {
   const timed = { key: 'node.kubernetes.io/unreachable', operator: 'Exists', effect: 'NoExecute', tolerationSeconds: 120 };
   const unschedulable = { key: 'node.kubernetes.io/unschedulable', operator: 'Exists', effect: 'NoSchedule' };
   const custom = { key: 'workload', operator: 'Equal', value: 'render', effect: 'NoSchedule' };
@@ -69,8 +127,10 @@ test('quota-only edits retain custom durations and partially configured node tol
     const existing = group({ tolerations, resourceLimits: { coveredResources: ['pods'], resources: { pods: '2' } } });
     const { model } = pageModel(existing);
     model.editGroup(existing);
-    model.form.quotas.pods.value = '3';
-    await model.saveGroup();
+    assert.equal('quotas' in model.form, false);
+    const editor = quotaModel(existing);
+    editor.editQuota.form.quotas.pods.value = '3';
+    await editor.saveQuota();
     assert.equal(saved.spec.scheduling.resourceLimits.resources.pods, '3');
     assert.deepEqual(saved.spec.scheduling.tolerations, tolerations);
     model.form.tolerateNodes = !model.form.tolerateNodes;
@@ -84,29 +144,27 @@ test('existing dotted names remain editable without relaxing new group names', a
   existing.metadata.resourceVersion = '25';
   const { model, errors } = pageModel(existing);
   model.editGroup(existing);
-  model.form.quotas.pods.checked = true;
-  model.form.quotas.pods.value = '4';
+  model.form.title = '夜间任务';
   await model.saveGroup();
   assert.deepEqual(errors, []);
   assert.equal(requestPath, groupsApi.getAppGroupApi() + '/nightly.v2');
   assert.equal(saved.metadata.resourceVersion, '25');
-  assert.equal(saved.spec.scheduling.resourceLimits.resources.pods, '4');
-  model.currentGroup = null;
+  assert.equal(saved.spec.info.title, '夜间任务');
+  model.rows = [];
   model.editGroup(existing);
   await model.saveGroup();
   assert.equal(errors.length, 1);
   model.editGroup();
-  model.form.name = 'nightly.v2';
+  model.form.title = model.form.name = 'nightly.v2';
   await model.saveGroup();
   assert.equal(errors.length, 2);
 });
 
 test('unchecking a quota removes coverage and preserves its value', async () => {
   const existing = group({ queueingStrategy: 'BestEffortFIFO', resourceLimits: { coveredResources: ['pods', 'cpu'], resources: { pods: '2', cpu: '1' } } });
-  const { model } = pageModel(existing);
-  model.editGroup(existing);
-  model.form.quotas.pods.checked = false;
-  await model.saveGroup();
+  const model = quotaModel(existing);
+  model.editQuota.form.quotas.pods.checked = false;
+  await model.saveQuota();
   assert.deepEqual(saved.spec.scheduling.resourceLimits.coveredResources, ['cpu']);
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { pods: '2', cpu: '1' });
 });
@@ -114,118 +172,90 @@ test('unchecking a quota removes coverage and preserves its value', async () => 
 test('editing a migrated group retains quantity units and one-way bandwidth', async () => {
   const resources = { 'ephemeral-storage': '512Mi', 'example.com/custom': '2', cpu: '250m', memory: '512M', 'egress-bandwidth': '2G' };
   const existing = group({ resourceLimits: { coveredResources: Object.keys(resources), resources } });
-  const { model, errors } = pageModel(existing);
-  model.editGroup(existing);
-  assert.equal(model.form.quotas.memory.unit, 'M');
-  assert.equal(model.form.quotas['ephemeral-storage'].unit, 'Mi');
-  assert.equal(model.form.splitBandwidth, true);
-  await model.saveGroup();
-  assert.deepEqual(saved.spec.scheduling.resourceLimits, existing.spec.scheduling.resourceLimits);
-  model.form.quotas.memory.value = '768';
-  model.form.quotas['ephemeral-storage'].unit = 'Gi';
-  model.form.quotas['ephemeral-storage'].value = '1';
-  await model.saveGroup();
+  const model = quotaModel(existing);
+  assert.equal(model.editQuota.form.quotas.memory.unit, 'M');
+  assert.equal(model.editQuota.form.quotas['ephemeral-storage'].unit, 'Mi');
+  assert.equal(model.editQuota.form.splitBandwidth, true);
+  requestPath = '';
+  await model.saveQuota();
+  assert.equal(requestPath, '');
+  model.openQuota(model.rows[0].group);
+  model.editQuota.form.quotas.memory.value = '768';
+  model.editQuota.form.quotas['ephemeral-storage'].unit = 'Gi';
+  model.editQuota.form.quotas['ephemeral-storage'].value = '1';
+  await model.saveQuota();
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '768M', 'ephemeral-storage': '1Gi' });
-  assert.deepEqual(errors, []);
 });
 
 test('raw byte quantities, uncommon suffixes and disabled limits survive edits', async () => {
   const resources = { cpu: '100u', memory: '536870912', 'ephemeral-storage': '1e9', 'ingress-bandwidth': '2000000', 'egress-bandwidth': '2000000' };
   const existing = group({ resourceLimits: { coveredResources: ['cpu', 'memory', 'ephemeral-storage', 'ingress-bandwidth'], resources } });
-  const { model, errors } = pageModel(existing);
-  model.editGroup(existing);
-  assert.equal(model.form.quotas.memory.unit, 'B');
-  assert.ok(model.form.quotas.cpu.units.includes('u'));
-  await model.saveGroup();
-  assert.deepEqual(errors, []);
-  assert.deepEqual(saved.spec.scheduling.resourceLimits, existing.spec.scheduling.resourceLimits);
+  const model = quotaModel(existing);
+  assert.equal(model.editQuota.form.quotas.memory.unit, 'B');
+  assert.ok(model.editQuota.form.quotas.cpu.units.includes('u'));
+  requestPath = '';
+  await model.saveQuota();
+  assert.equal(requestPath, '');
 });
 
 test('new quotas default to Gi and Mbps and reject empty quantities', async () => {
-  const { model, errors } = pageModel();
-  model.editGroup();
-  model.form.name = 'new';
+  const model = quotaModel(group({}));
   for (const key of ['memory', 'ephemeral-storage', 'egress-bandwidth']) {
-    model.form.quotas[key].checked = true;
-    model.form.quotas[key].value = '2';
+    model.editQuota.form.quotas[key].checked = true;
+    model.editQuota.form.quotas[key].value = '2';
   }
-  await model.saveGroup();
+  await model.saveQuota();
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, {
     memory: '2Gi', 'ephemeral-storage': '2Gi', 'egress-bandwidth': '2M', 'ingress-bandwidth': '2M',
   });
-  model.form.quotas.memory.value = '';
-  await model.saveGroup();
-  assert.match(errors[0], /大于 0/);
+  model.openQuota(saved);
+  model.editQuota.form.quotas.memory.value = '';
+  await model.saveQuota();
+  assert.match(model.editQuota.error, /大于 0/);
 });
 
 test('bandwidth split mirrors upstream when disabled', async () => {
   const existing = group({ resourceLimits: { coveredResources: ['egress-bandwidth', 'ingress-bandwidth'], resources: { 'egress-bandwidth': '5M', 'ingress-bandwidth': '3M' } } });
-  const { model } = pageModel(existing);
-  model.editGroup(existing);
-  assert.equal(model.form.splitBandwidth, true);
-  model.form.splitBandwidth = false;
-  await model.saveGroup();
+  const model = quotaModel(existing);
+  assert.equal(model.quotaText(existing), '上行5Mbps/下行3Mbps');
+  assert.equal(model.editQuota.form.splitBandwidth, true);
+  model.editQuota.form.splitBandwidth = false;
+  await model.saveQuota();
   assert.equal(saved.spec.scheduling.resourceLimits.resources['ingress-bandwidth'], '5M');
+  assert.equal(model.quotaText(saved), '5Mbps');
   assert.equal(page.includes('上行带宽'), true);
 });
 
-test('associated resources can be edited and deleted in the group page', async () => {
-  const { model, errors } = pageModel();
-  model.currentGroup = groupsApi.newBatchGroup('default','batch');
-  const record = { kind: 'Deployment', name: 'web', uid: 'uid-1' };
-  await model.openResourceYaml(record, true);
-  assert.equal(model.yamlData.editable, true);
-  const changed = structuredClone(model.yamlData.data);
-  changed.spec.replicas = 2;
-  delete changed.metadata.resourceVersion;
-  await model.saveResourceYaml(changed);
-  assert.equal(requestPath, '/apis/apps/v1/namespaces/default/deployments/web');
-  assert.equal(saved.metadata.resourceVersion, '42');
-  assert.equal(saved.spec.replicas, 2);
-  assert.equal(model.yamlData.show, false);
-
-  await model.openResourceYaml(record, true);
-  const moved = structuredClone(model.yamlData.data);
-  moved.metadata.annotations['w7panel.com/group-name'] = 'other';
-  requestPath = '';
-  await model.saveResourceYaml(moved);
-  assert.equal(requestPath, '');
-  assert.match(errors[0], /不能修改/);
-
-  await model.deleteResource(record);
-  assert.equal(requestPath, '/apis/apps/v1/namespaces/default/deployments/web');
-  assert.equal(deleteOptions.data.preconditions.uid, 'uid-1');
-  requestPath = '';
-  await model.deleteResource({ ...record, uid: 'stale' });
-  assert.equal(requestPath, '');
-  assert.match(errors[1], /资源已变化/);
-  assert.match(page, /permission\.includes\('app\/jobgroups\/delete'\)/);
+test('task detail only offers task creation and returns to groups via breadcrumbs', () => {
+  const template = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8').split('<script>')[0];
+  assert.doesNotMatch(template, /关联资源|showResources|icon-refresh|刷新|返回分组|关联任务/);
+  assert.doesNotMatch(page, /resourcesVisible|关联资源|openResourceBrowser/);
+  assert.match(template, /<jobgroup v-if="!selectedName"/);
+  const actions = template.match(/<div v-if="canAddTask"[^>]*>([\s\S]*?)<\/div>/)[1];
+  assert.equal(actions.match(/<a-button\b/g).length, 1);
+  assert.match(actions, /@click="openCronjobDrawer\(\)"[\s\S]*新增任务/);
+  const view = vueMethods(plannedPage, {}, { query: { namespace: 'team', group: 'team.batch', tab: '2' } });
+  assert.deepEqual(view.breadcrumbs.at(-2), { name: 'app-cronjob', label: '计划任务', query: { namespace: 'team' } });
 });
 
 test('task list excludes CronJob execution Jobs but retains logical tasks', () => {
   global.window = { formatDate: () => '' };
-  const { model } = pageModel();
-  model.currentGroup = groupsApi.newBatchGroup('default','batch');
   const annotated = { annotations: { 'w7panel.com/group-name': 'batch' } };
   const own = { metadata: { ...annotated, name: 'own' } };
   const labelOnly = { metadata: { labels: { 'w7panel.com/group-name': 'batch' }, name: 'label-only' } };
   const child = { metadata: { ...annotated, name: 'child', ownerReferences: [{ kind: 'CronJob', name: 'cron' }] } };
   const manualRun = { metadata: { ...annotated, name: 'manual', labels: { 'w7panel.com/job-source': 'cronjob' } } };
   const tasks = vueMethods('views/app/cronjob/cronjob', {});
-  tasks.namespaceActive = model.namespaceActive;
-  tasks.selectedName = model.selectedName;
-  tasks.currentGroup = model.currentGroup;
+  tasks.namespaceActive = 'default';
+  tasks.selectedName = 'batch';
+  tasks.currentGroup = groupsApi.newBatchGroup('default','batch');
   const cron = { metadata: { ...annotated, name:'cron',uid:'daily' }, spec:{schedule:'* * * * *'} };
   tasks.setTasks([own,child,manualRun,labelOnly],[cron]);
   assert.deepEqual(tasks.joblist.map(row=>row.name),['own','label-only']);
-  model.tasks = [...tasks.joblist,...tasks.list];
-  assert.deepEqual(component.computed.resources.call(model).map(row=>row.name),['own','cron']);
+  assert.deepEqual(tasks.list.map(row=>row.name),['cron']);
 });
 
-test('Helm tasks use the same namespace, explicit group and installation marker as admission', async () => {
-  global.window = { formatDate: () => '' };
-  const { model, errors } = pageModel();
-  model.currentGroup = groupsApi.newBatchGroup('default','batch');
+test('Helm tasks use the same namespace, explicit group and installation marker as admission', () => {
   const resource = (name, extra = {}) => ({
     metadata: { name, namespace: 'default', uid: name, annotations: { 'meta.helm.sh/release-name': 'batch', ...extra } },
   });
@@ -236,16 +266,11 @@ test('Helm tasks use the same namespace, explicit group and installation marker 
     resource('elsewhere', { 'w7panel.com/group-name': 'other' }),
     resource('explicit', { 'meta.helm.sh/release-name': 'other', 'w7panel.com/group-name': 'batch' }),
   ];
-  for (const type of ['jobs', 'cronjobs']) {
-    model.tasks = items.map(dataItem=>({dataItem,type}));
-    assert.deepEqual(component.computed.resources.call(model).map(row => row.name), ['worker', 'explicit']);
+  for (const kind of ['Job', 'CronJob']) {
+    const members = items.filter(item => groupsApi.getSchedulingGroup(item, 'default', kind) === 'batch');
+    assert.deepEqual(members.map(item => item.metadata.name), ['worker', 'explicit']);
   }
   const web = { ...resource('web'), kind: 'Deployment', apiVersion: 'apps/v1' };
-  model.yamlData = { data: web, editable: true, path: '/web' };
-  await model.saveResourceYaml(structuredClone(web));
-  assert.equal(requestPath, '/web');
-  assert.equal(saved.metadata.annotations['w7panel.com/group-name'], undefined);
-  assert.deepEqual(errors, []);
   assert.equal(groupsApi.getSchedulingGroup({ ...web, kind: 'Service' }, 'default'), '');
   const template = { metadata: { annotations: { 'w7panel.com/group-name': 'batch' } } };
   const job = { spec: { template } };
@@ -255,21 +280,22 @@ test('Helm tasks use the same namespace, explicit group and installation marker 
   assert.equal(groupsApi.getSchedulingGroup({ ...items[1], spec: job.spec }, 'default', 'Job'), '');
 });
 
-test('group page shows measured usage and opens observed Pod YAML', () => {
+test('group page shows measured usage, allocation and remaining quota', () => {
   const { model } = pageModel();
   const current = group({ resourceLimits: { coveredResources: ['cpu'], resources: { cpu: '1' } } });
   current.status = { scheduling: { resources: { allocated: { cpu: '500m' }, used: { cpu: '250m' }, remaining: { cpu: '500m' } } } };
-  assert.equal(model.quotaRows(current)[0].used, '250m');
-  assert.equal(model.resourcePath({ kind: 'Pod', name: 'helm-pod' }), '/api/v1/namespaces/default/pods/helm-pod');
-  assert.match(page, /\['Job', 'CronJob', 'Pod'\]\.includes\(record\.kind\)/);
+  const [cpu] = model.quotaRows(current);
+  assert.equal(cpu.used, '250m');
+  assert.equal(cpu.allocated, '500m');
+  assert.equal(cpu.remaining, '500m');
 });
 
 function vueMethods(path, client, route) {
   const body = fs.readFileSync('src/' + path + '.vue', 'utf8').match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
     .replace(/^\s*import .*$/gm, '').replace(/components:\s*\{[^}]*\}/, 'components:{}')
     .replace('export default', 'return ');
-  const view = new Function('k8sproxy', 'quantity', 'RESOURCE_GROUP_LABEL', ...Object.keys(groupsApi), body)(
-    client, quantity, resources.RESOURCE_GROUP_LABEL, ...Object.values(groupsApi));
+  const view = new Function('k8sproxy', 'quantity', 'RESOURCE_GROUP_LABEL', ...Object.keys(resourcesApi), ...Object.keys(groupsApi), body)(
+    client, quantity, resources.RESOURCE_GROUP_LABEL, ...Object.values(resourcesApi), ...Object.values(groupsApi));
   const model = { ...view.data(), ...view.methods, namespaceActive: 'team' };
   if (route) {
     model.$route = route;
@@ -334,26 +360,28 @@ test('application scripts never query without a resolved group, namespace and wo
 
 test('new Job and CronJob round-trip through the group list before status arrives', async () => {
   global.window = { formatDate: () => '' };
-  const model = pageModel().model;
+  const batch = groupsApi.newBatchGroup('team','batch');
+  const { model } = pageModel(batch);
   model.namespaceActive = 'team';
-  model.currentGroup = groupsApi.newBatchGroup('team','batch');
-  assert.equal(model.selectedName, 'team.batch');
-  model.editGroup(model.currentGroup);
+  model.editGroup(batch);
   await model.saveGroup();
   assert.equal(requestPath, '/apis/w7panel.com/v1alpha1/appgroups/team.batch');
   assert.equal(saved.metadata.name, 'team.batch');
   for (const runtype of ['1', '2']) {
     const form = vueMethods('views/app/cronjob/cronjob-drawer', api);
     form.form.runtype = runtype;
-    form.group = model.currentGroup;
+    form.group = batch;
     form.createName = () => 'demo';
     form.$refs = { appformcontainer: { formToData: () => ({ containers: [{ image: 'demo' }] }) } };
     const task = form.formTodata();
     assert.equal(task.metadata.annotations['w7panel.com/group-name'], 'team.batch');
     assert.equal(task.metadata.annotations['w7panel.com/jobgroup'], undefined);
     if (runtype === '1') assert.equal(task.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'], 'team.batch');
-    model.tasks = [{dataItem:task, type:runtype === '1' ? 'cronjobs' : 'jobs'}];
-    assert.equal(component.computed.resources.call(model)[0].task.dataItem, task);
+    const view = vueMethods(plannedPage, {}, {query:{group:'team.batch'}});
+    view.currentGroup = batch;
+    if (runtype === '1') view.setTasks([], [task]);
+    else view.setTasks([task], []);
+    assert.equal((runtype === '1' ? view.list : view.joblist)[0].dataItem, task);
     form.group = null;
     assert.equal(form.formTodata().metadata.annotations['w7panel.com/group-name'], undefined);
   }
@@ -404,6 +432,8 @@ test('image build settings delegate occupancy checks to live delete admission', 
   group.metadata.labels.custom = 'keep';
   assert.deepEqual(group.spec.scheduling.resourceLimits, {coveredResources:['pods'], resources:{pods:'3'}});
   group.spec.scheduling.nodeLabels = {pool:'build'};
+  group.spec.scheduling.resourceLimits.coveredResources.push('cpu');
+  group.spec.scheduling.resourceLimits.resources.cpu = '500m';
   await model.openBuildTasks();
   assert.equal(model.buildGroup.concurrency, 3);
   model.buildGroup.concurrency = 4;
@@ -413,6 +443,8 @@ test('image build settings delegate occupancy checks to live delete admission', 
   assert.equal(group.metadata.labels['w7panel.com/core-app'], 'true');
   assert.equal(group.metadata.labels['w7panel.com/deny-delete'], 'true');
   assert.equal(group.spec.scheduling.resourceLimits.resources.pods, '4');
+  assert.equal(group.spec.scheduling.resourceLimits.resources.cpu, '500m');
+  assert.deepEqual(group.spec.scheduling.resourceLimits.coveredResources, ['pods','cpu']);
   model.buildGroup.enabled = false;
   await model.saveBuildGroup();
   assert.deepEqual(deleted, ['/apis/w7panel.com/v1alpha1/appgroups/team.image-build']);
@@ -451,15 +483,13 @@ test('edits and deletes use the namespace key and current group identity', async
   const stored = groupsApi.newBatchGroup('team', 'batch');
   Object.assign(stored.metadata, { uid: 'original', resourceVersion: '9' });
   const path = groupsApi.getAppGroupApi() + '/team.batch';
-  const { model, errors } = pageModel();
+  const { model, errors } = pageModel(stored);
   model.namespaceActive = 'team';
-  model.currentGroup = stored;
   const original = api.get;
   const current = structuredClone(stored);
   api.get = async url => ({ data: url === path ? current : { items: [stored] } });
   try {
-    assert.equal(model.selectedName, 'team.batch');
-    const selected = model.currentGroup;
+    const selected = model.rows[0].group;
     model.editGroup(selected);
     await model.saveGroup();
     assert.equal(requestPath, path);
@@ -542,7 +572,7 @@ test('resource lookups use the namespace independently of list category', async 
 
 test('task titles open history and the action column uses panel icons and delete confirmation', () => {
   const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
-  const detail = source.slice(source.indexOf('关联任务'), source.indexOf('<job-log'));
+  const detail = source.slice(source.indexOf('<a-tabs'), source.indexOf('<job-log'));
   const actions = detail.slice(detail.indexOf('title="操作"'));
   assert.match(detail, /<a-table\b[^>]*class="cptable"/);
   assert.match(detail, /<a-link[^>]+@click="showHis\(record\)"[^>]*>\s*{{record.title \|\| record.name}}/);
@@ -555,10 +585,11 @@ test('task titles open history and the action column uses panel icons and delete
   assert.match(confirm, /:ok-button-props="[^"]*danger/);
   assert.match(confirm, /@ok="toDelete\(record\)"/);
   assert.match(confirm, /v-if="canDeleteTask\(record\)"/);
-  assert.match(page, /v-if="canDeleteFromGroup\(currentGroup\)" content="确定删除该关联资源吗？"/);
+  assert.match(page, /v-if="canDeleteGroup\(group\)"/);
+  assert.match(page, /permission\.includes\('app\/jobgroups\/delete'\)/);
 });
 
-test('deny-delete protects tasks, the group and associated resources independently of the group name', async () => {
+test('deny-delete protects tasks and the group independently of the group name', async () => {
   const group = groupsApi.newBatchGroup('team', 'reports');
   const key = 'w7panel.com/deny-delete';
   group.metadata.labels[key] = 'true';
@@ -571,7 +602,6 @@ test('deny-delete protects tasks, the group and associated resources independent
   assert.equal(model.canDeleteFromGroup(group), false);
   requestPath = '';
   await model.deleteGroup(group);
-  await model.deleteResource({kind:'Deployment', name:'web', uid:'uid-1'});
   assert.equal(requestPath, '');
   model.editGroup(group);
   assert.equal(model.form.show, true);
@@ -809,13 +839,13 @@ test('resource group warns about explicit cleanup and reports over-quota status'
   assert.match(page, /仅按 Helm 发布名关联的资源会保留/);
   assert.match(page, /因配额排队的副本和任务将恢复，手动暂停的任务保持暂停/);
   assert.match(page, /InvalidResources/);
-  assert.match(page, /currentGroup.status\?\.scheduling\?\.phase === 'OverQuota'/);
+  assert.match(page, /group.status\?\.scheduling\?\.phase === 'OverQuota'/);
 });
 
 const plannedPage = 'views/app/cronjob/cronjob';
 test('only periodic task rows expose the policy selector, immediately before status', () => {
   const drawer = fs.readFileSync('src/' + plannedPage + '-drawer.vue', 'utf8');
-  assert.doesNotMatch(drawer.split('</template>\n\n<script')[0], /label="并发策略"|form\.concurrencyPolicy/);
+  assert.doesNotMatch(drawer.split('</template>\n\n<script')[0], /label="并发策略"|label="超时（秒）"|label="失败重试次数"|form\.concurrencyPolicy/);
   const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
   const columns = source.split(`<template v-if="activekey === '1'">`)[1].split('<template v-else>')[0];
   assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态">/);
@@ -912,11 +942,10 @@ test('task home lists live batch groups including empty ones and only creates gr
   assert.equal(view.taskCounts.has('team.suite'), false);
   const source = fs.readFileSync('src/'+plannedPage+'.vue','utf8');
   assert.doesNotMatch(source,/显示无任务分组|分组类型|groupOptions/);
-  const home = source.slice(0,source.indexOf('<div v-else-if="currentGroup"'));
-  assert.match(home,/新增分组/);
-  assert.doesNotMatch(home,/新增任务|openCronjobDrawer/);
-  assert.doesNotMatch(home, /@(?:row|cell)-click/);
-  const links = [...home.matchAll(/<a-link\b[^>]*@click="openGroup\(record\.name\)"[^>]*>(.*?)<\/a-link>/g)];
+  const home = page.slice(0, page.indexOf('<a-drawer'));
+  assert.match(source, /<breadcrumb\b[^>]*\/>\s*<div v-if="!selectedName && permission.includes\('app\/jobgroups\/add'\)"[^>]*>\s*<a-button\b[^>]*>[\s\S]*?新增分组/);
+  assert.doesNotMatch(home, /新增任务|openCronjobDrawer|@(?:row|cell)-click/);
+  const links = [...home.matchAll(/<a-link\b[^>]*@click="\$emit\('open', (?:record|group\.metadata)\.name\)"[^>]*>(.*?)<\/a-link>/g)];
   assert.deepEqual(links.map(match => match[1].trim()), ['{{ record.title }}', '查看任务']);
   view.permission=['app/cronjob/add','app/jobgroups/add'];
   view.openCronjobDrawer();
@@ -1054,7 +1083,7 @@ test('the migration group name is available for normal creation and does not exi
   assert.equal(view.canAddTask,false);
   const {model,errors} = pageModel();
   model.editGroup();
-  model.form.name='default-jobs';
+  model.form.title=model.form.name='default-jobs';
   await model.saveGroup();
   assert.deepEqual(errors,[]);
   assert.equal(saved.metadata.name,'default-jobs');
@@ -1258,55 +1287,54 @@ test('neither ordinary, legacy nor admin permissions can open an application by 
 
 test('unchecked edits retain the latest quantity and unit without enabling coverage', async () => {
   const existing = group({resourceLimits:{coveredResources:['pods','cpu'],resources:{pods:'2',cpu:'1'}}});
-  const {model,errors} = pageModel(existing);
-  model.editGroup(existing);
-  const q = model.form.quotas;
+  const model = quotaModel(existing);
+  const q = model.editQuota.form.quotas;
   Object.assign(q.pods, {value:'5',checked:false});
   Object.assign(q.cpu, {value:'500',unit:'m',checked:false});
   Object.assign(q.memory, {value:'10',unit:'Mi',checked:false});
   Object.assign(q['egress-bandwidth'], {value:'10',checked:false});
-  await model.saveGroup();
-  assert.deepEqual(errors,[]);
+  await model.saveQuota();
+
   assert.deepEqual(saved.spec.scheduling.resourceLimits, {coveredResources:[], resources:{
     pods:'5',cpu:'500m',memory:'10Mi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
   }});
-  model.editGroup(saved);
-  assert.equal(model.form.quotas.pods.checked,false);
-  assert.equal(model.form.quotas.pods.value,'5');
-  assert.equal(model.form.splitBandwidth,false);
+  model.openQuota(saved);
+  assert.equal(model.editQuota.form.quotas.pods.checked,false);
+  assert.equal(model.editQuota.form.quotas.pods.value,'5');
+  assert.equal(model.editQuota.form.splitBandwidth,false);
 });
 
 test('fractional or zero concurrency is rejected and canonical quantities display counts', async () => {
   const existing = group({resourceLimits:{coveredResources:['pods'],resources:{pods:'1k'}}});
-  const {model,errors} = pageModel(existing);
-  model.editGroup(existing);
-  assert.equal(model.form.quotas.pods.value,'1000');
+  const model = quotaModel(existing);
+  assert.equal(model.editQuota.form.quotas.pods.value,'1000');
   for (const value of ['1.5','0','-2','1m','']) {
-    model.form.quotas.pods.value=value;
+    model.editQuota.form.quotas.pods.value=value;
     requestPath='';
-    await model.saveGroup();
+    await model.saveQuota();
     assert.equal(requestPath,'');
-    assert.match(errors.pop(),/正整数/);
+    assert.match(model.editQuota.error,/正整数/);
   }
-  model.form.quotas.pods.value='3';
-  await model.saveGroup();
+  model.editQuota.form.quotas.pods.value='3';
+  await model.saveQuota();
   assert.equal(saved.spec.scheduling.resourceLimits.resources.pods,'3');
 });
 
-test('group details keep YAML read-only and offer the group edit form', async () => {
+test('group list offers read-only YAML, group edit and quota edit separately', () => {
   assert.doesNotMatch(page, /编辑调度\s*YAML/);
-  assert.match(page, /@click="openYaml\(\)">查看 YAML/);
-  assert.match(page, /@click="editGroup\(currentGroup\)">编辑分组/);
+  assert.match(page, /@click="openYaml\(group\)">YAML/);
+  assert.match(page, /@click="editGroup\(group\)">编辑/);
+  assert.match(page, /@click="openQuota\(group\)">修改/);
 
   const existing = group({ nodeLabels: { zone: 'a' } });
   const { model } = pageModel(existing);
-  model.openYaml();
+  model.openYaml(existing);
   assert.equal(model.yamlData.show, true);
-  assert.equal(model.yamlData.editable, false);
   assert.deepEqual(model.yamlData.data, existing);
-  requestPath = '';
-  await model.saveResourceYaml(structuredClone(existing));
-  assert.equal(requestPath, '');
+  const drawer = page.match(/<yaml-drawer\b[^>]*>/)[0];
+  assert.match(drawer, /:disabled="true"/);
+  assert.match(drawer, /:nofooter="true"/);
+  assert.doesNotMatch(drawer, /@submit/);
 });
 
 test('node label picker keeps missing labels, supports switching values and leaves affinity mode intact', async () => {
@@ -1488,4 +1516,32 @@ test('only migrated job sources and custom hooks affect task classification', ()
   meta.labels['w7panel.com/job-source'] = 'cronjob';
   assert.equal(groupsApi.jobSourceField(meta), 'cronjob');
   assert.equal(groupsApi.taskSource({metadata:{annotations:{'addon.w7panel.com/custom-hook':'true'}}}, 'Job'), '应用脚本');
+});
+
+test('image build exposes only quota edits, protects concurrency and checks permissions again on save', async () => {
+  const group = groupsApi.newBatchGroup('default', 'image-build');
+  group.spec.scheduling = { queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: ['pods'], resources: { pods: '3' } } };
+  const model = quotaModel(group);
+  assert.equal(model.canEdit(group), false);
+  assert.equal(model.canEditQuota(group), true);
+  model.editQuota.form.quotas.pods.checked = false;
+  assert.equal(await model.saveQuota(), false);
+  assert.match(model.editQuota.error, /并发数/);
+  model.editQuota.form.quotas.pods.checked = true;
+  model.editQuota.form.quotas.pods.value = '4';
+  model.permission = [];
+  assert.equal(await model.saveQuota(), false);
+  assert.match(model.editQuota.error, /权限/);
+});
+
+test('merged task bandwidth mirrors both directions and split changes stay independent', () => {
+  const view = vueMethods(plannedPage + '-drawer', {});
+  view.setBandwidth('15', 0);
+  assert.deepEqual(view.bandwidth.map(row => row.value), ['15', '15']);
+  view.splitBandwidth = true;
+  view.setBandwidth('30', 1);
+  assert.deepEqual(view.bandwidth.map(row => row.value), ['15', '30']);
+  view.splitBandwidth = false;
+  view.mergeBandwidth(false);
+  assert.deepEqual(view.bandwidth.map(row => row.value), ['15', '15']);
 });

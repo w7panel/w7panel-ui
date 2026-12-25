@@ -1,69 +1,50 @@
 <template>
-    <div class="padding-20">
-        <a-form :model="form" label-suffix="" auto-label-width class="ml-20" label-align="left">
+    <div>
+        <div class="overview ml-10">
+            <a-form :model="form" label-suffix="" auto-label-width label-align="left">
+                <div class="form-title">基本信息</div>
+                <a-form-item label="应用名称">
+                    {{ form.title || form.name }}
+                    <span v-if="form.title" class="c-99">（标识：{{ form.name }}）</span>
+                </a-form-item>
+                <a-form-item label="内网域名">
+                    <span>{{localDomain}}</span>
+                    <span class="c-blue cursor ml-10" @click="onekeyCopy(localDomain)">复制</span>
+                </a-form-item>
+                <a-form-item v-if="form.headless" label="无头服务域名">
+                    <div class="df ai-c" style="flex:1;">
+                        <a-select v-model="podValue" style="flex:0;">
+                            <a-option v-for="item in podList" :key="item.name" :label="item.name" :value="item.name"></a-option>
+                        </a-select>
+                        <span>.{{form.name}}-headless.default.svc.cluster.local</span>
+                        <span class="c-blue cursor ml-10" @click="onekeyCopy(`${podValue}.${form.name}-headless.default.svc.cluster.local`)">复制</span>
+                    </div>
+                </a-form-item>
+            </a-form>
+            <detail-env :data="data" :group="group" :can-edit="canEdit">
+                <div class="form-title">安装配置</div>
+            </detail-env>
+        </div>
 
-            <div class="form-title">基本信息</div>
-            <a-form-item label="应用图标">
-                <img v-if="form.icon" :src="form.icon" width="64" height="64" style="border-radius:10%;" />
-                <span v-else>无</span>
-            </a-form-item>
-            <a-form-item label="应用标识">{{form.name}}</a-form-item>
-            <a-form-item label="应用名称">{{form.title}}</a-form-item>
-            <a-form-item label="内网域名">
-                <span>{{localDomain}}</span>
-                <span class="c-blue cursor ml-10" @click="onekeyCopy(localDomain)">复制</span>
-            </a-form-item>
-            <a-form-item v-if="form.headless" label="无头服务域名">
-                <div class="df ai-c" style="flex:1;">
-                    <a-select v-model="podValue" style="flex:0;">
-                        <a-option v-for="item in podList" :key="item.name" :label="item.name" :value="item.name"></a-option>
-                    </a-select>
-                    <span>.{{form.name}}-headless.default.svc.cluster.local</span>
-                    <span class="c-blue cursor ml-10" @click="onekeyCopy(`${podValue}.${form.name}-headless.default.svc.cluster.local`)">复制</span>
+        <a-form :model="form" label-suffix="" auto-label-width class="ml-10" label-align="left">
+            <div class="form-title">全局设置</div>
+            <a-form-item label="资源限制">
+                <div class="resource-summary">
+                    <span v-for="item in podResources" :key="item.label">{{ item.label }} {{ item.text }}</span>
                 </div>
             </a-form-item>
             <a-form-item v-if="$route.params.kind!='daemonsets'" label="实例副本数">
-                <span v-if="$route.params.kind=='daemonsets'">{{form.numberReady}}</span>
-                <div v-else>
-                    <div>
-                        <span>{{ form.replicas }}</span>
-                        <span class="c-blue cursor ml-10" @click="openChangeReplicas">修改</span>
-                    </div>
-                    <!-- <div v-else class="df ai-c">
-                        <a-input-number v-model="editReplicas" :disabled="disabled" :min="0" :max="50" style="margin-right:24px;" />
-                        <a-button type="primary" class="ml-10" @click="handleChange(()=>$emit('refresh'))">确定</a-button>
-                    </div> -->
-                </div>
+                <span>{{ form.replicas }}</span>
+                <span v-if="canEdit" class="c-blue cursor ml-10" @click="openChangeReplicas">修改</span>
             </a-form-item>
             <a-form-item label="更新方式">
                 <span>{{form.update.typeText}}</span>
-                <span class="c-blue cursor ml-10" @click="form.update.openForm=true;">修改</span>
+                <span v-if="canEdit" class="c-blue cursor ml-10" @click="form.update.openForm=true">修改</span>
             </a-form-item>
-            <!-- <a-form-item label="启动用户">
-                <span v-if="form.security_context && form.security_context.runAsNonRoot">非root运行</span>
-                <span v-if="form.security_context && form.security_context.runAsUser" class="ml-10">用户id：{{form.security_context.runAsUser}}</span>
-                <span v-if="form.security_context && form.security_context.runAsGroup" class="ml-10">用户组id：{{form.security_context.runAsGroup}}</span>
-                <span v-if="form.security_context && form.security_context.fsGroup" class="ml-10">文件组：{{form.security_context.fsGroup}}</span>
-                <span v-if="!form.security_context || (!form.security_context.runAsNonRoot&&!form.security_context.runAsUser&&!form.security_context.runAsGroup&&!form.security_context.fsGroup)">-</span>
-            </a-form-item> -->
-            
-
-            <div class="form-title">容忍调度</div>
-            <table class="com-table" style="width:100%;"><tbody>
-                <tr class="thead">
-                    <td>键</td>
-                    <td>值</td>
-                </tr>
-                <tr v-for="(item,index) in form.affinity" :key="index">
-                    <td>{{item.key}}</td>
-                    <td>{{item.values}}</td>
-                </tr>
-                <tr v-if="!form.affinity ||!form.affinity.length">
-                    <td colspan="3" class="txt-c c-99">暂无数据</td>
-                </tr>
-            </tbody></table>
-            <a-form-item label="容忍节点封锁" class="mt-20">{{tlrt?'是':'否'}}</a-form-item>
-            
+            <a-form-item label="调度策略">
+                <span class="scheduling-summary">{{ scheduling }}</span>
+                <span v-if="canEdit" class="c-blue cursor ml-10" @click="openScheduling">修改</span>
+            </a-form-item>
 
             <div class="form-title">数据卷（Volumes）</div>
             <app-form-volumes :data="data" :readonly="true"></app-form-volumes>
@@ -74,17 +55,9 @@
                 <a-tab-pane v-for="(form, index) in ctnForms" :key="index" :title="form.name" style="padding:10px 16px 10px;">
                     <!-- --------pane start-------- -->
 
-                    <a-form-item label="CPU内核">{{form.cpu}} {{form.cpuDwTxt}}</a-form-item>
-                    <a-form-item label="内存大小">{{form.memory}}</a-form-item>
-
-                    <div v-if="form.runtime_class_name">
-                        <a-form-item label="GPU物理卡数量">{{form.gpuNumber||0}}个</a-form-item>
-                        <a-form-item label="GPU算力">{{form.gpuCompute||0}}%</a-form-item>
-                        <a-form-item label="GPU显存">{{form.gpuVm||0}}M</a-form-item>
-                    </div>
                     <a-form-item label="应用镜像">
                         <span>{{ form.image }}</span>
-                        <span class="c-blue cursor ml-10" @click="openAppImageForm(index)">修改</span>
+                        <span v-if="canEdit" class="c-blue cursor ml-10" @click="openAppImageForm(index)">修改</span>
                     </a-form-item>
                     <a-form-item label="镜像仓库">
                         <span>{{mirror[form.imagePullSecrets] || '无'}}</span>
@@ -93,6 +66,33 @@
                         <span>{{ imagePolicy[form.imagePullPolicy] || form.imagePullPolicy}}</span>
                     </a-form-item>
                     
+                    <a-form-item label="挂载点">
+                        <table class="com-table ftable mt-10" style="width:800px;"><tbody>
+                            <tr class="thead">
+                                <td>数据卷</td>
+                                <td>目标路径</td>
+                                <td>数据卷子路径</td>
+                                <td>权限</td>
+                            </tr>
+                            <tr v-for="(item,index) in form.volumeMounts" :key="index" style="background:var(--color-neutral-1);">
+                                <td>{{ item.name }}</td>
+                                <td>{{ item.mountPath }}</td>
+                                <td>{{ item.subPath }}</td>
+                                <td>{{ item.readOnly?'只读':'读写' }}</td>
+                            </tr>
+                        </tbody></table>
+                    </a-form-item>
+
+                    <a-form-item label="资源限制">
+                        <div class="resource-summary">
+                            <span v-for="item in form.resources" :key="item.label">{{ item.label }} {{ item.text }}</span>
+                            <template v-if="form.gpuEnabled">
+                                <span>GPU数量 {{ form.gpuNumber }} 个</span>
+                                <span>GPU算力 {{ form.gpuCompute }}%</span>
+                                <span>GPU显存 {{ form.gpuVm }} MB</span>
+                            </template>
+                        </div>
+                    </a-form-item>
                     <a-form-item label="环境变量">
                         <div class="df df-c">
                             <table class="com-table" style="width:800px;"><tbody>
@@ -140,23 +140,6 @@
                                 </tr>
                             </tbody></table>
                         </div>
-                    </a-form-item>
-                    
-                    <a-form-item label="挂载点">
-                        <table class="com-table ftable mt-10" style="width:800px;"><tbody>
-                            <tr class="thead">
-                                <td>数据卷</td>
-                                <td>目标路径</td>
-                                <td>数据卷子路径</td>
-                                <td>权限</td>
-                            </tr>
-                            <tr v-for="(item,index) in form.volumeMounts" :key="index" style="background:var(--color-neutral-1);">
-                                <td>{{ item.name }}</td>
-                                <td>{{ item.mountPath }}</td>
-                                <td>{{ item.subPath }}</td>
-                                <td>{{ item.readOnly?'只读':'读写' }}</td>
-                            </tr>
-                        </tbody></table>
                     </a-form-item>
 
                     <a-form-item label="运行命令">
@@ -286,6 +269,17 @@
             
         </a-form>
 
+        <a-drawer v-if="scheduleDraft" visible title="调度策略" width="min(960px, 100vw)"
+            :ok-loading="savingSchedule" :mask-closable="false" @ok="saveScheduling" @cancel="scheduleDraft = null">
+            <a-form :model="scheduleDraft" auto-label-width label-align="left">
+                <a-form-item label="调度节点">
+                    <node-select :ns="scheduleDraft.source.spec.template.spec.affinity" @select="scheduleDraft.affinity = $event" />
+                </a-form-item>
+                <a-form-item label="容忍度">
+                    <a-checkbox v-model="scheduleDraft.tolerate">容忍节点封锁</a-checkbox>
+                </a-form-item>
+            </a-form>
+        </a-drawer>
         <a-drawer :width="700" :visible="form.update.openForm" title="更新方式" @ok="submitStrategy" @cancel="form.update.openForm=false;">
             <div>
                 <a-form ref="updateform" :model="form.update" auto-label-width>
@@ -442,6 +436,10 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
+import DetailEnv from './detail-env.vue';
+import NodeSelect from '@/components/node/node-select.vue';
+import { schedulingSummary, schedulingPatch, toleratesCordon } from '@/utils/workload-scheduling.mjs';
+import { gpuForm, resourceForm, resourceSummary } from '@/utils/workload-resources.mjs';
 import { getSchedulingGroup, resolveManualReplicaPatch } from '@/utils/appgroup';
 import axios from 'axios'
 import { useNamespaceStore } from '@/store';
@@ -451,13 +449,14 @@ import CryptoJS  from 'crypto-js';
 import appFormVolumes from '@/components/app-form-volumes.vue';
 
 export default {
-    props: ['data'],
+    props: ['data', 'canEdit', 'group'],
     data(){
         return {
             accounts: [],
             // data: {},
             configmap: [],
-            tlrt: false,
+            scheduleDraft: null,
+            savingSchedule: false,
             form: {
                 update: {},
             },
@@ -513,10 +512,17 @@ export default {
         }
     },
     computed:{
-        // ...mapState(['namespace','namespaceActive']),
+        scheduling(){
+            return schedulingSummary(this.data?.spec?.template?.spec);
+        },
+        podResources(){
+            const pod = this.data?.spec?.template;
+            return resourceSummary(resourceForm(pod?.spec?.resources, pod?.metadata?.annotations || {}));
+        },
     },
     components: {
-        // testResource,
+        DetailEnv,
+        NodeSelect,
         appFormVolumes,
     },
     watch:{
@@ -543,6 +549,32 @@ export default {
     },
     methods: {
         getSchedulingGroup,
+        openScheduling(){
+            const spec = this.data.spec.template.spec;
+            this.scheduleDraft = { source: this.data, affinity: spec.affinity, tolerate: toleratesCordon(spec) };
+        },
+        async saveScheduling(){
+            if (this.savingSchedule || !this.scheduleDraft) return;
+            const { source, affinity, tolerate } = this.scheduleDraft;
+            const patch = schedulingPatch(source, affinity, tolerate);
+            if (!patch) {
+                this.scheduleDraft = null;
+                return;
+            }
+            this.savingSchedule = true;
+            try {
+                const path = '/apis/apps/v1/namespaces/' + this.namespaceActive + '/' + this.$route.params.kind + '/' + source.metadata.name;
+                await k8sproxy.patch(path, patch, { noAlert: true, headers: { 'Content-Type': 'application/merge-patch+json' } });
+                this.scheduleDraft = null;
+                this.$message.success('调度策略已修改');
+                this.$emit('refresh');
+            } catch (error) {
+                this.$message.error(error.response?.status === 409 ? '应用已更新，请刷新后重新编辑调度策略'
+                    : error.response?.data?.message || '调度策略修改失败');
+            } finally {
+                this.savingSchedule = false;
+            }
+        },
         getDataUpdate(data){
             let spec = data?.spec || {};
             let source = spec.updateStrategy || {};
@@ -974,51 +1006,8 @@ export default {
             ];
 
             arr.map((containers,cid)=>{
-                let form = {};
-                
-                let cpu = containers?.resources?.limits?.cpu || '';
-                let cpuDw = /m$/.test(cpu)? 'm' : '';
-                cpu = Number(cpu.replace('m',''));
-                
-                let memory = containers?.resources?.limits?.memory || '';
-                
-                let memoryDw = 'Mi';
-                if(/Mi$/.test(memory)){
-                    memoryDw = 'Mi';
-                    memory = Number(memory.replace('Mi',''));
-                }else if(/Gi$/.test(memory)){
-                    memory = Number(memory.replace('Gi',''));
-                    memoryDw = 'Gi';
-                }else if(/Ti$/.test(memory)){
-                    memory = Number(memory.replace('Ti','')) * 1024;
-                    memoryDw = 'Gi';
-                }else{
-                    memory = Number(memory);
-                }
-                
-                let spec = this?.data?.spec?.template?.spec;
-                // gpu
-                if(spec?.runtimeClassName=='nvidia'){
-                    let convertStringToNumber = (str)=>{
-                        str = String(str);
-                        const isK = str.toLowerCase().endsWith('k');
-                        const numStr = str.replace(/[a-zA-Z]/g, '');
-                        let num = parseFloat(numStr);
-                        if (isK) { num *= 1000; }
-                        return num;
-                    }
-                    form.runtime_class_name = true;
-                    form.gpuEnabled = true;
-                    form.gpuNumber = containers?.resources?.requests?.['nvidia.com/gpu'] || 0;
-                    form.gpuVm = containers?.resources?.requests?.['nvidia.com/gpumem'] || 0;
-                    form.gpuVm = convertStringToNumber(form.gpuVm);
-                    form.gpuCompute = containers?.resources?.requests?.['nvidia.com/gpucores'] || 0;
-                }else{
-                    form.gpuEnabled = false;
-                    form.gpuNumber = 0;
-                    form.gpuVm = 0;
-                    form.gpuCompute = 0;
-                }
+                let form = gpuForm(containers.resources, this.data.spec.template.spec);
+                form.resources = resourceSummary(resourceForm(containers.resources));
 
                 let ctn = containers;
                 // 健康检查
@@ -1139,10 +1128,6 @@ export default {
                 form = {
                     ...form,
                     name: containers.name,
-                    cpu: cpu,
-                    cpuDw: cpuDw,
-                    memory: memory,
-                    memoryDw: memoryDw,
                     headless: this.data?.metadata?.annotations?.['w7.cc/create-headless-svc'] == 'true',
                     ports: ports,
                     env: env,
@@ -1171,8 +1156,7 @@ export default {
             this.form = {
                 ...this.form,
                 name: this.data?.metadata?.name,
-                title: this.data?.metadata?.annotations?.title || "",
-                icon: this.data?.metadata?.annotations?.['w7panel.com/icon'] || "",
+                title: (this.data?.metadata?.annotations?.['w7panel.com/title'] || this.data?.metadata?.annotations?.title || '').trim(),
                 headless: this.data?.metadata?.annotations?.['w7.cc/create-headless-svc'] == 'true',
                 numberReady: this?.data?.status?.numberReady,
                 replicas: this?.data?.spec?.replicas,
@@ -1180,24 +1164,7 @@ export default {
 
             }
 
-            let spec = this?.data?.spec?.template?.spec;
-            // 更新
-            let update = this.getDataUpdate(this.data);
-            this.form.update = update;
-            // 容忍度
-            this.tlrt = Boolean(spec?.tolerations?.find(i=>i.key=='node.kubernetes.io/unschedulable'));
-            // 节点调度
-            let affinity = this?.data?.spec?.template?.spec?.affinity;
-            this.form.affinity = affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms[0]?.matchExpressions || [];
-            this.form.affinity = this.form.affinity.map(i=>{
-                let values = i.values || [];
-                if(Array.isArray(values)){ values = values.join(','); }
-                return {
-                    key: i.key,
-                    values: values,
-                }
-            })
-
+            this.form.update = this.getDataUpdate(this.data);
         },
         getSans(){
             k8sproxy.get("/api/v1/namespaces/"+ this.namespaceActive +"/serviceaccounts").then(res=>{
@@ -1246,6 +1213,10 @@ export default {
 </script>
 
 <style scoped>
+.overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));column-gap:80px;container-type:inline-size;}
+.overview > *{min-width:0;overflow-wrap:anywhere;}
+.resource-summary{display:flex;flex-wrap:wrap;gap:6px 24px;}
+.scheduling-summary{overflow-wrap:anywhere;min-width:0;}
 .form-title{padding:20px 0; font-size:18px; font-weight:500;}
 .back{ height:50px; padding:0 20px; line-height:50px; background:#fff; box-shadow:0 0 10px rgba(0,0,0,0.1); }
 .health-collapse .commend + .commend{margin-top:5px;}
