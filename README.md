@@ -204,6 +204,8 @@ bash compress-ui-test.sh all
 
 ### 安装任务与部署详情
 
+应用详情的“执行脚本”在所选工作负载的空间查询 Job。列表同时匹配完整应用组名、`w7panel.com/job-source=appgroup` 和 `app` 标签。日志使用同一空间，安装任务只读。用 `node --test scripts/jobgroup-page.test.cjs scripts/native-site-files-navigation.test.cjs` 验证切换子应用和跨空间查询。
+
 安装页读取 AppGroup 的 `status.install.job`，按实际空间和任务名查看主 Job 的状态与日志。任务清理后保留安装结果。直接调用 Helm SDK 的应用没有主 Job，只展示安装结果。没有安装声明时读取 `status.install.phase`。
 
 构建验证：`npm run build`。

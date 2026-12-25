@@ -36,10 +36,14 @@ const nativeRoute = (name, directory = '/www/wwwroot', kind = 'deployments') => 
 );
 
 async function harness({ initial = 'worker', initialRoute, getResource, getDirectory, getPid, extraContainers = [], replicas = 1, podUidPrefix = 'pod-uid', pwd = '/' } = {}) {
-  const resources = [], pods = [], pidTargets = [], mounts = [], instances = [], lists = [];
+  const resources = [], pods = [], pidTargets = [], mounts = [], instances = [], lists = [], jobs = [];
   let selector, podSelector, confirmation, fileMenu;
   const api = { async get(url, config) {
     const namespace = url.match(/\/namespaces\/([^/]+)/)?.[1];
+    if (url.endsWith('/jobs')) {
+      jobs.push([url, config.params.labelSelector]);
+      return { data: { items: [] } };
+    }
     if (url.includes('/pods')) {
       const selector = config.params.labelSelector;
       pods.push(selector);
@@ -85,10 +89,16 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   const template = fs.readFileSync(path.join(root, filesRouteName), 'utf8').match(/<template>([\s\S]*?)^<\/template>/m)[1];
   filesRoute.render = new Function('Vue', compile(template, { mode: 'function', prefixIdentifiers: true }).code)(Vue);
   const detail = component('src/views/app/apps/detail.vue', { '@/utils/api': { k8sproxy: api } });
+  const scripts = component('src/views/app/pages/job.vue', {
+    '@/utils/api': { k8sproxy: api },
+    '@/utils/w7panel-resource': require('../src/utils/w7panel-resource.ts'),
+  });
+  scripts.render = () => null;
   const history = createMemoryHistory();
   const router = createRouter({ history, routes: [
     { path: '/app/appgroup/:group/helm/detail', name: 'group-helm-detail', component: { render: () => null } },
     { path: '/app/appgroup/:group/:kind/:id/files', name: 'app-detail-files', component: filesRoute },
+    { path: '/app/appgroup/:group/:kind/:id/job', name: 'app-detail-job', component: scripts },
     { path: '/dialog/appgroup/:group/:kind/:id/files', name: 'dialog-files', component: filesRoute },
   ] });
   await router.push(initialRoute || nativeRoute(initial, '/old'));
@@ -112,11 +122,11 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
     }],
     data: () => ({ data: resource(initial, router.currentRoute.value.params.kind === 'statefulsets' ? 'StatefulSet' : 'Deployment', extraContainers),
       namespaceActive: 'tenant', dataRequestId: 0, microDisposed: false, isHelmPage: false, isSiteFilesPage: false, appname: '',
-      identifie: 'site', applist: [], title: 'Site' }),
-    computed: Object.fromEntries(['groupName', 'nativeWorkloadKey', 'nativePageData']
+      identifie: 'site', applist: [], title: 'Site', resolvedGroup: null }),
+    computed: Object.fromEntries(['groupName', 'nativeWorkloadKey', 'nativePageData', 'routeWorkload']
       .filter(name => detail.computed[name]).map(name => [name, detail.computed[name]])),
     watch: detail.watch.nativeWorkloadKey ? { nativeWorkloadKey: detail.watch.nativeWorkloadKey } : {},
-    methods: { dataDetail: detail.methods.dataDetail, openForm() {} },
+    methods: { dataDetail: detail.methods.dataDetail, openForm() {}, applyGroupInfo() {} },
     mounted() { host = this; },
     render() {
       if (this.$route.name === 'group-helm-detail') return renderMenu.call(this, this);
@@ -143,7 +153,7 @@ async function harness({ initial = 'worker', initialRoute, getResource, getDirec
   app.use(router);
   app.mount({});
   await settle();
-  return { app, router, history, host, resources, pods, pidTargets, mounts, lists, instances,
+  return { app, router, history, host, resources, pods, pidTargets, mounts, lists, instances, jobs,
     current: () => instances[instances.length - 1],
     selector: () => selector,
     podSelector: () => podSelector,
@@ -197,6 +207,23 @@ test('resource overview keeps the group namespace and opens files in the workloa
   assert.equal(state.router.currentRoute.value.query.resourceNamespace, 'workloads');
   assert.equal(state.resources.at(-1), '/apis/apps/v1/namespaces/workloads/deployments/site');
   assert.equal(state.current().form.namespace, 'workloads');
+});
+
+test('script navigation passes the resolved group and reloads Jobs for each workload', async t => {
+  const state = await harness({ initialRoute: '/app/appgroup/tenant.site/helm/detail' });
+  t.after(() => state.app.unmount());
+  state.host.resolvedGroup = {groupName:'tenant.site', namespace:'tenant'};
+  state.host.applist = ['web', 'worker'].map(name => ({
+    groupName:'tenant.site', kind:'deployments', name, namespace:'workloads',
+  }));
+  for (const name of ['web', 'worker']) {
+    await state.router.push('/app/appgroup/tenant.site/deployments/' + name + '/job?resourceNamespace=workloads');
+    await settle();
+  }
+  assert.deepEqual(state.jobs, ['web', 'worker'].map(name => [
+    '/apis/batch/v1/namespaces/workloads/jobs',
+    'w7panel.com/group-name=tenant.site,w7panel.com/job-source=appgroup,app=' + name,
+  ]));
 });
 
 test('instance switch protects drafts and remounts files for the selected Pod and locked container', async t => {

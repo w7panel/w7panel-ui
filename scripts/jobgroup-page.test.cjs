@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const groupsApi = require('../src/utils/appgroup.ts');
+const resources = require('../src/utils/w7panel-resource.ts');
 const quotaApi = require('../src/utils/resource-quota.mjs');
 const { quantity } = quotaApi;
 const { groupQuotaForm, saveGroupQuotas } = require('../src/utils/app-overview.mjs');
@@ -293,7 +294,8 @@ function vueMethods(path, client, route) {
   const body = fs.readFileSync('src/' + path + '.vue', 'utf8').match(/<script[^>]*>([\s\S]*?)<\/script>/)[1]
     .replace(/^\s*import .*$/gm, '').replace(/components:\s*\{[^}]*\}/, 'components:{}')
     .replace('export default', 'return ');
-  const view = new Function('k8sproxy', 'quantity', ...Object.keys(resourcesApi), ...Object.keys(groupsApi), body)(client, quantity, ...Object.values(resourcesApi), ...Object.values(groupsApi));
+  const view = new Function('k8sproxy', 'quantity', 'RESOURCE_GROUP_LABEL', ...Object.keys(resourcesApi), ...Object.keys(groupsApi), body)(
+    client, quantity, resources.RESOURCE_GROUP_LABEL, ...Object.values(resourcesApi), ...Object.values(groupsApi));
   const model = { ...view.data(), ...view.methods, namespaceActive: 'team' };
   if (route) {
     model.$route = route;
@@ -301,6 +303,60 @@ function vueMethods(path, client, route) {
   }
   return model;
 }
+
+test('application scripts list real Jobs in the selected workload space, group and app', async () => {
+  global.window = { formatDate: value => value };
+  const labels = {'w7panel.com/group-name':'owner.shop', 'w7panel.com/job-source':'appgroup', app:'web'};
+  const job = (name, overrides = {}) => ({
+    metadata: {name, uid:name, namespace:'runtime', creationTimestamp:'2026-12-24T01:00:00Z', labels, ...overrides},
+  });
+  const requests = [];
+  const model = vueMethods('views/app/pages/job', {
+    get: async (path, options) => {
+      requests.push({path, selector:options.params.labelSelector});
+      return {data:{items:[
+        job('custom'),
+        job('install', {creationTimestamp:'2026-12-25T01:00:00Z', labels:{...labels,'w7panel.com/shell-type':'install'}}),
+        job('other-space', {namespace:'owner'}),
+        job('other-group', {labels:{...labels,'w7panel.com/group-name':'other.shop'}}),
+        job('other-source', {labels:{...labels,'w7panel.com/job-source':'cronjob'}}),
+        job('other-app', {labels:{...labels,app:'worker'}}),
+        job('deleting', {deletionTimestamp:'2026-12-25T01:00:00Z'}),
+      ]}};
+    },
+  });
+  model.groupIdentity = {groupName:'owner.shop', namespace:'owner'};
+  model.data = {metadata:{name:'web', namespace:'runtime'}};
+  await model.getList();
+  assert.deepEqual(requests, [{
+    path:'/apis/batch/v1/namespaces/runtime/jobs',
+    selector:'w7panel.com/group-name=owner.shop,w7panel.com/job-source=appgroup,app=web',
+  }]);
+  assert.deepEqual(model.joblist.map(row => [row.name, row.installation]), [['install',true], ['custom',false]]);
+  const install = model.joblist[0];
+  model.toLog(install);
+  assert.equal(model.namespaceActive, 'runtime');
+  assert.equal(model.log.name, 'install');
+  assert.equal(model.log.installation, true);
+  model.toDelete(install);
+  model.openYaml(install);
+  assert.equal(requests.length, 1);
+});
+
+test('application scripts never query without a resolved group, namespace and workload', async () => {
+  const model = vueMethods('views/app/pages/job', {get: () => assert.fail('unexpected Job query')});
+  for (const [groupIdentity, metadata] of [
+    [null, {name:'web',namespace:'team'}],
+    [{groupName:'team.shop'}, {name:'web'}],
+    [{groupName:'team.shop',namespace:'team'}, {}],
+  ]) {
+    model.groupIdentity = groupIdentity;
+    model.data = {metadata};
+    model.joblist = [{name:'old'}];
+    await model.getList();
+    assert.deepEqual(model.joblist, []);
+  }
+});
 
 test('new Job and CronJob round-trip through the group list before status arrives', async () => {
   global.window = { formatDate: () => '' };
@@ -509,7 +565,6 @@ test('list category stays fixed while dependency checks include mixed groups', a
 test('resource lookups use the namespace independently of list category', async () => {
   assert.equal(decodeURIComponent(groupsApi.groupListPath('team').split('=')[1]),
     'w7panel.com/namespace=team');
-  const resources = require('../src/utils/w7panel-resource.ts');
   const batch = groupsApi.newBatchGroup('default','demo');
   const client = {get: async url => ({data:url.endsWith('/demo') ? batch : {items:[batch]}})};
   assert.deepEqual(await resources.loadResourcesByGroupNames(client,resources.APPGROUP_API,['demo'],true),[batch]);
