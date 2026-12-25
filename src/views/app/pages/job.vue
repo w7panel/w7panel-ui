@@ -9,7 +9,7 @@
                 <td>执行时间</td>
                 <td>操作</td>
             </tr>
-            <tr v-for="(item,index) in joblist" :key="index">
+            <tr v-for="item in joblist" :key="item.uid">
                 <td>
                     <span class="c-blue cursor" @click="toLog(item)" style="white-space: pre;">{{item.title||item.name}}</span>
                 </td>
@@ -41,20 +41,20 @@
         <!-- yaml -->
         <yaml-drawer v-if="debug" :show="yamlData.show" :title="yamlData.title" :data="yamlData.data" @submit="yamlData.submit" @cancel="yamlData.show=false;"></yaml-drawer>
         <!-- log -->
-        <jobLog :show="log.show" :showTabs="false" title="任务日志" :name="log.name" :installation="log.installation" @close="log.show=false;"></jobLog>
+        <jobLog :show="log.show" :showTabs="false" title="任务日志" :name="log.name" :namespace="namespaceActive" :installation="log.installation" @close="log.show=false;"></jobLog>
     </div>
 </template>
 
 <script>
 import { k8sproxy } from '@/utils/api';
 import { isInstallationJob, jobResult } from '@/utils/appgroup';
-import { useNamespaceStore } from '@/store';
+import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import { getUserInfo } from '@/utils/auth';
 import jobLog from '@/components/job-log.vue';
 
 export default {
-    props: ['data','title'],
+    props: ['data','title','groupIdentity'],
     data(){
         return {
             namespaceActive: '',
@@ -70,7 +70,6 @@ export default {
     },
     created(){
         this.debug = getUserInfo()?.['w7.cc/debug']=='true';
-        this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.getList();
     },
     components: {
@@ -79,9 +78,28 @@ export default {
     },
     methods: {
         getList(){
-            let appname = this.data?.metadata?.name;
-            k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/jobs?labelSelector=app='+appname,{loading:true}).then(res=>{
-                let list = res?.data?.items || [];
+            const groupName = this.groupIdentity?.groupName;
+            const app = this.data?.metadata?.name;
+            const namespace = this.data?.metadata?.namespace || this.groupIdentity?.namespace;
+            this.namespaceActive = namespace;
+            if (!groupName || !namespace || !app) {
+                this.joblist = [];
+                return;
+            }
+            const labels = Object.entries({
+                [RESOURCE_GROUP_LABEL]: groupName,
+                'w7panel.com/job-source': 'appgroup',
+                app,
+            });
+            const labelSelector = labels.map(([key, value]) => key + '=' + value).join(',');
+            return k8sproxy.get('/apis/batch/v1/namespaces/'+ namespace +'/jobs', {
+                loading: true, params: { labelSelector },
+            }).then(res=>{
+                const list = (res?.data?.items || []).filter(({metadata}) =>
+                    metadata?.namespace === namespace && !metadata.deletionTimestamp &&
+                    labels.every(([key, value]) => metadata.labels?.[key] === value)
+                );
+                list.sort((a, b) => Date.parse(b.metadata.creationTimestamp) - Date.parse(a.metadata.creationTimestamp));
                 this.joblist = list.map(i=>{
                     const result = jobResult(i);
                     let durationInSeconds = '';
@@ -101,10 +119,6 @@ export default {
                         suspend: result.suspend,
                         status: result.status_text,
                     }
-                })
-                // 根据completionTime排序
-                this.joblist.sort((a,b)=>{
-                    return new Date(a.completionTime).getTime() - new Date(b.completionTime).getTime();
                 })
             })
         },
