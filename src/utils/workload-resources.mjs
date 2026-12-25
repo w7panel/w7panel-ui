@@ -1,9 +1,9 @@
-import { quantity, quotaFields } from './resource-quota.mjs';
+import { quantity } from './resource-quota.mjs';
 
 const upload = 'kubernetes.io/egress-bandwidth';
 const download = 'kubernetes.io/ingress-bandwidth';
 const disk = 'sysrunc.io/rootfs-disk-size';
-const memoryUnits = quotaFields.find(field => field.key === 'memory').units;
+const memoryUnits = ['Gi', 'Mi'];
 
 const compute = [
     { key: 'cpu', label: 'CPU', placeholder: 'CPU核数', units: ['核', 'm'], pair: ['cpuRequest', 'cpu'], labels: ['requests', 'limits'] },
@@ -22,7 +22,7 @@ export function resourceUnitLabel(unit) {
 }
 
 function suffix(unit) {
-    return unit === '核' || unit === 'B' ? '' : unit.replace(/bps$/, '');
+    return unit === '核' ? '' : unit.replace(/bps$/, '');
 }
 
 function readRow(form, row, raw) {
@@ -32,6 +32,10 @@ function readRow(form, row, raw) {
     // 每行共用一个单位，混合单位优先用较小的单位，避免将小数截断。
     const units = present.map(rawUnit);
     const options = row.units.filter(unit => units.includes(suffix(unit)));
+    // 旧配置中的其他容量单位按实际字节数换算，非整 Gi 优先显示 Mi。
+    if (row.units === memoryUnits && present.some(value => !memoryUnits.includes(rawUnit(value)) && quantity(value) % 1024 ** 3)) {
+        options.push('Mi');
+    }
     const factor = unit => quantity('1' + suffix(unit));
     const unit = options.sort((a, b) => factor(a) - factor(b))[0] || row.units[0];
     form[row.key + 'Dw'] = unit;

@@ -21,7 +21,7 @@
                     </div>
                 </a-form-item>
             </a-form>
-            <detail-env :data="data">
+            <detail-env :data="data" :group="group" :can-edit="canEdit">
                 <div class="form-title">安装配置</div>
             </detail-env>
         </div>
@@ -449,7 +449,7 @@ import CryptoJS  from 'crypto-js';
 import appFormVolumes from '@/components/app-form-volumes.vue';
 
 export default {
-    props: ['data', 'canEdit'],
+    props: ['data', 'canEdit', 'group'],
     data(){
         return {
             accounts: [],

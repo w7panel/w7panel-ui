@@ -2,7 +2,7 @@ const APP_GROUP_WORKLOAD_KINDS = ['deployment', 'statefulset', 'daemonset'];
 
 export const PANEL_METADATA_PREFIX = 'w7panel.com/';
 export const ADDON_METADATA_PREFIX = 'addon.w7panel.com/';
-export const START_PARAMS_ANNOTATION = ADDON_METADATA_PREFIX + 'start-params';
+export const START_PARAMS_ANNOTATION = 'w7.cc/start-params';
 export const APP_GROUP_ADDON_TYPE_LABEL = 'w7panel.com/addon-type';
 export const GATEWAY_PLUGIN_APPLICATION_TYPE = 'gateway-plugin';
 export const METRICS_PLUGIN_APPLICATION_TYPE = 'metrics-plugin';

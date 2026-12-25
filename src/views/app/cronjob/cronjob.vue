@@ -1,45 +1,21 @@
 <template>
     <div class="padding-20">
-        <route-breadcrumb />
-        <div class="task-toolbar mb-20">
-            <a-space v-if="selectedName">
-                <a-button @click="openGroup('')"><icon-left /> 返回分组</a-button>
-                <strong>{{ currentGroup ? getAppGroupTitle(currentGroup) : selectedName }}</strong>
-                <a-tag v-if="systemGroup">系统分组</a-tag>
-            </a-space>
-            <div v-else>
-                <a-button v-if="permission.includes('app/jobgroups/add')" type="primary" @click="$refs.config.editGroup()"><icon-plus /> 新增分组</a-button>
-            </div>
-            <a-button v-if="!currentGroup" :loading="loading" @click="getData()"><icon-refresh /> 刷新</a-button>
+        <breadcrumb :routes="breadcrumbs" />
+        <div v-if="!selectedName && permission.includes('app/jobgroups/add')" class="mb-20">
+            <a-button type="primary" @click="$refs.config.editGroup()">
+                <template #icon><icon-plus /></template>新增分组
+            </a-button>
+        </div>
+        <div v-if="canAddTask" class="task-actions mb-20">
+            <a-button type="primary" @click="openCronjobDrawer()">
+                <template #icon><icon-plus /></template>新增任务
+            </a-button>
         </div>
         <a-alert v-if="error" type="error" class="mb-20">{{ error }}</a-alert>
-        <jobgroup ref="config" :key="selectedName" :current-group="currentGroup" :tasks="[...list, ...joblist]"
-            @saved="onGroupSaved" @deleted="openGroup('')" @refresh="getData" @log="showHis" />
+        <jobgroup v-if="!selectedName" ref="config" :rows="visibleGroups" :loading="loading"
+            @open="openGroup" @saved="onGroupSaved" @deleted="getData()" @refresh="getData" />
 
-        <div v-if="!selectedName" class="bg-white padding-20">
-            <a-table :data="visibleGroups" :loading="loading" row-key="name" :pagination="false" :bordered="false">
-                <template #columns>
-                    <a-table-column title="分组名称">
-                        <template #cell="{record}">
-                            <a-link @click="openGroup(record.name)">{{ record.title }}</a-link>
-                            <div v-if="record.title !== record.name" class="subtext">{{ record.name }}</div>
-                        </template>
-                    </a-table-column>
-                    <a-table-column title="周期执行" data-index="cronJobCount" />
-                    <a-table-column title="单次执行" data-index="jobCount" />
-                    <a-table-column title="资源配额" data-index="quota" />
-                    <a-table-column title="排队" data-index="queueing" />
-                    <a-table-column title="操作"><template #cell="{record}"><a-link @click="openGroup(record.name)">查看任务</a-link></template></a-table-column>
-                </template>
-                <template #empty><a-empty description="暂无任务分组" /></template>
-            </a-table>
-        </div>
-
-        <div v-else-if="currentGroup" class="bg-white padding-20 mt-20">
-            <div class="task-toolbar">
-                <strong>关联任务</strong>
-                <a-button v-if="canAddTask" type="primary" @click="openCronjobDrawer()"><icon-plus /> 新增任务</a-button>
-            </div>
+        <div v-if="currentGroup" class="bg-white padding-20">
             <a-tabs v-model:active-key="activekey">
                 <a-tab-pane key="1" :title="'周期执行（'+list.length+'）'" />
                 <a-tab-pane key="2" :title="'单次执行（'+joblist.length+'）'" />
@@ -101,7 +77,7 @@
                 </template>
             </a-table>
         </div>
-        <a-spin v-else-if="loading" />
+        <a-spin v-else-if="selectedName && loading" />
 
         <job-log :show="jobLogModal.show" mode="modal" title="执行记录" :job-list="jobLogModal.jobList" :job-name="jobLogModal.jobName"
             :show-tabs="jobLogModal.showTabs" :installation="jobLogModal.installation" :namespace="jobLogModal.namespace || namespaceActive" :tail-lines="100" @close="closeJobLog" />
@@ -143,23 +119,22 @@ export default {
         selectedName(){
             return typeof this.$route?.query.group === 'string' ? this.$route.query.group : '';
         },
+        breadcrumbs(){
+            const query = { ...this.$route.query };
+            delete query.group;
+            delete query.tab;
+            const routes = [{ name: 'root' }, { name: 'app', label: '应用管理' }, { name: 'app-cronjob', label: '计划任务', query }];
+            if (this.selectedName) routes.push({ label: getAppGroupTitle(this.currentGroup) || this.selectedName });
+            return routes;
+        },
         visibleGroups(){
             return this.groups.map(group=>{
                 const name = group.metadata.name;
-                const counts = this.taskCounts.get(group.metadata.name);
-                const policy = group.spec?.scheduling;
-                const limits = policy?.resourceLimits;
-                const quota = (limits?.coveredResources || []).map(key=>{
-                    const labels = { cpu: 'CPU', memory: '内存', 'ephemeral-storage': '系统盘', pods: '并发数',
-                        'ingress-bandwidth': '下行带宽', 'egress-bandwidth': '上行带宽' };
-                    return (labels[key] || key)+' '+(limits.resources?.[key] ?? '—');
-                }).join(' · ');
+                const counts = this.taskCounts.get(name);
                 return {
-                    name, title: getAppGroupTitle(group),
+                    group, name, title: getAppGroupTitle(group),
                     cronJobCount: counts?.cronJobCount ?? 0,
                     jobCount: counts?.jobCount ?? 0,
-                    quota: quota || '未限制',
-                    queueing: policy?.queueingStrategy === 'Disabled' ? '已关闭' : (quota ? '已开启' : '未设置配额'),
                 };
             });
         },
@@ -205,7 +180,6 @@ export default {
         },
     },
     methods: {
-        getAppGroupTitle,
         jobResult,
         openGroup(name){
             const query = { ...this.$route.query };
@@ -214,8 +188,8 @@ export default {
             if (name) query.group = name;
             this.$router.push({ path: this.$route.path, query });
         },
-        onGroupSaved(name){
-            if (this.selectedName === name) return this.getData();
+        onGroupSaved(name, edited){
+            if (edited || this.selectedName === name) return this.getData();
             this.openGroup(name);
         },
         openCronjobDrawer(){
@@ -566,7 +540,7 @@ export default {
 </script>
 
 <style scoped>
-.task-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.task-actions { display: flex; justify-content: flex-end; }
 .subtext { color: var(--color-text-3); font-size: 12px; margin-top: 4px; }
 .point{display:inline-block; width:8px; height:8px; border-radius:50%; background:#999; margin-left:6px; margin-right:6px;}
 .point.c-red{background:#D00805;}

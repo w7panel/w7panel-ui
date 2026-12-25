@@ -1,168 +1,127 @@
 <template>
   <div>
-    <div v-if="currentGroup" class="bg-white padding-20">
-      <div class="heading">
-        <strong>系统配置</strong>
-        <a-space wrap>
-          <a-link v-if="permission.includes('app/jobgroups')" @click="resourcesVisible = true">关联资源（{{ resources.length }}）</a-link>
-          <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openYaml()">查看 YAML</a-link>
-          <a-link v-if="!isSystemBatchGroup(currentGroup) && permission.includes('app/jobgroups/edit')" @click="editGroup(currentGroup)">编辑分组</a-link>
-          <a-popconfirm
-            v-if="canDeleteGroup(currentGroup)"
-            content="删除分组会清理显式绑定的资源，包括仅在模板中绑定的资源。仅按 Helm 发布名关联的资源会保留，因配额排队的副本和任务将恢复，手动暂停的任务保持暂停。确定继续吗？"
-            @ok="deleteGroup(currentGroup)"
-          >
-            <a-link status="danger">删除分组</a-link>
-          </a-popconfirm>
-          <a-link @click="$emit('refresh')">刷新</a-link>
-        </a-space>
-      </div>
-      <div class="summary">
-        <div
-          ><small>排队</small
-          >{{
-            queueingLabel(currentGroup.spec?.scheduling)
-          }}</div
-        >
-        <div
-          ><small>Job 放置策略</small
-          >{{ placementLabel(currentGroup.spec?.scheduling?.placementStrategy) }}</div
-        >
-        <div
-          ><small>资源配额（已分配 / 实际使用 / 总额 / 剩余 / 待准入）<a-tag v-if="currentGroup.status?.scheduling?.phase === 'OverQuota'" color="red">已超额</a-tag>
-          <a-tag v-else-if="currentGroup.status?.scheduling?.phase === 'InvalidResources'" color="red">资源声明无效，暂停新增准入</a-tag></small
-          ><p v-for="(item, index) in quotaRows(currentGroup)" :key="index"
-            >{{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}</p
-          ><span v-if="!quotaRows(currentGroup).length">未限制</span></div
-        >
-        <div
-          ><small>节点标签</small
-          >{{ labelText(currentGroup.spec?.scheduling?.nodeLabels) }}</div
-        >
-        <div
-          ><small>容忍污点</small
-          >{{ currentGroup.spec?.scheduling?.tolerations?.length || 0 }} 条</div
-        >
-      </div>
-    </div>
-    <a-drawer
-      v-if="currentGroup && permission.includes('app/jobgroups')"
-      :visible="resourcesVisible"
-      :title="selectedName + ' · 关联资源'"
-      width="min(1100px, 100vw)"
-      :footer="false"
-      @cancel="resourcesVisible = false"
-    >
-      <div class="heading">
-        <a-link @click="openResourceBrowser()">资源对象浏览器</a-link>
-        <a-link @click="$emit('refresh')">刷新</a-link>
-      </div>
-      <a-table
-        :data="resources"
-        :pagination="false"
-        :bordered="false"
-        :table-layout-fixed="true"
-        :scroll="{ x: 1050 }"
-        row-key="key"
-      >
+    <div class="bg-white padding-20">
+      <a-table :data="rows" :loading="loading" row-key="name" :pagination="false" :bordered="false" :scroll="{ x: 1250 }">
         <template #columns>
-          <a-table-column title="资源名称" :width="360" :ellipsis="true"
-            ><template #cell="{ record }"
-              ><a-link class="resource-name" :title="record.name" @click="record.task ? $emit('log', record.task) : openResourceYaml(record)">{{
-                record.name
-              }}</a-link></template
-            ></a-table-column
-          >
-          <a-table-column title="类型" data-index="kind" :width="120" />
-          <a-table-column title="准入状态" :width="120"
-            ><template #cell="{ record }"
-              >{{ phaseLabel(record.phase) }}</template
-            ></a-table-column
-          >
-          <a-table-column title="副本（准入 / 期望）" :width="170"
-            ><template #cell="{ record }"
-              >{{ ['Job', 'Deployment', 'StatefulSet', 'DaemonSet'].includes(record.kind) ? (record.admittedReplicas ?? 0) + ' / ' + (record.desiredReplicas ?? 0) : '—' }}</template
-            ></a-table-column
-          >
-          <a-table-column title="操作" :width="260"
-            ><template #cell="{ record }"
-              ><span class="resource-actions">
-                <a-link v-if="record.task" @click="$emit('log', record.task)">日志</a-link>
-                <template v-if="isBatchGroup(currentGroup) && !['Job', 'CronJob', 'Pod'].includes(record.kind)">
-                  <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openResourceYaml(record, true)">编辑</a-link>
-                  <a-popconfirm v-if="canDeleteFromGroup(currentGroup)" content="确定删除该关联资源吗？" @ok="deleteResource(record)">
-                    <a-link class="ml-10" status="danger">删除</a-link>
-                  </a-popconfirm>
+          <a-table-column title="分组名称" :width="156">
+            <template #cell="{record}">
+              <a-link @click="$emit('open', record.name)">{{ record.title }}</a-link>
+              <div class="hint" v-if="record.title !== record.name">{{ record.name }}</div>
+            </template>
+          </a-table-column>
+          <a-table-column title="周期执行" data-index="cronJobCount" :width="90" />
+          <a-table-column title="单次执行" data-index="jobCount" :width="90" />
+          <a-table-column title="资源配额">
+            <template #cell="{record: {group}}">
+              <a-popover v-if="quotaRows(group).length" position="top">
+                <span class="quota-text">{{ quotaText(group) }}</span>
+                <template #content>
+                  <div>已分配 / 实际使用 / 总额 / 剩余 / 待准入</div>
+                  <div v-for="item in quotaRows(group)" :key="item.name">
+                    {{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}
+                  </div>
                 </template>
-                <a-link class="ml-10" @click="openResourceYaml(record)">YAML</a-link>
-                <a-link class="ml-10" @click="openResourceBrowser(record)">管理</a-link>
-              </span></template>
+              </a-popover>
+              <span v-else>未限制</span>
+              <a-link v-if="canEditQuota(group)" class="quota-edit" @click="openQuota(group)">修改</a-link>
+              <a-tag v-if="group.status?.scheduling?.phase === 'OverQuota'" color="red">已超额</a-tag>
+              <a-tag v-else-if="group.status?.scheduling?.phase === 'InvalidResources'" color="red">资源声明无效，暂停新增准入</a-tag>
+            </template>
+          </a-table-column>
+          <a-table-column title="排队策略" :width="110">
+            <template #cell="{record}">{{ queueingLabel(record.group.spec?.scheduling) }}</template>
+          </a-table-column>
+          <a-table-column title="放置策略" :width="110">
+            <template #cell="{record}">{{ placementLabel(record.group.spec?.scheduling?.placementStrategy) }}</template>
+          </a-table-column>
+          <a-table-column title="节点选择 / 容忍污点" :width="164">
+            <template #cell="{record: {group}}">
+              <div class="node-labels" :title="labelText(group.spec?.scheduling?.nodeLabels)">{{ labelText(group.spec?.scheduling?.nodeLabels) }}</div>
+              <div class="hint">容忍污点 {{ group.spec?.scheduling?.tolerations?.length || 0 }} 条</div>
+            </template>
+          </a-table-column>
+          <a-table-column title="操作" fixed="right" :width="248">
+            <template #cell="{record: {group}}">
+              <a-space class="group-actions" :size="4">
+                <a-link @click="$emit('open', group.metadata.name)">查看任务</a-link>
+                <a-link v-if="permission.includes('app/jobgroups/edit')" @click="openYaml(group)">YAML</a-link>
+                <a-link v-if="canEdit(group)" @click="editGroup(group)">编辑</a-link>
+                <a-popconfirm v-if="canDeleteGroup(group)"
+                  content="删除分组会清理显式绑定的资源，包括仅在模板中绑定的资源。仅按 Helm 发布名关联的资源会保留，因配额排队的副本和任务将恢复，手动暂停的任务保持暂停。确定继续吗？"
+                  @ok="deleteGroup(group)">
+                  <a-link status="danger">删除</a-link>
+                </a-popconfirm>
+              </a-space>
+            </template>
           </a-table-column>
         </template>
+        <template #empty><a-empty description="暂无任务分组" /></template>
       </a-table>
-    </a-drawer>
+    </div>
+    <resource-quota-modal v-if="editQuota" :title="editQuota.title + ' · 资源配额'" :edit="editQuota"
+      :save="saveQuota" @cancel="editQuota = null" />
     <a-drawer
-      :visible="form.show"
+      :visible="form.show" unmount-on-close
       :title="form.exists ? '编辑分组' : '新增分组'"
       width="min(760px, 100vw)"
       @ok="saveGroup"
       @cancel="form.show = false"
     >
       <a-form :model="form" auto-label-width>
-        <a-form-item label="分组名称"
-          ><a-input
-            v-model="form.name"
-            :disabled="form.exists"
-            placeholder="例如 batch-cpu"
-        /></a-form-item>
-        <a-form-item label="是否排队"
-          ><div
-            ><a-switch v-model="form.queueing" /><div class="hint"
-              >配额不足时，开启后新任务排队等待，关闭后拒绝本次执行。已排队的任务继续等待。未设置配额时无需排队。</div
-            ></div
-          ></a-form-item
-        >
-        <a-form-item label="Job 放置策略">
-          <div>
-            <a-select v-model="form.placementStrategy">
-              <a-option value="binpack">集中放置（同组 Pod 在同一节点）</a-option>
-              <a-option value="spread">打散分布（不添加亲和性）</a-option>
-            </a-select>
-            <div class="hint">仅用于在此分组新增的任务。已有任务和制品任务保留原配置。</div>
+        <a-form-item label="分组名称" required>
+          <a-input v-model="form.title" placeholder="请输入分组名称" @input="titleInput" />
+        </a-form-item>
+        <a-form-item label="分组标识" required>
+          <div class="field-list">
+            <a-input v-model="form.name" :disabled="form.exists" placeholder="例如 batch-cpu" @input="form.manual = true" />
+            <div v-if="!form.exists" class="hint">最多 63 个字符，以小写字母开头，可包含小写字母、数字和短横线，不能以短横线结尾。</div>
           </div>
         </a-form-item>
-        <a-form-item label="配额限制">
-          <resource-quota-form :quotas="form.quotas" v-model:split-bandwidth="form.splitBandwidth" />
-        </a-form-item>
-        <a-form-item label="节点标签">
-          <node-select v-if="form.show" class="field-list" :labels="form.nodeLabels" @select="form.nodeLabels = $event" />
-        </a-form-item>
-        <a-form-item label="容忍污点"
-          ><a-checkbox v-model="form.tolerateNodes"
-            >容忍节点不可达与不可调度</a-checkbox
-          ></a-form-item
-        >
+        <div class="df jc-c">
+          <a-button type="text" :aria-expanded="showExtra" @click="showExtra = !showExtra">
+            <span>高级设置</span>
+            <icon-up v-if="showExtra" class="fs-16 ml-4" />
+            <icon-down v-else class="fs-16 ml-4" />
+          </a-button>
+        </div>
+        <div v-show="showExtra" class="mt-20">
+          <a-form-item label="放置策略" extra="集中放置为同组下所有 POD 调度到同一个节点，打散分布则为自由调度。">
+            <a-radio-group v-model="form.placementStrategy">
+              <a-radio value="binpack">集中放置</a-radio>
+              <a-radio value="spread">打散分布</a-radio>
+            </a-radio-group>
+          </a-form-item>
+          <a-form-item label="排队策略" extra="配额不足时，开启后新任务排队等待，关闭后拒绝本次执行。">
+            <a-checkbox v-model="form.queueing">开启排队</a-checkbox>
+          </a-form-item>
+          <a-form-item label="节点选择">
+            <node-select v-if="form.show" class="field-list" :labels="form.nodeLabels" @select="form.nodeLabels = $event" />
+          </a-form-item>
+          <a-form-item label="容忍污点">
+            <a-checkbox v-model="form.tolerateNodes">容忍节点不可连接、不可调度</a-checkbox>
+          </a-form-item>
+        </div>
       </a-form>
     </a-drawer>
     <yaml-drawer
       :show="yamlData.show"
       :title="yamlData.title"
       :data="yamlData.data"
-      :disabled="!yamlData.editable"
-      :nofooter="!yamlData.editable"
-      @submit="saveResourceYaml"
+      :disabled="true"
+      :nofooter="true"
       @cancel="yamlData.show = false"
     />
   </div>
 </template>
 
 <script>
-  import { k8sproxy } from '@/utils/api';
-  import { getAppGroupApi, getSchedulingGroup, newBatchGroup, isBatchGroup, isSystemBatchGroup, hasAppGroupAttribute } from '@/utils/appgroup';
+  import { k8sproxy, panelApi } from '@/utils/api';
+  import { IMAGE_BUILD_GROUP, clusterGroupName, getAppGroupTitle, getAppGroupApi, newBatchGroup, isBatchGroup, isSystemBatchGroup, hasAppGroupAttribute } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
   import nodeSelect from '@/components/node/node-select.vue';
-  import { quotaFields, createQuotaForm, buildQuotaLimits } from '@/utils/resource-quota.mjs';
-  import ResourceQuotaForm from '@/components/resource-quota-form.vue';
+  import { quotaFields, quantity } from '@/utils/resource-quota.mjs';
+  import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
+  import { groupQuotaForm, saveGroupQuotas } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
 
@@ -179,37 +138,20 @@
     return nodeTolerations.filter((rule) => !items.some((item) => matchesToleration(item, rule)));
   }
 
-  const resourcePaths = {
-    Pod: '/api/v1',
-    Job: '/apis/batch/v1',
-    CronJob: '/apis/batch/v1',
-    Deployment: '/apis/apps/v1',
-    StatefulSet: '/apis/apps/v1',
-    DaemonSet: '/apis/apps/v1',
-    Service: '/api/v1',
-    Ingress: '/apis/networking.k8s.io/v1',
-    ConfigMap: '/api/v1',
-    Secret: '/api/v1',
-    PersistentVolumeClaim: '/api/v1',
-  };
-  const resourcePlural = {
-    Ingress: 'ingresses',
-    PersistentVolumeClaim: 'persistentvolumeclaims',
-  };
-
   export default {
     props: {
-      currentGroup: Object,
-      tasks: { type: Array, default: () => [] },
+      loading: Boolean,
+      rows: { type: Array, required: true },
     },
-    emits: ['refresh', 'saved', 'deleted', 'log'],
-    components: { yamlDrawer, nodeSelect, ResourceQuotaForm },
+    emits: ['open', 'refresh', 'saved', 'deleted'],
+    components: { yamlDrawer, nodeSelect, ResourceQuotaModal },
     data() {
       return {
         namespaceActive: '',
         permission: [],
-        resourcesVisible: false,
-        yamlData: { show: false, title: '', data: {}, editable: false },
+        editQuota: null,
+        showExtra: false,
+        yamlData: { show: false, title: '', data: {} },
         form: {
           show: false,
           exists: false,
@@ -217,44 +159,25 @@
           queueing: true,
           strategy: 'BestEffortFIFO',
           placementStrategy: 'binpack',
-          ...createQuotaForm(),
+          title: '',
           nodeLabels: {},
           tolerateNodes: false,
         },
       };
-    },
-    computed: {
-      selectedName() {
-        return this.currentGroup?.metadata?.name || '';
-      },
-      resources() {
-        const items = new Map((this.currentGroup?.status?.scheduling?.items || []).map(
-          (item) => [item.kind + '/' + item.name, { ...item, key: item.kind + '/' + item.name }]
-        ));
-        // 创建和重建任务后，调度状态可能比 Job 列表晚一轮。
-        for (const task of this.tasks) {
-          const { dataItem: raw, type } = task;
-          if (raw.metadata.namespace && raw.metadata.namespace !== this.namespaceActive) continue;
-          const kind = type === 'jobs' ? 'Job' : 'CronJob';
-          if (getSchedulingGroup(raw, this.namespaceActive, kind) !== this.currentGroup.metadata.name) continue;
-          const { name, uid } = raw.metadata;
-          const key = kind + '/' + name;
-          const item = items.get(key);
-          items.set(key, {
-            ...(item?.uid === uid ? item : {}),
-            key, kind, name, uid, apiVersion: 'batch/v1', task,
-          });
-        }
-        return [...items.values()];
-      },
     },
     created() {
       this.namespaceActive = useNamespaceStore().namespace;
       this.permission = getPermission() || [];
     },
     methods: {
-      isBatchGroup,
-      isSystemBatchGroup,
+      canEdit(group) {
+        return this.permission.includes('app/jobgroups/edit') && isBatchGroup(group) && !isSystemBatchGroup(group);
+      },
+      canEditQuota(group) {
+        // 镜像构建允许独立调整配额，普通分组编辑和任务创建仍受系统分组保护。
+        return this.canEdit(group) || (this.permission.includes('app/jobgroups/edit') && isSystemBatchGroup(group) &&
+          group.metadata.name === clusterGroupName(this.namespaceActive, IMAGE_BUILD_GROUP.name));
+      },
       canDeleteFromGroup(group) {
         return this.permission.includes('app/jobgroups/delete') && isBatchGroup(group) &&
           !hasAppGroupAttribute(group, 'deny-delete');
@@ -268,66 +191,6 @@
         if (policy?.queueingStrategy === 'Disabled') return '已关闭';
         return policy?.resourceLimits?.coveredResources?.length ? '已开启' : '未设置配额';
       },
-      phaseLabel(phase) {
-        return ({ Queued: '排队中', Admitted: '已准入', Suspended: '已暂停', Finished: '已完成', Associated: '已关联' })[phase] || '待同步';
-      },
-      openResourceBrowser(record) {
-        const query = { namespace: this.namespaceActive };
-        if (record) {
-          const [name, version] = record.apiVersion === 'v1' ? ['core', 'v1'] : record.apiVersion.split('/');
-          const plural = resourcePlural[record.kind] || record.kind.toLowerCase() + 's';
-          query.target = encodeURIComponent(JSON.stringify({
-            id: name + '-' + version + '-' + plural,
-            label: plural,
-            name,
-            version,
-            scope: 'Namespaced',
-          }));
-        }
-        this.$router.push({ name: 'cluster-resource', query });
-      },
-      resourcePath(record) {
-        const base = resourcePaths[record.kind];
-        if (!base) return '';
-        const plural = resourcePlural[record.kind] || record.kind.toLowerCase() + 's';
-        return base + '/namespaces/' + this.namespaceActive + '/' + plural + '/' + record.name;
-      },
-      async openResourceYaml(record, editable = false) {
-        const path = this.resourcePath(record);
-        if (!path || (editable && (!isBatchGroup(this.currentGroup) || !this.permission.includes('app/jobgroups/edit')))) return;
-        const res = await k8sproxy.get(path);
-        if (!record.uid || res.data?.metadata?.uid !== record.uid ||
-            (editable && getSchedulingGroup(res.data, this.namespaceActive) !== this.currentGroup.metadata.name)) {
-          this.$message.error('关联资源已变化，请刷新后重试');
-          return;
-        }
-        this.yamlData = { show: true, title: record.kind + '/' + record.name + ' YAML', data: res.data, editable, path };
-      },
-      async saveResourceYaml(data) {
-        const original = this.yamlData.data;
-        if (!this.yamlData.editable || data?.kind !== original.kind || data?.apiVersion !== original.apiVersion ||
-            data?.metadata?.name !== original.metadata.name || data?.metadata?.namespace !== original.metadata.namespace ||
-            getSchedulingGroup(data, this.namespaceActive) !== this.currentGroup.metadata.name) {
-          this.$message.error('不能修改资源身份或所属分组');
-          return;
-        }
-        data.metadata.uid = original.metadata.uid;
-        data.metadata.resourceVersion = original.metadata.resourceVersion;
-        await k8sproxy.put(this.yamlData.path, data);
-        this.yamlData.show = false;
-        this.$emit('refresh');
-      },
-      async deleteResource(record) {
-        const path = this.resourcePath(record);
-        if (!path || !record.uid || !this.canDeleteFromGroup(this.currentGroup)) return;
-        const current = (await k8sproxy.get(path)).data;
-        if (current.metadata?.uid !== record.uid || getSchedulingGroup(current, this.namespaceActive) !== this.currentGroup.metadata.name) {
-          this.$message.error('关联资源已变化，请刷新后重试');
-          return;
-        }
-        await k8sproxy.delete(path, { data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: record.uid } } });
-        this.$emit('refresh');
-      },
       placementLabel(value) {
         return value === 'spread' ? '打散分布' : '集中放置';
       },
@@ -337,6 +200,24 @@
             .map(([key, value]) => key + '=' + value)
             .join('，') || '未指定'
         );
+      },
+      quotaText(group) {
+        const { coveredResources: keys, resources } = group.spec.scheduling.resourceLimits;
+        const result = [];
+        const order = ['cpu', 'memory', 'egress-bandwidth', 'ingress-bandwidth', 'ephemeral-storage', 'pods'];
+        for (const key of new Set([...order, ...keys])) {
+          if (!keys.includes(key)) continue;
+          const value = resources?.[key];
+          if (key === 'egress-bandwidth' || key === 'ingress-bandwidth') {
+            const same = ['egress-bandwidth', 'ingress-bandwidth'].every(k => keys.includes(k) && quantity(resources?.[k]) === quantity(value));
+            if (same && key === 'ingress-bandwidth') continue;
+            const direction = same ? '' : key === 'egress-bandwidth' ? '上行' : '下行';
+            result.push(direction + (value == null ? '—' : quantity(value) / 1e6 + 'Mbps'));
+          } else if (key === 'cpu') result.push(value == null ? '—' : quantity(value) + '核');
+          else if (key === 'pods') result.push(value == null ? '—' : quantity(value) + '个');
+          else result.push((order.includes(key) ? '' : key + ' ') + (value ?? '—'));
+        }
+        return result.join('/');
       },
       quotaRows(group) {
         const limits = group?.spec?.scheduling?.resourceLimits || {};
@@ -351,38 +232,103 @@
           pending: group?.status?.scheduling?.resources?.pending?.[name] ?? '0',
         }));
       },
-      openYaml() {
-        this.yamlData = { show: true, title: this.selectedName + ' YAML', data: this.currentGroup, editable: false };
+      openYaml(group) {
+        this.yamlData = { show: true, title: group.metadata.name + ' YAML', data: group };
+      },
+      openQuota(group) {
+        if (!this.canEditQuota(group)) return;
+        const { name, uid, resourceVersion } = group.metadata;
+        this.editQuota = {
+          title: getAppGroupTitle(group),
+          record: { kind: 'AppGroup', path: getAppGroupApi(name), uid, resourceVersion, scheduling: group.spec?.scheduling, defaultPlacement: 'binpack' },
+          form: groupQuotaForm(group, 'AppGroup'), saving: false, stale: false, error: '',
+        };
+      },
+      async saveQuota() {
+        const edit = this.editQuota;
+        if (!edit || edit.saving || edit.stale) return false;
+        const group = this.rows.find(row => row.group.metadata.uid === edit.record.uid)?.group;
+        if (!this.canEditQuota(group)) {
+          edit.error = '分组或权限已变化，请刷新后重试';
+          return false;
+        }
+        const pods = edit.form.quotas.pods;
+        if (isSystemBatchGroup(group) && (!pods.checked || !(Number(pods.value) >= 1 && Number(pods.value) <= 100))) {
+          edit.error = '镜像构建需开启并发数限制，范围为 1 到 100';
+          return false;
+        }
+        edit.saving = true;
+        try {
+          await saveGroupQuotas(k8sproxy, edit.record, edit.form);
+          this.editQuota = null;
+          this.$message.success('资源配额已保存');
+          this.$emit('refresh');
+          return true;
+        } catch (err) {
+          edit.stale = [404, 409, 422].includes(err.response?.status);
+          edit.error = edit.stale ? '分组已变化，请刷新后重试' : err.response?.data?.message || err.message || '配额保存失败';
+          return false;
+        } finally {
+          edit.saving = false;
+        }
+      },
+      async titleInput(title) {
+        const form = this.form;
+        if (form.exists || form.manual) return;
+        const chinese = /[\u4e00-\u9fa5]/g;
+        const words = title.match(chinese)?.join('');
+        form.name = '';
+        if (words) {
+          try {
+            const { data } = await panelApi.post('/pinyin', { words }, { noAlert: true });
+            if (this.form !== form || form.title !== title || form.manual) return;
+            let index = 0;
+            title = title.replace(chinese, () => data[index++]?.[0]?.[0] || '');
+          } catch {
+            return; // 转换不可用时仍可手动输入标识。
+          }
+        }
+        const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '');
+        form.name = slug.replace(/^(?=\d)/, 'g-').slice(0, 63).replace(/-+$/, '');
       },
       editGroup(group) {
         if (isSystemBatchGroup(group)) return;
-        const limits = group?.spec?.scheduling?.resourceLimits || {};
+        this.showExtra = false;
         this.form = {
           show: true,
           exists: Boolean(group),
           name: group?.metadata?.name || '',
           uid: group?.metadata?.uid,
+          generation: group?.metadata?.generation,
           queueing: group?.spec?.scheduling?.queueingStrategy !== 'Disabled',
           strategy: group?.spec?.scheduling?.queueingStrategy || 'BestEffortFIFO',
           placementStrategy: group?.spec?.scheduling?.placementStrategy || 'binpack',
-          ...createQuotaForm(limits),
+          title: getAppGroupTitle(group),
+          manual: false,
           nodeLabels: { ...group?.spec?.scheduling?.nodeLabels },
           tolerateNodes: missingNodeTolerations(group?.spec?.scheduling?.tolerations || []).length === 0,
         };
       },
       async saveGroup() {
         const name = this.form.name;
-        if (!this.form.exists && (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name) || name.length > 63)) {
-          this.$message.error('请填写有效的分组名称');
+        const title = this.form.title.trim();
+        if (!title) {
+          this.$message.error('请填写分组名称');
           return;
         }
-        const old = this.currentGroup;
-        if (this.form.exists && (!isBatchGroup(old) || this.selectedName !== name || this.form.uid !== old.metadata.uid)) {
+        if (!this.form.exists && (!/^[a-z]([-a-z0-9]*[a-z0-9])?$/.test(name) || name.length > 63)) {
+          this.$message.error('请填写有效的分组标识');
+          return;
+        }
+        const target = this.form.exists ? name : clusterGroupName(this.namespaceActive, name);
+        const old = this.rows.find(row => row.name === target)?.group;
+        if (this.form.exists && (!isBatchGroup(old) || old.metadata.name !== name || this.form.uid !== old.metadata.uid ||
+            this.form.generation !== old.metadata.generation)) {
           this.$message.error('分组已变化，请刷新后重试');
           return;
         }
         if (!this.form.exists && old) {
-          this.$message.error('请返回计划任务首页新增分组');
+          this.$message.error('分组标识已存在，请更换标识');
           return;
         }
         const group = old
@@ -392,12 +338,7 @@
           this.$message.error('系统分组由对应功能管理，请使用其他分组名称');
           return;
         }
-        const limits = old?.spec?.scheduling?.resourceLimits;
-        const resourceLimits = buildQuotaLimits(this.form, limits);
-        if (resourceLimits.error) {
-          this.$message.error(resourceLimits.error);
-          return;
-        }
+        group.spec.info = { ...group.spec.info, title };
         const path = getAppGroupApi();
         group.spec.scheduling = {
           ...group.spec.scheduling,
@@ -405,7 +346,6 @@
             ? (this.form.strategy === 'StrictFIFO' ? 'StrictFIFO' : 'BestEffortFIFO')
             : 'Disabled',
           placementStrategy: this.form.placementStrategy,
-          resourceLimits,
           nodeLabels: { ...this.form.nodeLabels },
         };
         // 只在切换开关时增删对应规则，保留原有顺序和 tolerationSeconds。
@@ -422,7 +362,7 @@
           ? k8sproxy.put(getAppGroupApi(old.metadata.name), group)
           : k8sproxy.post(path, group));
         this.form.show = false;
-        this.$emit('saved', group.metadata.name);
+        this.$emit('saved', group.metadata.name, this.form.exists);
       },
       async deleteGroup(group) {
         if (!this.canDeleteGroup(group)) return;
@@ -447,46 +387,10 @@
 </script>
 
 <style scoped>
-  .heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 16px;
-    font-size: 16px;
-  }
-  .summary {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .summary > div {
-    padding: 14px;
-    background: var(--color-fill-2);
-    border-radius: 6px;
-    line-height: 1.8;
-    overflow-wrap: anywhere;
-  }
-  .summary small {
-    display: block;
-    color: var(--color-text-3);
-  }
-  .summary p {
-    margin: 0;
-  }
-  .resource-name {
-    display: inline-block;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    vertical-align: middle;
-  }
-  .resource-actions {
-    display: inline-flex;
-    align-items: center;
-    white-space: nowrap;
-  }
+  .node-labels { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .group-actions { white-space: nowrap; }
+  .quota-edit { margin-left: 6px; white-space: nowrap; }
+  .quota-text { cursor: help; overflow-wrap: anywhere; }
   .hint {
     font-size: 12px;
     color: var(--color-text-3);
@@ -496,10 +400,5 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-  }
-  @media (max-width: 800px) {
-    .summary {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

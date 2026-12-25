@@ -17,11 +17,20 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
-import { detailInstallRows } from '@/utils/app-overview.mjs';
+import { ref, watch } from 'vue';
+import { k8sproxy } from '@/utils/api';
+import { detailInstallRows, loadAppInstallation } from '@/utils/app-overview.mjs';
 
-const props = defineProps(['data']);
-const rows = computed(() => detailInstallRows(props.data));
+const props = defineProps(['data', 'group', 'canEdit']);
+const rows = ref([]);
+watch([() => props.data, () => props.group], async ([app, group], _, onCleanup) => {
+    rows.value = [];
+    if (!app?.metadata) return;
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    const installation = await loadAppInstallation(k8sproxy, group, props.canEdit);
+    if (!stale) rows.value = detailInstallRows(app, { group, installOptions: installation?.installOptions });
+}, { immediate: true });
 </script>
 
 <style scoped>

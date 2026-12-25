@@ -17,15 +17,6 @@
                     </div>
                 </a-form-item>
 
-                <a-form-item label="超时（秒）" field="activeDeadlineSeconds"
-                    :rules="[{type:'number', min:1, message:'请输入大于 0 的整数'}]">
-                    <a-input-number v-model="form.activeDeadlineSeconds" :min="1" :precision="0" placeholder="留空表示不限制" />
-                </a-form-item>
-                <a-form-item label="失败重试次数" field="backoffLimit"
-                    :rules="[{type:'number', min:0, max:2147483647, message:'请输入 0～2147483647 的整数'}]">
-                    <a-input-number v-model="form.backoffLimit" :min="0" :max="2147483647" :precision="0" placeholder="0 表示不重试，留空使用默认值" />
-                </a-form-item>
-
                 <a-form-item label="执行顺序">
                     <a-radio-group v-model="form.sequence" size="large" style="width:100%;">
                         <a-radio :value="1">并发执行</a-radio>
@@ -33,11 +24,19 @@
                     </a-radio-group>
                 </a-form-item>
 
-                <a-form-item v-for="row in bandwidth" :key="row.key" :label="row.label" :required="resourceRequired(row.key)">
-                    <a-input v-model="row.value" size="large" style="width: 240px" :placeholder="resourceRequired(row.key) ? '请填写每个 Pod 的带宽' : '选填'">
-                        <template #append>Mbps</template>
-                    </a-input>
-                    <span v-if="resourceRequired(row.key)" class="ml-10 c-99">分组上限 {{ bandwidthLimit(row.key) }} Mbps，按每个 Pod 计入配额</span>
+                <a-form-item v-if="bandwidth.length" :label="bandwidth.length === 1 ? bandwidth[0].label : '带宽'"
+                    :required="bandwidth.some(row => resourceRequired(row.key))">
+                    <div class="task-bandwidth">
+                        <resource-values label="带宽" :placeholder="bandwidth.length === 1 ? bandwidth[0].label : '带宽'"
+                            :labels="splitBandwidth ? ['上行', '下行'] : undefined"
+                            :values="splitBandwidth ? bandwidth.map(row => row.value) : [bandwidth[0].value]"
+                            @input="setBandwidth" />
+                        <a-input size="large" readonly model-value="Mbps" />
+                        <a-checkbox v-if="bandwidth.length === 2" v-model="splitBandwidth" @change="mergeBandwidth">上下行</a-checkbox>
+                        <div class="c-99 bandwidth-hint" v-for="row in bandwidth.filter(item => resourceRequired(item.key))" :key="row.key">
+                            {{ row.label }}必填，分组上限 {{ bandwidthLimit(row.key) }} Mbps，按每个 Pod 计入配额
+                        </div>
+                    </div>
                 </a-form-item>
 
                 <app-form-volumes
@@ -69,7 +68,7 @@ import { quantity } from '@/utils/app-overview.mjs';
 
 import cronJob from "@/components/cron-job.vue"
 import {useNamespaceStore} from "@/store";
-import appForm from '@/components/app-form.vue';
+import ResourceValues from '@/components/resource-values.vue';
 import appFormVolumes from '@/components/app-form-volumes.vue';
 import CryptoJS  from 'crypto-js';
 import formDrawer from '@/views/config/configmap/form-drawer.vue';
@@ -134,6 +133,7 @@ export default {
             visible: false,
             saving: false,
             bandwidth: taskBandwidth(),
+            splitBandwidth: false,
             namespaceActive: '',
             data: {},
             defaultSchedule: '0 0 1 * ?',
@@ -167,7 +167,7 @@ export default {
     },
     components: {
         cronJob,
-        appForm,
+        ResourceValues,
         appFormVolumes,
         formDrawer,
         appFormContainer,
@@ -226,8 +226,19 @@ export default {
             }
             return true;
         },
+        setBandwidth(value, index) {
+            if (this.splitBandwidth) this.bandwidth[index].value = value;
+            else this.bandwidth.forEach(row => row.value = value);
+        },
+        mergeBandwidth(split) {
+            if (!split) this.setBandwidth(this.bandwidth[0].value, 0);
+        },
+        resetBandwidth(rows) {
+            this.bandwidth = rows;
+            this.splitBandwidth = rows.length === 2 && rows[0].value !== rows[1].value;
+        },
         bandwidthLimit(key) {
-            return quantity(this.group.spec.scheduling.resourceLimits.resources[key]) / 1e6;
+            return quantity(this.group.spec.scheduling.resourceLimits.resources?.[key]) / 1e6;
         },
         validateBandwidth() {
             for (const row of this.bandwidth) {
@@ -373,7 +384,7 @@ export default {
         getData(){
             this.form.runtype = this.type=='job'?'2':'1';
             // 加载周期任务后只展示需补齐的带宽方向，保留已有合法注解的原值。
-            this.bandwidth = this.id && this.type === 'cronjob' ? [] : taskBandwidth(this.defaultData);
+            this.resetBandwidth(this.id && this.type === 'cronjob' ? [] : taskBandwidth(this.defaultData));
             if(!this.id){
                 if(!this.defaultData){
                     this.containerEditor.data = JSON.parse(JSON.stringify(containerTemplate));
@@ -406,7 +417,7 @@ export default {
                     if (!canEdit(data)) return;
                     this.data = JSON.parse(JSON.stringify(data));
                     const covered = this.group?.spec?.scheduling?.resourceLimits?.coveredResources || [];
-                    this.bandwidth = taskBandwidth(data).filter(row => covered.includes(row.key) && !(Number(row.value) > 0));
+                    this.resetBandwidth(taskBandwidth(data).filter(row => covered.includes(row.key) && !(Number(row.value) > 0)));
                     this.defaultSchedule = data?.spec?.schedule;
                     this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
@@ -421,7 +432,7 @@ export default {
                 k8sproxy.get('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs/'+this.id).then(res=>{
                     let data = res?.data || {};
                     if (!canEdit(data)) return;
-                    this.bandwidth = taskBandwidth(data);
+                    this.resetBandwidth(taskBandwidth(data));
                     this.data = JSON.parse(JSON.stringify(data));
                     this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
                     this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
@@ -701,4 +712,6 @@ export default {
 
 <style scoped>
 .delicon{cursor:pointer; width:24px;height:24px; box-sizing:border-box; border:1px solid; border-radius:50%; padding:2px;}
+.task-bandwidth { display: grid; grid-template-columns: minmax(0, 1fr) 96px 92px; align-items: center; gap: 8px; width: 100%; }
+.bandwidth-hint { grid-column: 1 / -1; font-size: 12px; }
 </style>

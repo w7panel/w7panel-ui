@@ -251,7 +251,7 @@
                                         <icon-question-circle-fill class="ml-4 fs-14 c-99 cursor" />
                                     </a-tooltip></span>
                                     <a-input v-model="form[item.key]" type="number" size="large" :placeholder="item.label" />
-                                    <span class="txt-c">{{ item.unit }}</span>
+                                    <a-input size="large" readonly :model-value="item.unit" />
                                 </div>
                             </template>
                         </workload-resources>

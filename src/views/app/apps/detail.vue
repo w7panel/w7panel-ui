@@ -191,7 +191,7 @@
                 </a-result>
                 <div v-else-if="resolvedGroup?.groupName === groupName" :key="groupName" ref="nativeContentScroller" class="bg-white routerviewbox fc">
                     <router-view v-if="$route.name=='app-detail-micro'" :url="appLocation" :data="data" @refresh="dataDetail" />
-                    <router-view v-else-if="nativePageData||isHelmPage" v-bind="isHelmPage || $route.name === 'app-detail-domain' ? {groupIdentity: resolvedGroup} : isSiteFilesPage ? {compact: true} : {}" :key="nativeWorkloadKey || undefined" :data="nativePageData" :identifie="identifie" :appList="applist" :title="title" @refresh="dataDetail" @group-info-saved="applyGroupInfo" @editApp="openForm()"/>
+                    <router-view v-else-if="nativePageData||isHelmPage" v-bind="isHelmPage || ['app-detail-domain', 'app-detail-detail'].includes($route.name) ? {groupIdentity: resolvedGroup} : isSiteFilesPage ? {compact: true} : {}" :key="nativeWorkloadKey || undefined" :data="nativePageData" :identifie="identifie" :appList="applist" :title="title" @refresh="dataDetail" @group-info-saved="applyGroupInfo" @editApp="openForm()"/>
                 </div>
                 </a-layout-content>
             </a-layout>

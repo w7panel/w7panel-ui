@@ -1,4 +1,5 @@
 import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity } from './resource-quota.mjs';
+import { applyPodResources, resourceError } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
@@ -136,6 +137,78 @@ export function quotaSummary(group) {
     });
 }
 
+// 实际用量与准入校验使用的分配量分开，未上报时不将分配量当作实测值。
+export function quotaUsage(group, summary = quotaSummary(group)) {
+    const resources = group?.status?.scheduling?.resources;
+    const used = key => resources?.used?.[key] ?? (key === 'pods' ? resources?.allocated?.pods : undefined);
+    const split = !summary.some(row => row.key === ingress) && (quantity(used(egress)) !== quantity(used(ingress))
+        || (used(egress) == null) !== (used(ingress) == null));
+    const rows = summary.flatMap(row => split && row.key === egress
+        ? [{ ...row, name: '上行带宽' }, { ...row, key: ingress, name: '下行带宽' }] : [row]);
+    return rows.map(row => {
+        const value = used(row.key);
+        const amount = value == null ? NaN : quantity(value);
+        const ratio = row.total > 0 && Number.isFinite(amount) ? amount / row.total : null;
+        return { ...row, used: amount, ratio };
+    });
+}
+
+export function workloadLimitsText({ app, targetReplicas }) {
+    if (!app) return '—';
+    const cpu = perPod(app, 'cpu');
+    const memory = perPod(app, 'memory');
+    if (!Number.isFinite(cpu) || !Number.isFinite(memory)) return '—';
+    if (!cpu && !memory) return '不限制';
+    const compact = (value, unit) => Number(value.toPrecision(8)) + unit;
+    const pair = count => {
+        const bytes = memory * count;
+        const size = bytes >= 1024 * MB ? compact(bytes / (1024 * MB), 'Gi') : compact(bytes / MB, 'Mi');
+        return [cpu ? compact(cpu * count, 'C') : '不限制', memory ? size : '不限制'].join('/');
+    };
+    const count = targetReplicas ?? app.spec.replicas ?? 1;
+    return pair(1) + ' * ' + count + ' = ' + pair(count);
+}
+
+// 只更新 Pod 表单中变化的字段。合并补丁用 null 清除原值，保留容器和其他资源声明。
+export function podResourcePatch(row, form, quotas) {
+    const error = resourceError(form);
+    if (error) throw new Error(error);
+    const original = row.app.spec.template;
+    const next = JSON.parse(JSON.stringify(original));
+    applyPodResources(next, form);
+    const changes = (before, after) => {
+        const result = {};
+        for (const key of new Set([...Object.keys(before || {}), ...Object.keys(after || {})])) {
+            const a = before?.[key], b = after?.[key];
+            if (a === b || (a != null && b != null && quantity(a) === quantity(b))) continue;
+            result[key] = b ?? null;
+        }
+        return result;
+    };
+    const template = {};
+    for (const kind of ['requests', 'limits']) {
+        const diff = changes(original.spec.resources?.[kind], next.spec.resources?.[kind]);
+        if (!Object.keys(diff).length) continue;
+        template.spec ??= { resources: {} };
+        template.spec.resources[kind] = diff;
+    }
+    const annotations = changes(original.metadata?.annotations, next.metadata?.annotations);
+    if (Object.keys(annotations).length) template.metadata = { annotations };
+    if (!Object.keys(template).length) return null;
+    for (const quota of quotas) {
+        if (quota.total == null) continue;
+        const current = perPod(row.app, quota.key);
+        const value = perPod({ spec: { template: next } }, quota.key);
+        if (value === current) continue;
+        if (!(value > 0)) throw new Error('请设置大于 0 的' + quota.name + '限制');
+        const after = Math.max(0, quota.computed - current * row.replicas,
+            quota.used - current * admittedReplicas(row)) + value * row.targetReplicas;
+        if (!Number.isFinite(after)) throw new Error('无法确认资源用量，请刷新后重试');
+        if (after > quota.total + 1e-9) throw new Error(quota.name + '将超出配额');
+    }
+    return { spec: { template } };
+}
+
 export function groupQuotaForm(group, kind) {
     const limits = group.spec?.scheduling?.resourceLimits || {};
     const resources = { ...limits.resources };
@@ -182,7 +255,7 @@ export async function saveGroupQuotas(client, record, form) {
     if (!Object.keys(resourceLimits).length) return;
     const scheduling = { resourceLimits };
     if (record.kind === 'AppGroup' && !record.scheduling) {
-        scheduling.placementStrategy = 'spread';
+        scheduling.placementStrategy = record.defaultPlacement || 'spread';
         scheduling.queueingStrategy = 'BestEffortFIFO';
     }
     const response = await client.patch(record.path, {
@@ -366,7 +439,7 @@ function isPrimaryWorkload(row, group) {
 function installOptionIndex(options, row, group) {
     const { metadata, spec } = row.app;
     const label = 'w7panel.com/identifie';
-    const podLabels = spec.template.metadata?.labels;
+    const podLabels = spec?.template?.metadata?.labels;
     const root = group.spec?.identifie || group.spec?.addon?.name;
     const isMain = isPrimaryWorkload(row, group);
     const panelId = metadata.labels?.[label] || metadata.annotations?.[label] || podLabels?.[label]
@@ -388,27 +461,87 @@ function installOptionIndex(options, row, group) {
 
 function startParams(app) {
     const source = app.metadata.annotations?.[START_PARAMS_ANNOTATION];
-    let params = [];
-    if (source) {
-        try { params = JSON.parse(source); } catch { throw new Error('启动参数声明解析失败'); }
-    }
-    return Array.isArray(params) ? params : [];
+    if (!source) return [];
+    try {
+        const params = JSON.parse(source);
+        return Array.isArray(params) ? params.filter(p => typeof p?.name === 'string' && p.name.trim()) : [];
+    } catch { throw new Error('启动参数声明解析失败'); }
 }
 
-export function detailInstallRows(app) {
+function installedParams(app, group, options, params) {
+    if (!group?.metadata || !Array.isArray(options) || !options.length) return [];
+    const { name, namespace = groupNamespace(group) } = app.metadata;
+    let option;
+    try {
+        const index = installOptionIndex(options, { app, kind: app.kind, name, namespace }, group);
+        option = options[index];
+    } catch { return []; } // Ambiguous modules must never borrow another workload's values.
+    if (!option) return [];
+    const entries = option.envkv ?? option.envKv ?? [];
+    if (!Array.isArray(entries)) return [];
+    const definitions = new Map(params.map(p => [p.name, p]));
+    const values = new Map();
+    for (const entry of entries) {
+        if (typeof entry?.name !== 'string' || !entry.name.trim()) continue;
+        if (values.has(entry.name)) return [];
+        values.set(entry.name, entry.value ?? '');
+    }
+    // Use the same precedence as the configuration drawer. Only read startup
+    // parameters, never arbitrary Helm chart settings or registry credentials.
+    for (const [key, value] of Object.entries(option.helmValues || {})) {
+        if (values.has(key) || definitions.has(key)) values.set(key, value);
+    }
+    const fields = [];
+    const domains = Array.isArray(option.domainGroups) ? option.domainGroups : [];
+    for (const binding of domains) {
+        if (!binding?.host || !binding.param) continue;
+        const key = binding.param === 'default' ? 'DOMAIN_URL' : binding.param;
+        const definition = definitions.get(key);
+        const title = definition?.title || (binding.param === 'default' ? '域名' : key);
+        values.delete(key);
+        if (definition?.hidden) continue;
+        fields.push({ ...definition, name: key, title, value: binding.host });
+        if (binding.autoSSL != null) fields.push({
+            name: key + '.autoSSL', title: domains.length > 1 ? title + ' 自动 SSL' : '自动 SSL',
+            value: binding.autoSSL ? '开启' : '关闭',
+        });
+    }
+    if (option.ingressHost && !domains.length && !values.has('DOMAIN_URL')) {
+        values.set('DOMAIN_URL', option.ingressHost);
+    }
+    if (option.pvcname) values.set('PVC_NAME', option.pvcname);
+    for (const [key, value] of values) {
+        const title = key === 'PVC_NAME' ? '存储' : key === 'DOMAIN_URL' ? '域名' : key;
+        fields.push({ title, ...definitions.get(key), name: key, value });
+    }
+    return fields;
+}
+
+export function detailInstallRows(app, { group, installOptions, separateUnit = false } = {}) {
     if (!app?.metadata) return [];
     let params;
-    try { params = startParams(app); } catch { return []; }
+    try { params = startParams(app); } catch { params = []; }
+    const installed = installedParams(app, group, installOptions, params).filter(param => !param.hidden);
     const env = app.spec?.template?.spec?.containers?.[0]?.env || [];
-    return params.filter(param => typeof param?.name === 'string' && param.name.trim() && !param.hidden).map(param => {
+    // Fall back per workload, never merge stale environment values into an Install.
+    const fields = installed.length ? installed : params.filter(param => !param.hidden);
+    return fields.map(param => {
         const { name, title, description, unit } = param;
-        const entry = env.find(item => item.name === name);
+        const source = env.find(item => item.name === name);
+        const entry = source?.valueFrom ? source : installed.length ? param
+            : source ?? { value: param.value ?? param.values_text };
         const sensitive = param.password || param.type === 'password' || /password|passwd|secret|token|private[_-]?key|api[_-]?key/i.test(name);
         let value = String(entry?.value ?? '');
         if (entry?.valueFrom) value = '引用值';
         else if (value && sensitive) value = '••••••';
-        else if (value && unit) value += ' ' + unit;
-        return { title: title || name, description, value };
+        const copyValue = !sensitive && !entry?.valueFrom && entry?.value != null ? String(entry.value) : '';
+        const displayUnit = copyValue && unit ? String(unit) : '';
+        return {
+            title: title || name, description, copyValue,
+            value: displayUnit && !separateUnit ? value + ' ' + displayUnit : value,
+            unit: separateUnit ? displayUnit : '',
+            multiline: param.type === 'textarea' || /[\r\n]/.test(value),
+        };
     });
 }
 
@@ -526,21 +659,23 @@ async function unlinkedRecord(client, group) {
         const { data } = await client.get(path, { noAlert: true });
         if (!Array.isArray(data?.items) || data.metadata?.continue) throw new Error('安装声明列表不完整');
         const bootstrap = path === bootstrapListPath;
-        return data.items.filter(item => matchesGroup(group, item, bootstrap)).map(item =>
-            declarationRecord(group, item, {
+        return data.items.filter(item => matchesGroup(group, item, bootstrap)).map(item => ({
+            lifecycle: declarationRecord(group, item, {
                 resource: bootstrap ? 'bootstrapinstalls' : 'installs', namespace: bootstrap ? '' : namespace, name: item.metadata.name,
-            }));
+            }),
+            installOptions: bootstrap ? undefined : item.spec.installOptions,
+        }));
     }));
     const records = lists.flat();
     if (records.length > 1) throw new Error('多个安装声明关联此应用组，无法确认来源');
-    return records[0] || {
+    return records[0] || { lifecycle: {
         kind: 'AppGroup', path: getAppGroupApi() + '/' + encodeURIComponent(name),
         uid, resourceVersion, scheduling: group.spec?.scheduling,
-    };
+    } };
 }
 
-export async function loadLifecycle(client, group, discoverUnlinked = false) {
-    if (group.metadata.deletionTimestamp) return null;
+export async function loadAppInstallation(client, group, discoverUnlinked = false) {
+    if (!group?.metadata || group.metadata.deletionTimestamp) return null;
     try {
         const ref = installReference(group);
         const unlinked = !ref.uid && discoverUnlinked;
@@ -555,11 +690,15 @@ export async function loadLifecycle(client, group, discoverUnlinked = false) {
         const { data } = response;
         const record = declarationRecord(group, data, ref);
         record.configurable = record.kind === 'Install';
-        return record;
+        return { lifecycle: record, installOptions: record.kind === 'Install' ? data.spec.installOptions : undefined };
     } catch {
         // A failed lookup cannot establish that the group is unmanaged.
         return null;
     }
+}
+
+export async function loadLifecycle(client, group, discoverUnlinked = false) {
+    return (await loadAppInstallation(client, group, discoverUnlinked))?.lifecycle ?? null;
 }
 
 export async function readInstall(client, group) {

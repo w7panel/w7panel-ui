@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyTemplateAppEdit } from '../src/utils/template-app-edit.mjs';
+import { quantity } from '../src/utils/resource-quota.mjs';
 import {
     applyPodResources, containerResources, gpuForm, mergeRow, resourceError,
     resourceForm, resourceRows, resourceSummary, resourceUnitLabel,
@@ -29,6 +30,24 @@ test('CPU units use Chinese labels in the selector and summary while YAML retain
     applyPodResources(template, pod);
     assert.deepEqual(template.spec.resources, { requests: { cpu: '750m' }, limits: { cpu: '750m' } });
     assert.equal(resourceSummary(pod)[3].text, '10 Gi');
+});
+
+test('container and Pod capacity selectors offer only Gi and Mi and retain legacy quantities', () => {
+    for (const raw of ['1G', '512M', '1024Ki', '1Ti', '536870912']) {
+        const resources = { requests: { memory: raw }, limits: { memory: '2Ti' } };
+        const container = resourceForm(resources);
+        const pod = resourceForm(resources, { [disk]: raw });
+        for (const form of [container, pod]) {
+            assert.deepEqual(resourceRows(form).find(row => row.key === 'memory').units, ['Gi', 'Mi']);
+            const saved = containerResources(form);
+            assert.equal(quantity(saved.requests.memory), quantity(raw));
+            assert.equal(quantity(saved.limits.memory), quantity('2Ti'));
+        }
+        assert.deepEqual(resourceRows(pod).find(row => row.key === 'disk').units, ['Gi', 'Mi']);
+        const template = { spec: {}, metadata: { annotations: {} } };
+        applyPodResources(template, pod);
+        assert.equal(quantity(template.metadata.annotations[disk]), quantity(raw));
+    }
 });
 
 test('new Pod limits start merged and omit undeclared resources and disk', () => {
