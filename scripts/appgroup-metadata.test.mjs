@@ -27,11 +27,11 @@ test('AppGroup metadata reads only migrated keys', () => {
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
     assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
     group.metadata.labels['w7panel.com/addon-type'] = 'helm';
-    group.metadata.labels['addon.w7panel.com/core-app'] = 'true';
+    group.metadata.labels['w7panel.com/core-app'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'core-app'), true);
-    group.metadata.labels['addon.w7panel.com/deny-delete'] = 'true';
+    group.metadata.labels['w7panel.com/deny-delete'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), true);
-    delete group.metadata.labels['addon.w7panel.com/deny-delete'];
+    delete group.metadata.labels['w7panel.com/deny-delete'];
     assert.equal(getAppGroupApplicationType(group), 'helm');
     assert.equal(getAppGroupApplicationType({ spec: { addon: { type: 'docker' } } }), '');
     group.metadata.annotations['addon.w7panel.com/app-attribute'] = 'invalid';
@@ -293,13 +293,24 @@ test('detail routes use cluster names and keep all unrelated legacy query and ha
     assert.equal(applicationRouteNamespace(router.currentRoute.value),'platform');
 });
 
-test('artifact flags take precedence over legacy labels without reading Pod settings', () => {
+test('only panel labels enable AppGroup flags', () => {
     const labels = { 'w7panel.com/deny-delete': 'true', 'addon.w7panel.com/deny-delete': 'false',
         'addon.w7panel.com/official-app': 'true', 'app.w7panel.com/core-app': 'true' };
     const group = { metadata: { labels, annotations: { 'addon.w7panel.com/app-attribute': '["custom"]',
         'addon.w7panel.com/domains': 'forged', 'w7panel.com/domains': '[]' } } };
-    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), true);
     assert.equal(hasAppGroupAttribute(group, 'core-app'), false);
+    labels['addon.w7panel.com/deny-delete'] = 'true';
+    for (const value of ['false', '']) {
+        labels['w7panel.com/deny-delete'] = value;
+        assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+    }
+    delete labels['w7panel.com/deny-delete'];
+    assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
+    labels['addon.w7panel.com/core-app'] = 'true';
+    assert.equal(hasAppGroupAttribute(group, 'core-app'), false);
+    labels['w7panel.com/core-app'] = 'true';
+    assert.equal(hasAppGroupAttribute(group, 'core-app'), true);
     assert.equal(getAppGroupAnnotation(group, 'app-attribute'), '["custom"]');
     assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
 });

@@ -10,7 +10,7 @@ MicroApp 的 `app:` 借用菜单支持 `app:应用标识?namespace=目标空间#
 
 Wujie 应用通过 `props.handles` 获得 `getAppLicenseInfo(appgroup?, options)` 和 `validateApp(appgroup?, options)`。进入非“授权与续费”页面时，宿主会在后台读取当前应用的 `validate`，默认复用 30 秒缓存；市场明确返回不可用时展示原因，但查询异常不阻断应用启动。应用可主动调用，并通过 `force` 强制刷新。不传 `appgroup` 时读取当前 AppGroup；传入时由面板后端根据已安装 AppGroup 解析 ZPK 来源，不依赖目标应用是否存在 MicroApp。`validateApp` 复用同一查询并只返回市场生成的 `validate`，面板不重复实现试用或退款规则。
 
-应用详情使用 `/app/appgroup/{groupName}`，独立菜单使用 `/appgroup/{groupName}/micro`。分组名取 AppGroup 的 `metadata.name`。资源详情从分组标签读取归属空间，微应用入口按 `w7panel.com/group-name` 查找实际资源。在 default 未命中标签时，兼容与分组同名且无分组标签的旧 MicroApp。建站应用通过 `w7panel.com/depends-<groupName>` 反向索引查找插件 MicroApp，插件仍归属于自己的 AppGroup。
+应用详情使用 `/app/appgroup/{groupName}`，独立菜单使用 `/appgroup/{groupName}/micro`。分组名取 AppGroup 的 `metadata.name`。资源详情从分组标签读取归属空间，微应用入口按 `w7panel.com/group-name` 查找实际资源。建站应用通过 `w7panel.com/depends.appgroup.<groupName>` 反向索引查找插件 MicroApp，插件仍归属于自己的 AppGroup。完整组名超过 46 个字符时，仅查询本组 MicroApp。
 
 聚合后的 MicroApp 支持通用展示协议：`metadata.labels["addon.w7panel.com/presentation-key"]` 表示能力类型，`metadata.annotations["addon.w7panel.com/presentation-mode"]` 使用 `multiple` 保留同类全部入口，使用 `singleton` 时同一能力按现有 MicroApp 显示顺序只保留第一个入口。面板只解释这两个通用字段，不硬编码具体能力名称。
 
@@ -100,7 +100,7 @@ ZPK 配置读取会返回制品服务按分类汇总的 `supportCluster`，安�
 | 建站应用 | `/app/traditional-apps` | 管理 `w7panel.com/addon-type=tradition` 的 AppGroup，并从制品市场“传统应用”分类新建应用 |
 | 轻虚拟机 | `/app/lightweight-vms` | 管理 `w7panel.com/addon-type=system-image` 的 AppGroup，并从制品市场“系统镜像”分类新建应用 |
 | 轻云桌面 | `/app/cloud-desktops` | 管理 `w7panel.com/addon-type=cloud-desktop` 的 AppGroup；新建进入 `/app/cloud-desktops/create`，固定制品市场“轻云桌面”分类并隐藏分类切换 |
-| 应用详情 | `/app/appgroup/{groupName}` | 应用资源管理；按 `w7panel.com/group-name` 展示当前应用 MicroApp，并通过 `w7panel.com/depends-<groupName>` 聚合应用插件 MicroApp；同一角色关联多个 MicroApp 时按 `w7panel.com/order` 排序、按 MicroApp `spec.title` 增加默认展开的二级分组，各菜单按所属 Binding 读取同名 `roleConfig`；Wujie props 的 `reverse_dependent_apps` 直接从依赖方 MicroApp 元数据汇总 |
+| 应用详情 | `/app/appgroup/{groupName}` | 应用资源管理；按 `w7panel.com/group-name` 展示当前应用 MicroApp，并通过 `w7panel.com/depends.appgroup.<groupName>` 聚合应用插件 MicroApp；同一角色关联多个 MicroApp 时按 `w7panel.com/order` 排序、按 MicroApp `spec.title` 增加默认展开的二级分组，各菜单按所属 Binding 读取同名 `roleConfig`；Wujie props 的 `reverse_dependent_apps` 直接从依赖方 MicroApp 元数据汇总 |
 | 顶部微应用 | `/appgroup/{groupName}/micro` | 按 `w7panel.com/group-name` 聚合同组 MicroApp，并通过 MicroApp 依赖标签补充应用插件入口；仅同一角色关联多个 MicroApp 时按 `w7panel.com/order` 排序、按 `spec.title` 二级分组并默认展开；点击菜单时切换所属 MicroApp 和 Binding 运行配置，同时保持 Wujie AppGroup 上下文稳定 |
 | 容器列表 | `/app/appgroup/{groupName}/pod` | Pod/容器管理 |
 | 存储设备 | `/storage/disk` | Longhorn 存储 |
@@ -220,7 +220,7 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 ### 计划任务的分组配置
 
-应用列表、网关插件和计划任务通过 `src/utils/appgroup.ts` 读取 `addon.w7panel.com/core-app`、`addon.w7panel.com/official-app`、`addon.w7panel.com/deny-delete` 标签和 `addon.w7panel.com/app-attribute` 注解。任务来源读 `w7panel.com/job-source`，自定义脚本读 `addon.w7panel.com/custom-hook`。面板升级时迁移 AppGroup、MicroApp 和 WasmPlugin。官方身份和卸载保护独立判断。
+应用列表、网关插件和计划任务通过 `src/utils/appgroup.ts` 读取 `w7panel.com/core-app` 和 `w7panel.com/deny-delete` 标签。旧标签由升级脚本迁移。页面只读取面板标签，扩展数组不参与判断。任务来源读 `w7panel.com/job-source`，自定义脚本读 `addon.w7panel.com/custom-hook`。面板升级时迁移 AppGroup、MicroApp 和 WasmPlugin。系统应用标识与卸载保护独立判断。
 
 面板原生计划任务从当前 AppGroup 的 `metadata.labels` 读取保护开关。`w7panel.com/deny-delete: "true"` 隐藏分组、任务和关联资源的删除操作，并在处理方法中拦截。`w7panel.com/core-app: "true"` 控制系统分组标识、分组配置和任务编辑、执行、启停。镜像管理创建或保存批处理构建组时设置这两个标签。构建列表在当前空间匹配 AppGroup 对象名并兼容旧 Job 的组内名称，仍可按 UID 删除单个构建 Job。
 

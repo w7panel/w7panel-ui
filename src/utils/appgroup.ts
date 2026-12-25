@@ -10,7 +10,7 @@ export const APP_PLUGIN_APPLICATION_TYPE = 'app-plugin';
 export const TRADITION_APPLICATION_TYPE = 'tradition';
 export const SYSTEM_IMAGE_APPLICATION_TYPE = 'system-image';
 export const CLOUD_DESKTOP_APPLICATION_TYPE = 'cloud-desktop';
-export const APPGROUP_DEPENDENCY_LABEL_PREFIX = 'w7panel.com/depends-';
+export const APPGROUP_DEPENDENCY_LABEL_PREFIX = 'w7panel.com/depends.appgroup.';
 
 const DEFAULT_APP_GROUP_NAMESPACE = 'default';
 const DEFAULT_UNINSTALL_POLL_INTERVAL = 1000;
@@ -114,8 +114,7 @@ export async function resolveManualReplicaPatch(client: any, resource: any, repl
 }
 
 export function hasAppGroupAttribute(group: any, name: 'core-app' | 'deny-delete') {
-    const prefix = isBatchGroup(group) ? PANEL_METADATA_PREFIX : ADDON_METADATA_PREFIX;
-    return group?.metadata?.labels?.[prefix + name] === 'true';
+    return group?.metadata?.labels?.[PANEL_METADATA_PREFIX + name] === 'true';
 }
 
 export function getAppGroupApplicationType(appGroup: any) {

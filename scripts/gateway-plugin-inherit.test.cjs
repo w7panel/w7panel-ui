@@ -166,7 +166,7 @@ test('legacy official labels do not block editing or override uninstall protecti
   page.methods.openForm.call(view, row);
   assert.equal(view.form.edit, true);
   assert.match(source, /record\.installed && permission\.includes\('gateway\/plugins\/edit'\)"\s+@click="openForm\(record\)"/);
-  labels['addon.w7panel.com/deny-delete'] = 'true';
+  labels['w7panel.com/deny-delete'] = 'true';
   const protectedRow = page.methods.buildListRow.call(view, resource);
   assert.equal(protectedRow.denyDelete, true);
   let warning;

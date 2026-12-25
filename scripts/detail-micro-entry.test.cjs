@@ -67,7 +67,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
       assert(!url.includes('/appgroups'), `MicroApp initialization requested AppGroup API: ${url}`);
       assert(url.includes('/microapps'), `Unexpected K8s API: ${url}`);
       const selector = new URL(url, 'http://panel.test').searchParams.get('labelSelector') || '';
-      return { data: selector.startsWith('w7panel.com/depends-') ? { items: [] } : { items: [resource] } };
+      return { data: selector.startsWith('w7panel.com/depends.appgroup.') ? { items: [] } : { items: [resource] } };
     },
   };
   const emptyFactory = () => ({});
@@ -284,7 +284,7 @@ test('cluster Helm detail reads the namespace label and uses the full group name
   const microRequests = requests.filter(url => url.startsWith(base)).map(decodeURIComponent);
   assert.deepEqual(microRequests.sort(), [
     base + '?labelSelector=w7panel.com/group-name in (' + groupName + ')',
-    base + '?labelSelector=w7panel.com/depends-' + groupName + '=true',
+    base + '?labelSelector=w7panel.com/depends.appgroup.' + groupName + '=true',
   ].sort());
   assert.deepEqual(requests.filter(url => url.includes('/appgroups/')), [groupPath]);
   assert.equal(ctx.$route.params.group, groupName);
@@ -644,7 +644,7 @@ test('borrowed menus use an explicit namespace for runtime requests and retain s
     assert(scoped.some(request => request.url === url && request.namespace === 'default'), `${url} must use the target namespace`);
   }
   assert.equal(licenseScopes.at(-1).namespace, 'default');
-  assert(dependencies.some(url => decodeURIComponent(url).includes('w7panel.com/depends-w7panel-seller=true')));
+  assert(dependencies.some(url => decodeURIComponent(url).includes('w7panel.com/depends.appgroup.w7panel-seller=true')));
   await childNavigation(starts[0])('#/artifact-config/details?filter=a%2Fb%26c');
   assert.equal(ctx.$route.query.do, 'app:w7panel-seller?namespace=default#/artifact-config/details?filter=a%2Fb%26c');
   assert.equal(ctx.$route.query.namespace, 'tenant-a');
@@ -1882,7 +1882,7 @@ test('only labeled MicroApps match a full group name, without a same-name GET', 
     const client = {async get(url) {
       requests.push(url);
       const selector = new URL(url, 'http://panel.test').searchParams.get('labelSelector');
-      return {data:{items:selector?.includes('depends-') ? [item] : resources}};
+      return {data:{items:selector?.includes('depends.appgroup.') ? [item] : resources}};
     }};
     const result = () => loadVisibleAppGroupContext(client, namespace, 'shop.v2');
     const ungrouped = await result();
@@ -1955,4 +1955,22 @@ test('a stale top menu cannot redirect to a different group or duplicate a real 
   const shared = harness({routeName:'topapp-micro', resource:current, targets:{'shop-root':current}});
   shared.ctx.appStore.topApps = ctx.appStore.topApps;
   assert.equal((await shared.ctx.loadTopMicroApps('team.shop-root')).items.length, 1);
+});
+
+test('dependency queries use the full name only when it fits a label key', async () => {
+  const {load} = harness();
+  const {loadVisibleAppGroupContext} = load(path.join(root, 'src/utils/appgroup-microapps.ts'));
+  const limit = 'team.' + 'x'.repeat(41);
+  for (const name of [limit, limit + 'x']) {
+    const selectors = [];
+    const client = {async get(url) {
+      assert(url.includes('/microapps'));
+      selectors.push(new URL(url, 'http://panel.test').searchParams.get('labelSelector'));
+      return {data:{items:[]}};
+    }};
+    await loadVisibleAppGroupContext(client, 'team', name);
+    const expected = ['w7panel.com/group-name in (' + name + ')'];
+    if (name === limit) expected.push('w7panel.com/depends.appgroup.' + name + '=true');
+    assert.deepEqual(selectors.sort(), expected.sort());
+  }
 });

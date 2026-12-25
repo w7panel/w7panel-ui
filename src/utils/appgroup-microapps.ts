@@ -66,7 +66,8 @@ async function loadAppGroupMicroAppContext(
   const selector = `${APPGROUP_DEPENDENCY_LABEL_PREFIX}${appGroupName}=true`;
   const [ownResources, dependentResponse] = await Promise.all([
     loadResourcesByGroupNames(k8sClient, microAppApi, [appGroupName]),
-    appGroupName.length > 55 ? null : k8sClient.get(
+    // Kubernetes allows 63 characters after "/", including "depends.appgroup.".
+    appGroupName.length > 46 ? null : k8sClient.get(
       resourceListWithLabelSelector(microAppApi, selector),
       { noAlert: true },
     ).catch(()=>null),
