@@ -75,7 +75,7 @@ test('memory uses GB starting at 1024 MB for binary quantities and raw chart byt
     }
     assert.equal(quantity('1G'), 1e9);
     assert.equal(quantity('2e3'), 2000);
-    assert.equal(formatResource('memory', quantity('unknown')), '—');
+    assert.equal(formatResource('memory', quantity('unknown')), '-');
     assert.equal(formatResource('cpu', quantity('250m')), '0.25 核');
 });
 
@@ -1378,7 +1378,7 @@ test('per-replica limits collapse only the two unrestricted values', async () =>
     assert.equal(ctx.limitsText({app}), '0.5C/2Gi * 2 = 1C/4Gi');
     delete limits.cpu;
     assert.equal(ctx.limitsText({app}), '不限制/2Gi * 2 = 不限制/4Gi');
-    assert.equal(ctx.limitsText({app:null}), '—');
+    assert.equal(ctx.limitsText({app:null}), '-');
 });
 
 test('overview loads and edits the cluster group, keeps the release namespace and opens remote workloads', async () => {
@@ -1476,7 +1476,7 @@ test('read-only overview ignores conflicting and additional Install quotas', asy
     await ctx.load();
     assert.equal(ctx.canEditQuota, false);
     assert.deepEqual(ctx.quotaSummary.map(q => [q.name, formatResource(q.key, q.total)]), [
-        ['CPU','4 核'], ['内存','8 GB'], ['带宽','100 Mbps'], ['系统盘','—'], ['并发数','—'],
+        ['CPU','4 核'], ['内存','8 GB'], ['带宽','100 Mbps'], ['系统盘','-'], ['并发数','-'],
     ]);
     assert.equal(ctx.quotas[0].total, 4);
     assert.equal(ctx.quotas[0].used, 0.8);

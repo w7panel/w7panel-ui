@@ -212,10 +212,10 @@
             const same = ['egress-bandwidth', 'ingress-bandwidth'].every(k => keys.includes(k) && quantity(resources?.[k]) === quantity(value));
             if (same && key === 'ingress-bandwidth') continue;
             const direction = same ? '' : key === 'egress-bandwidth' ? '上行' : '下行';
-            result.push(direction + (value == null ? '—' : quantity(value) / 1e6 + 'Mbps'));
-          } else if (key === 'cpu') result.push(value == null ? '—' : quantity(value) + '核');
-          else if (key === 'pods') result.push(value == null ? '—' : quantity(value) + '个');
-          else result.push((order.includes(key) ? '' : key + ' ') + (value ?? '—'));
+            result.push(direction + (value == null ? '-' : quantity(value) / 1e6 + 'Mbps'));
+          } else if (key === 'cpu') result.push(value == null ? '-' : quantity(value) + '核');
+          else if (key === 'pods') result.push(value == null ? '-' : quantity(value) + '个');
+          else result.push((order.includes(key) ? '' : key + ' ') + (value ?? '-'));
         }
         return result.join('/');
       },
@@ -225,10 +225,10 @@
           name:
             name === 'egress-bandwidth' ? '上行带宽' : quotaFields.find((field) => field.key === name)?.label ||
             (name === 'ingress-bandwidth' ? '下行带宽' : name),
-          limit: limits.resources?.[name] ?? '—',
+          limit: limits.resources?.[name] ?? '-',
           allocated: group?.status?.scheduling?.resources?.allocated?.[name] ?? '0',
-          used: group?.status?.scheduling?.resources?.used?.[name] ?? '—',
-          remaining: group?.status?.scheduling?.resources?.remaining?.[name] ?? '—',
+          used: group?.status?.scheduling?.resources?.used?.[name] ?? '-',
+          remaining: group?.status?.scheduling?.resources?.remaining?.[name] ?? '-',
           pending: group?.status?.scheduling?.resources?.pending?.[name] ?? '0',
         }));
       },

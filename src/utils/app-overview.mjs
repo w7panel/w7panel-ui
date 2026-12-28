@@ -29,7 +29,7 @@ export function displayUnit(key, value) {
 }
 
 export function formatResource(key, value) {
-    if (!Number.isFinite(value)) return '—';
+    if (!Number.isFinite(value)) return '-';
     const [unit, factor] = displayUnit(key, value);
     const number = value / factor;
     const text = number > 0 && number < 0.001 ? '<0.001' : Number(number.toFixed(3));
@@ -154,10 +154,10 @@ export function quotaUsage(group, summary = quotaSummary(group)) {
 }
 
 export function workloadLimitsText({ app, targetReplicas }) {
-    if (!app) return '—';
+    if (!app) return '-';
     const cpu = perPod(app, 'cpu');
     const memory = perPod(app, 'memory');
-    if (!Number.isFinite(cpu) || !Number.isFinite(memory)) return '—';
+    if (!Number.isFinite(cpu) || !Number.isFinite(memory)) return '-';
     if (!cpu && !memory) return '不限制';
     const compact = (value, unit) => Number(value.toPrecision(8)) + unit;
     const pair = count => {

@@ -6,14 +6,14 @@
                 <div v-else class="app-icon fallback-icon" aria-label="默认应用图标"><icon-apps /></div>
                 <div class="info-body">
                     <header>
-                        <h3>{{ info.应用名称 || '—' }}</h3>
+                        <h3>{{ info.应用名称 || '-' }}</h3>
                         <span v-if="info.当前版本" class="muted">{{ info.当前版本 }}</span>
                         <a-button v-if="editable && appGroup" type="text" size="small" aria-label="编辑应用名称" @click="openInfo">
                             <template #icon><icon-edit /></template>编辑
                         </a-button>
                         <a-badge :status="statusColor(groupStatus)" :text="groupStatus" />
                     </header>
-                    <a-typography-text class="description" :ellipsis="{ rows: 2, showTooltip: true }">{{ info.应用描述 || '—' }}</a-typography-text>
+                    <a-typography-text class="description" :ellipsis="{ rows: 2, showTooltip: true }">{{ info.应用描述 || '-' }}</a-typography-text>
                 </div>
                 <div class="quota-card">
                     <header>
@@ -30,7 +30,7 @@
                                 :style="{ width: Math.min(100, (item.ratio || 0) * 100) + '%' }"></div>
                             <span>{{ displayQuota(item.key, item.used) }}</span>
                         </div>
-                        <span>{{ !appGroup ? '—' : item.total == null ? '不限制' : '总额 ' + displayQuota(item.key, item.total) }}</span>
+                        <span>{{ !appGroup ? '-' : item.total == null ? '不限制' : '总额 ' + displayQuota(item.key, item.total) }}</span>
                     </div>
                 </div>
             </section>
@@ -45,9 +45,9 @@
                                 <template #label><span class="config-label">{{ field.title }}</span></template>
                                 <div class="config-field">
                                     <div class="config-input">
-                                        <a-textarea v-if="field.multiline" :model-value="field.value || '—'"
+                                        <a-textarea v-if="field.multiline" :model-value="field.value || '-'"
                                             :textarea-attrs="{ readonly: true, 'aria-label': field.title }" :auto-size="{ minRows: 2, maxRows: 20 }" />
-                                        <a-input v-else readonly :model-value="field.value || '—'" :input-attrs="{ 'aria-label': field.title }" />
+                                        <a-input v-else readonly :model-value="field.value || '-'" :input-attrs="{ 'aria-label': field.title }" />
                                         <span v-if="field.unit">{{ field.unit }}</span>
                                         <a-button v-if="field.copyValue" type="text" size="small" title="点击复制"
                                             :aria-label="'复制' + field.title" @click="copyConfig(field.copyValue)">

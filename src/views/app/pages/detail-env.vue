@@ -10,7 +10,7 @@
                         <template #content>{{ row.description }}</template>
                     </a-popover>
                 </dt>
-                <dd>{{ row.value || '—' }}</dd>
+                <dd>{{ row.value || '-' }}</dd>
             </template>
         </dl>
     </section>

@@ -79,7 +79,7 @@ function displayGi({ digits, scale }) {
 
 function displayPair(key, raw, current) {
   const values = [raw, current]
-  const fallback = values.map(value => value === '' ? '—' : value ?? '—')
+  const fallback = values.map(value => value === '' ? '-' : value ?? '-')
   if (key === 'cpu') {
     return values.map((value, index) => {
       const milli = cpuMilli(value)

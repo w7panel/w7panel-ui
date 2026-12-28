@@ -144,7 +144,7 @@ export function resourceError(form) {
 export function resourceSummary(form) {
     return resourceRows(form).map(row => {
         const unit = resourceUnitLabel(form[row.key + 'Dw']);
-        const values = row.pair.map(key => form[key] === '' ? '—' : form[key] + ' ' + unit);
+        const values = row.pair.map(key => form[key] === '' ? '-' : form[key] + ' ' + unit);
         const text = values[0] === values.at(-1) ? values[0]
             : values.map((value, i) => row.labels[i] + ' ' + value).join(' / ');
         return { label: row.label, text };
