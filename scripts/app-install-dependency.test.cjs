@@ -31,6 +31,21 @@ test('已安装依赖按占位符填充，支持用户名密码、组合模板�
   assert.equal(ctx.request.releaseName,undefined);
   assert.deepEqual(params.map(p=>p.value),['root','test-password','mysql://mysql.test:0','false','%MISSING%','plain','%mysql_root_username%','mysql.test','keep']);
 });
+test('未指定实例的 Redis 依赖同时回填内网地址、端口和 Helm 密码',async()=>{
+  const host='w7-redis-abc.default.svc.cluster.local';
+  const ctx=harness({HOST:host,PORT:'6379',REDIS_PASSWORD:'from-helm'});
+  const params=[
+    {name:'REDIS_HOST',values_text:'%HOST%'},
+    {name:'REDIS_PORT',values_text:'%PORT%'},
+    {name:'REDIS_PASSWORD',values_text:'%REDIS_PASSWORD%'},
+  ].map(param=>({...param,module_name:'w7_redis',value:param.values_text}));
+  ctx.form.forms[0].startParams=params;
+  const result=await ctx.testRely({identifie:'w7_redis'});
+  assert.equal(ctx.request.groupName,'');
+  assert.equal(ctx.request.namespace,'default');
+  assert.equal(result.installed,true);
+  assert.deepEqual(params.map(p=>p.value),[host,'6379','from-helm']);
+});
 test('未声明占位符时按同名参数读取，并保留 PVC 同步',()=>{
   const ctx=harness({});
   const params=[{name:'API_URL',module_name:'api',values_text:''},{name:'PVC_NAME',module_name:'api',values_text:'ignored'}];

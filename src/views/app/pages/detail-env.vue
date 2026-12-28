@@ -10,7 +10,10 @@
                         <template #content>{{ row.description }}</template>
                     </a-popover>
                 </dt>
-                <dd>{{ row.value || '-' }}</dd>
+                <dd>
+                    <config-value v-if="row.readSecret" :field="row" inline />
+                    <template v-else>{{ row.value || '-' }}</template>
+                </dd>
             </template>
         </dl>
     </section>
@@ -18,8 +21,9 @@
 
 <script setup>
 import { ref, watch } from 'vue';
-import { k8sproxy } from '@/utils/api';
-import { detailInstallRows, loadAppInstallation } from '@/utils/app-overview.mjs';
+import { k8sproxy, panelApi } from '@/utils/api';
+import { loadDetailInstallRows, loadAppInstallation } from '@/utils/app-overview.mjs';
+import ConfigValue from './config-value.vue';
 
 const props = defineProps(['data', 'group', 'canEdit']);
 const rows = ref([]);
@@ -29,7 +33,9 @@ watch([() => props.data, () => props.group], async ([app, group], _, onCleanup) 
     let stale = false;
     onCleanup(() => { stale = true; });
     const installation = await loadAppInstallation(k8sproxy, group, props.canEdit);
-    if (!stale) rows.value = detailInstallRows(app, { group, installOptions: installation?.installOptions });
+    if (stale) return;
+    const fields = await loadDetailInstallRows(app, { group, installOptions: installation?.installOptions, panel: panelApi });
+    if (!stale) rows.value = fields;
 }, { immediate: true });
 </script>
 

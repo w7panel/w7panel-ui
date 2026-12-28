@@ -591,7 +591,7 @@
         <domain-strategy ref="domainstrategy" :namespace="namespaceActive" :show="strategy.show" :data="strategy.data" :hideRewrite="true" @submit="strategy.submit" @refresh="getList()" @cancel="strategy.show=false;"></domain-strategy>
         <gateway-plugin-config :show="pluginConfig.show" :plugin="pluginConfig.plugin" :microapp="pluginConfig.microapp" :ingress="pluginConfig.ingress" scope="rule" @close="pluginConfig.show=false" />
         <!-- 证书 -->
-        <domain-cert ref="domainCert" :data-list="dataList" :domain-list="list" @success="getList(patchApp)"></domain-cert>
+        <domain-cert ref="domainCert" :data-list="dataList" :domain-list="list" @success="getList(refreshAfterRoutesChanged)"></domain-cert>
         <!-- 灰度发布 -->
         <domain-gray-release
             ref="grayrelease"
@@ -866,7 +866,7 @@ export default {
             return suffix ? `${domain}.${suffix}` : domain;
         },
         appDefaultDomain(){
-            return getAppGroupAnnotation(this.groupData, 'default-domain');
+            return this.groupData?.status?.summary?.defaultDomain;
         },
         hasAppOptions(){
             if(this.inRvproxy){
@@ -1307,9 +1307,7 @@ export default {
             this.ingressDomains = domains;
             this.formcard.show = false;
             this.$message.success('操作成功');
-            this.getList(this.patchApp);
-            this.refreshGroup();
-            this.$emit('refresh');
+            this.getList(this.refreshAfterRoutesChanged);
         },
         refreshGroup(isCurrent){
             if(this.inRvproxy){return;}
@@ -1785,29 +1783,10 @@ export default {
             });
             return list;
         },
-        // 修改 w7panel.com/domains
-        patchApp(){
-            if(this.inRvproxy){return}
-            let arr = [];
-            this.list.map(i=>{
-                i.part.map(p=>{
-                    arr.push(i.fullDomain + (p.path=="/"?'':p.path))
-                })
-            })
-            arr = JSON.stringify(arr);
-            if(getAppGroupAnnotation(this.groupData, 'domains') == arr){
-                this.refreshGroup();
-                return;
-            }
-            
-            k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName), {
-                metadata: { annotations: {'w7panel.com/domains': arr} }
-            }, {
-                headers: {'Content-Type': 'application/merge-patch+json'}
-            }).then(()=>{
-                this.$emit('refresh');
-                this.refreshGroup();
-            });
+        refreshAfterRoutesChanged(){
+            if(this.inRvproxy) return;
+            this.$emit('refresh');
+            this.refreshGroup();
         },
         delPath(part,noMessage){
             if(this.ingressDeleteDenied(part.name)){
@@ -1818,7 +1797,7 @@ export default {
                 if(!res?.data){return}
                 if(!noMessage){
                     this.$message.success('删除成功');
-                    this.getList(this.patchApp);
+                    this.getList(this.refreshAfterRoutesChanged);
                 }
             })
         },
@@ -2028,9 +2007,7 @@ export default {
                             let domain = (this.domainForm.auto_ssl?'https://':'http://') + fullDomain;
                             try{
                                 await k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName), {
-                                    metadata: {
-                                        annotations: { 'w7panel.com/default-domain': domain }
-                                    }
+                                    status: { summary: { defaultDomain: domain } }
                                 },{
                                     headers: {'Content-Type': 'application/merge-patch+json'}
                                 })
@@ -2043,7 +2020,7 @@ export default {
                         this.domainForm.show = false;
                         if(!eve.noMessage){
                             if(resolved) this.$message.success("修改成功");
-                            this.getList(this.patchApp);
+                            this.getList(this.refreshAfterRoutesChanged);
                         }
                         if(this.inRvproxy){return res;}
                         // 修改 ingressDomains
@@ -2169,7 +2146,7 @@ export default {
                         const resolved = await ensureWildcardResolution(fullDomain, this.namespaceActive, this.domainForm.dnsProfileId, this.domainForm.autoResolve);
                         this.domainForm.show = false;
                         if(!eve.noMessage){
-                            this.getList(this.patchApp);
+                            this.getList(this.refreshAfterRoutesChanged);
                             if(resolved) this.$message.success("创建成功");
                         }
                         return res;
@@ -2341,7 +2318,7 @@ export default {
                 this.domain.show = false;
                 if(!eve.noMessage){
                     this.$message.success(this.domain.is_create ? '创建成功' : '修改成功');
-                    this.getList(this.patchApp);
+                    this.getList(this.refreshAfterRoutesChanged);
                 }
                 return res;
             });
@@ -2434,7 +2411,7 @@ export default {
                 // 删除group w7panel.com/ingress-domains
                 let find = this.ingressDomains.find(i=>i.ing_name==row.name);
                 if(!find){
-                    if(!opt?.noMessage){this.getList(this.patchApp);}
+                    if(!opt?.noMessage){this.getList(this.refreshAfterRoutesChanged);}
                     return;
                 }
 
@@ -2445,7 +2422,7 @@ export default {
                     {headers: {'Content-Type': 'application/merge-patch+json'}}
                 ).then(res=>{
                     if(!opt?.noMessage){
-                        this.getList(this.patchApp);
+                        this.getList(this.refreshAfterRoutesChanged);
                     }
                 });
             })

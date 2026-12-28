@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    batchPatch, collectResources, readInstall, loadAppInstallation, detailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
-    quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
+    batchPatch, collectResources, readInstall, loadAppInstallation, detailInstallRows, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
+    observeGroupUsage, quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
 
@@ -120,11 +120,11 @@ test('namespace-aware manifest, status and live services merge without duplicate
 test('per-pod and scheduler totals include init containers, replicas and independent bandwidth', async () => {
     const { app, row, group } = fixture();
     app.spec.template.spec.initContainers = [{ resources: { limits: { memory: '512Mi' } } }];
-    group.status = { scheduling: { resources: { allocated: { memory: '5Gi', cpu: '3000m' } } } };
+    group.status = { scheduling: { resources: { allocated: { memory: '5Gi', cpu: '3000m' }, used: { memory: '12Gi' } } } };
     group.spec.scheduling.resourceLimits.resources['ingress-bandwidth'] = '60M';
     const quotas = quotaRows(group, [row]);
     const mem = quotas.find(f => f.key === 'memory');
-    assert.equal(mem.used, quantity('5Gi'));
+    assert.equal(mem.allocated, quantity('5Gi'));
     assert.equal(mem.computed, quantity('4Gi'));
     assert.equal(perPod(app, 'cpu'), 1);
     assert.equal(quotas.filter(f => f.key.includes('bandwidth')).length, 2);
@@ -384,7 +384,7 @@ test('stopped workloads preview pod limits using the saved replica count', async
     const {config,client} = await resourceEditor(row, group);
     const fields = config.fields;
     const memory = fields.find(f => f.key === 'memory');
-    assert.equal(memory.used, 0);
+    assert.equal(memory.allocated, 0);
     assert.equal(previewResource(memory, row).after, quantity('6Gi'));
     memory.value = '2.5';
     await assert.rejects(saveInstallConfig(client, config), { message: '内存：超额' });
@@ -455,6 +455,85 @@ test('workload detail selects the matching Install module and does not mix in st
         ['端口','9090','9090'], ['KEY','引用值',''], ['PASSWORD','••••••',''], ['COUNT','0','0'], ['EMPTY','',''],
     ]);
     assert.doesNotMatch(JSON.stringify(rows), /sensitive|reference|not-a-param|hidden/);
+    assert.equal(rows[2].readSecret(), 'sensitive');
+    assert.equal(rows[1].readSecret, undefined);
+});
+
+test('only placeholders fall back to the deployed value and copying uses the resolved result', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'SITE', module_name:'db', values_text:'db.team.svc.cluster.local'},
+        {name:'URL', module_name:'db', values_text:'mysql://%HOST%:%PORT%'},
+        {name:'AUTH', module_name:'db', type:'password', values_text:'%PASSWORD%'},
+    ]);
+    app.spec.template.spec.containers[0].env = [
+        {name:'URL',value:'mysql://db.team.svc.cluster.local:3306'}, {name:'AUTH',value:'actual-secret'},
+        {name:'EMPTY',value:'old'}, {name:'SAVED',value:'old'},
+    ];
+    installOptions[1].envkv = [
+        {name:'SITE',value:'%HOST%'}, {name:'URL',value:'mysql://%HOST%:%PORT%'},
+        {name:'AUTH',value:'%PASSWORD%'}, {name:'EMPTY'}, {name:'SAVED',value:'current'},
+    ];
+    for (const includeDefaults of [true, false]) {
+        const rows = await loadDetailInstallRows(app,{group,installOptions,includeDefaults});
+        assert.deepEqual(rows.map(r=>r.value), ['db.team.svc.cluster.local','mysql://db.team.svc.cluster.local:3306','••••••','','current']);
+        assert.equal(rows[1].copyValue,rows[1].value);
+        assert.equal(rows[2].readSecret(),'actual-secret');
+        assert.doesNotMatch(JSON.stringify(rows),/actual-secret|%HOST%/);
+    }
+});
+
+test('overview resolves external dependencies once per binding and refreshes without keeping stale values', async () => {
+    const {ctx, app, group, panelApi} = await overviewFixture();
+    group.spec.dependencies = [{identifie:'w7-mysql', namespace:'database', name:'database.primary'}];
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'HOSTNAME', values_text:'%HOST%'}, {name:'URL', values_text:'mysql://%HOST%:%PORT%/test'},
+        {name:'DB_PASSWORD', values_text:'%PASSWORD%'}, {name:'FLAG',values_text:'%ENABLED%'},
+        {name:'MISSING',values_text:'%HOST%:%UNKNOWN%'},
+    ].map(field => ({...field,module_name:'w7_mysql'})));
+    const get = panelApi.get;
+    const calls = [];
+    panelApi.get = async (url, options) => {
+        if (url !== '/zpk/out-depends/env') return get(url,options);
+        calls.push(options.params);
+        if (calls.length > 1) throw new Error('unavailable');
+        return {data:{installed:true,envs:{HOST:'mysql.db', PORT:0, PASSWORD:'actual-secret', ENABLED:false}}};
+    };
+    await ctx.load();
+    assert.deepEqual(calls,[{identifie:'w7-mysql',namespace:'database',groupName:'database.primary'}]);
+    const rows = ctx.activeConfig.fields;
+    assert.deepEqual(rows.map(r=>r.copyValue),['mysql.db','mysql://mysql.db:0/test','','false','']);
+    assert.equal(rows[2].readSecret(),'actual-secret');
+    assert.doesNotMatch(JSON.stringify(rows),/actual-secret|%HOST%|%UNKNOWN%/);
+    await ctx.load();
+    assert.equal(calls.length,2);
+    assert.ok(ctx.activeConfig.fields.every(r=> !r.value && !r.copyValue && !r.readSecret));
+});
+
+test('internal module placeholders never borrow another release, hidden fields or Secret references', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    const source = installOptions[0];
+    source.envkv = [{name:'HOST',value:'db.internal'}, {name:'PORT',value:'3306'}];
+    installOptions[1].envkv = [{name:'URL',value:'%HOST%:%PORT%'},{name:'KEY',value:'%HOST%'},{name:'PRIVATE',value:'%HOST%'}];
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'URL',module_name:'Seller'}, {name:'KEY',module_name:'other'}, {name:'PRIVATE',module_name:'other',hidden:true},
+    ]);
+    const fields = () => loadDetailInstallRows(app,{group,installOptions});
+    assert.deepEqual((await fields()).map(r=>[r.value,r.copyValue]),[['db.internal:3306','db.internal:3306'],['引用值','']]);
+    source.envkv = [];
+    group.spec.suffix = 'abc';
+    group.status = {runtime:{items:[{kind:'Deployment',name:'seller-abc',namespace:'worker'}]}};
+    const calls = [];
+    const panel = {async get(path, {params}) {
+        calls.push([path,params]);
+        return {data:{installed:true,envs:{HOST:'seller-abc.worker.svc.example',PORT:'5432'}}};
+    }};
+    const rows = await loadDetailInstallRows(app,{group,installOptions,panel});
+    assert.equal(rows[0].value,'seller-abc.worker.svc.example:5432');
+    assert.deepEqual(calls,[['/zpk/last-version/env',{name:'seller-abc',namespace:'worker',groupName:'team.store'}]]);
+    installOptions.push({...source});
+    assert.equal((await loadDetailInstallRows(app,{group,installOptions,panel}))[0].value,'');
+    assert.equal(calls.length,1);
 });
 
 test('Install without a workload annotation still supplies its saved startup, domain and storage values', async () => {
@@ -527,6 +606,8 @@ test('workload detail shows only declared environment values and masks secrets',
         ['端口','80'], ['KEY','引用值'], ['API_KEY','••••••'], ['AUTH','••••••'], ['超时','0 秒'],
     ]);
     assert.ok(!JSON.stringify(rows).includes('private-value'));
+    assert.equal(rows[2].readSecret(), 'private-value');
+    assert.equal(rows[3].readSecret(), 'private-value');
 });
 
 function batchFixture() {
@@ -1479,7 +1560,7 @@ test('read-only overview ignores conflicting and additional Install quotas', asy
         ['CPU','4 核'], ['内存','8 GB'], ['带宽','100 Mbps'], ['系统盘','-'], ['并发数','-'],
     ]);
     assert.equal(ctx.quotas[0].total, 4);
-    assert.equal(ctx.quotas[0].used, 0.8);
+    assert.equal(ctx.quotas[0].allocated, 0.8);
     assert.equal(reads, 1);
 });
 
@@ -1598,7 +1679,23 @@ test('overview shares one verified Install read with lifecycle and clears stale 
     assert.deepEqual(ctx.activeConfig.fields,[]);
 });
 
-test('overview configuration is read-only, tabbed by workload, and only copies non-sensitive values', async () => {
+test('overview leaves unconfigured fields blank even when startup parameters declare defaults', async () => {
+    const {ctx, app} = await overviewFixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'global.REGISTRY_NATIVE_PASSWORD', values_text:'default-password'},
+        {name:'global.WEBHOOK_TOKEN', value:'default-token'},
+        {name:'NOTE', type:'textarea', values_text:'example'},
+        {name:'TIMEOUT', unit:'秒', values_text:'30'},
+    ]);
+    app.spec.template.spec.containers[0].env = [{name:'TIMEOUT', value:'0'}];
+    await ctx.load();
+    assert.deepEqual(ctx.activeConfig.fields.map(f => [f.title, f.value, f.copyValue, f.unit]), [
+        ['global.REGISTRY_NATIVE_PASSWORD','','',''], ['global.WEBHOOK_TOKEN','','',''],
+        ['NOTE','','',''], ['TIMEOUT','0','0','秒'],
+    ]);
+});
+
+test('overview configuration is read-only, tabbed by workload, and keeps passwords masked by default', async () => {
     const {ctx, app} = await overviewFixture();
     app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
         {name:'TIME', title:'超时', unit:'秒', description:'请求超时时间'}, {name:'PASSWORD'}, {name:'KEY'}, {name:'PRIVATE',hidden:true},
@@ -1615,13 +1712,67 @@ test('overview configuration is read-only, tabbed by workload, and only copies n
         ['超时','0','秒','0',false], ['PASSWORD','••••••','','',false], ['KEY','引用值','','',false],
         ['NOTE','text','','text',true], ['LINES','a\nb','','a\nb',true],
     ]);
-    let copied;
-    ctx.copy = value => { copied = value; };
-    await ctx.copyConfig(ctx.activeConfig.fields[0].copyValue);
-    assert.equal(copied, '0');
+    assert.equal(ctx.activeConfig.fields[1].readSecret(), 'sensitive');
+    assert.equal(ctx.activeConfig.fields[2].readSecret, undefined);
     ctx.resources.push({id:'b',isApp:true,name:'b',app:{metadata:{}}});
     ctx.configId = 'b';
     assert.deepEqual(ctx.activeConfig.fields, []);
+});
+
+test('configuration controls copy raw values independently of visibility and hide passwords on replacement', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { parse, compileScript } = await import('vue/compiler-sfc');
+    const { default: ts } = await import('typescript');
+    const vue = await import('vue');
+    const file = new URL('../src/views/app/pages/config-value.vue', import.meta.url);
+    const {descriptor} = parse(readFileSync(file, 'utf8'));
+    const script = compileScript(descriptor, { id:'config-value' });
+    const output = ts.transpileModule(script.content, {compilerOptions:{module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2020}});
+    const copied = [];
+    const deps = {
+        vue, '@vueuse/core':{useClipboard:()=>({copy:value=>copied.push(value)})},
+        '@arco-design/web-vue':{Message:{success(){}, error:assert.fail}},
+    };
+    const mod = {};
+    new Function('require','exports',output.outputText)(id=>deps[id],mod);
+    const {app} = fixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'AUTH',type:'password'}, {name:'TOKEN'}, {name:'PASSWORD',values_text:'default'},
+        {name:'KEY'}, {name:'COUNT',unit:'秒'},
+    ]);
+    app.spec.template.spec.containers[0].env = [
+        {name:'AUTH',value:'first'}, {name:'TOKEN',value:'second'}, {name:'KEY',valueFrom:{secretKeyRef:{}}}, {name:'COUNT',value:'0'},
+    ];
+    const fields = detailInstallRows(app);
+    const props = vue.reactive({field:fields[0]});
+    const controls = mod.default.setup(props, {expose(){}});
+    assert.equal(controls.displayValue.value, '••••••');
+    await controls.copyConfig();
+    assert.equal(controls.displayValue.value, '••••••');
+    controls.masked.value = false;
+    assert.equal(controls.displayValue.value, 'first');
+    controls.masked.value = true;
+    assert.equal(controls.displayValue.value, '••••••');
+    controls.masked.value = false;
+    props.field = fields[1];
+    await vue.nextTick();
+    assert.equal(controls.displayValue.value, '••••••');
+    controls.masked.value = false;
+    await controls.copyConfig();
+    for (const field of fields.slice(2)) {
+        props.field = field;
+        await vue.nextTick();
+        assert.equal(field.readSecret, undefined);
+        await controls.copyConfig();
+    }
+    props.inline = true;
+    props.field = fields[0];
+    await vue.nextTick();
+    assert.equal(controls.canCopy.value, false);
+    controls.masked.value = false;
+    assert.equal(controls.displayValue.value, 'first');
+    await controls.copyConfig();
+    assert.deepEqual(copied, ['first','second','0']);
 });
 
 test('usage bars use actual measurements, separate unequal directions and distinguish zero from missing', async () => {
@@ -1630,6 +1781,8 @@ test('usage bars use actual measurements, separate unequal directions and distin
         cpu:'500m',memory:'0','egress-bandwidth':'150M','ingress-bandwidth':'20M',
     }}};
     await ctx.load();
+    assert.ok(Number.isNaN(ctx.usage[0].used), 'ignore the historical AppGroup sample');
+    ctx.liveUsage = group.status.scheduling.resources.used;
     assert.deepEqual(ctx.usage.map(q => [q.name,q.ratio]), [
         ['CPU',0.125],['内存',0],['上行带宽',1.5],['下行带宽',0.2],['系统盘',null],['并发数',null],
     ]);
@@ -2200,4 +2353,33 @@ test('a replaced workload cannot receive stale Pod edits even without limits', a
     assert.equal(await ctx.savePod(), false);
     assert.match(ctx.editPod.error, /工作负载已变化/);
     assert.deepEqual(patches, []);
+});
+
+test('usage refresh runs only for a visible view and ignores late results after cancellation', async t => {
+    const page = new EventTarget();
+    global.document = page;
+    const calls = [], results = [];
+    const panel = { get(path, options) {
+        return new Promise((resolve,reject) => calls.push({ path, ...options, resolve, reject }));
+    }};
+    const stop = observeGroupUsage(panel, 'team', 'team.app', data => results.push(data), true);
+    t.after(() => { stop(); delete global.document; });
+    assert.equal(calls[0].path, '/namespaces/team/appgroups/team.app/usage');
+    page.hidden = true;
+    page.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls[0].signal.aborted, true);
+    assert.equal(calls.length, 1);
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    calls[1].resolve({ data: {cpu:'200m'} });
+    calls[0].resolve({ data: {cpu:'1'} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(results, [{cpu:'200m'}]);
+    page.dispatchEvent(new Event('visibilitychange'));
+    calls[2].reject(new Error('no metrics'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(results, [{cpu:'200m'}, {}]);
+    stop();
+    page.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls.length, 3);
 });

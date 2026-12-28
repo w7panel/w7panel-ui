@@ -137,10 +137,40 @@ export function quotaSummary(group) {
     });
 }
 
+// 用量只保存在当前视图，不能混入 YAML 编辑或 AppGroup 提交对象。
+export function observeGroupUsage(panel, namespace, name, update, repeat = false) {
+    const path = '/namespaces/' + encodeURIComponent(namespace) + '/appgroups/' + encodeURIComponent(name) + '/usage';
+    let timer, request;
+    function pause() {
+        clearTimeout(timer);
+        request?.abort();
+    }
+    async function refresh() {
+        pause();
+        if (document.hidden) return;
+        request = new AbortController();
+        const { signal } = request;
+        try {
+            const { data } = await panel.get(path, { signal, noAlert: true });
+            if (!signal.aborted) update(data || {});
+        } catch {
+            if (!signal.aborted) update({});
+        } finally {
+            if (repeat && !signal.aborted) timer = setTimeout(refresh, 20000);
+        }
+    }
+    document.addEventListener('visibilitychange', refresh);
+    refresh();
+    return () => {
+        document.removeEventListener('visibilitychange', refresh);
+        pause();
+    };
+}
+
 // 实际用量与准入校验使用的分配量分开，未上报时不将分配量当作实测值。
-export function quotaUsage(group, summary = quotaSummary(group)) {
+export function quotaUsage(group, summary = quotaSummary(group), measured = {}) {
     const resources = group?.status?.scheduling?.resources;
-    const used = key => resources?.used?.[key] ?? (key === 'pods' ? resources?.allocated?.pods : undefined);
+    const used = key => measured[key] ?? (key === 'pods' ? resources?.allocated?.pods : undefined);
     const split = !summary.some(row => row.key === ingress) && (quantity(used(egress)) !== quantity(used(ingress))
         || (used(egress) == null) !== (used(ingress) == null));
     const rows = summary.flatMap(row => split && row.key === egress
@@ -202,7 +232,7 @@ export function podResourcePatch(row, form, quotas) {
         if (value === current) continue;
         if (!(value > 0)) throw new Error('请设置大于 0 的' + quota.name + '限制');
         const after = Math.max(0, quota.computed - current * row.replicas,
-            quota.used - current * admittedReplicas(row)) + value * row.targetReplicas;
+            quota.allocated - current * admittedReplicas(row)) + value * row.targetReplicas;
         if (!Number.isFinite(after)) throw new Error('无法确认资源用量，请刷新后重试');
         if (after > quota.total + 1e-9) throw new Error(quota.name + '将超出配额');
     }
@@ -275,14 +305,14 @@ export async function saveGroupQuotas(client, record, form) {
 
 // Keep workload and scheduling calculations separate for validation on edit and start.
 export function quotaRows(group, apps) {
-    const allocated = group?.status?.scheduling?.resources?.allocated;
-    // 界面合并显示，准入仍要分别核对两个方向的实际占用和配额。
+    const declared = group?.status?.scheduling?.resources?.allocated;
+    // 界面合并显示，准入仍要分别核对两个方向的分配量和配额。
     return configuredLimits(group).map(limit => {
         const { key } = limit;
         const sum = replicas => apps.reduce((n, row) => n + (row.app ? perPod(row.app, key) * replicas(row) : NaN), 0);
         const computed = sum(row => row.replicas);
-        const used = allocated?.[key] != null ? quantity(allocated[key]) : sum(admittedReplicas);
-        return { ...limit, used, computed };
+        const allocated = declared?.[key] != null ? quantity(declared[key]) : sum(admittedReplicas);
+        return { ...limit, allocated, computed };
     });
 }
 
@@ -342,7 +372,7 @@ function resourceAmount(field) {
 
 // Remove all edited workloads from both baselines before adding the new limits.
 function projectedUsage(quota, edits) {
-    let { computed, used } = quota;
+    let { computed, allocated } = quota;
     let requested = 0;
     const counted = new Set();
     for (const { field, row, config } of edits) {
@@ -351,12 +381,12 @@ function projectedUsage(quota, edits) {
         const limits = config ? config.fields.filter(other => other.key === field.key) : [field];
         const current = perPod(row.app, quota.key);
         computed -= current * row.replicas;
-        used -= current * admittedReplicas(row);
+        allocated -= current * admittedReplicas(row);
         // Pod-level CPU and memory replace container limits. GPU keeps init reservations.
         const fixed = quota.key === gpu ? containerTotal(row.app.spec.template.spec.initContainers || [], gpu) : 0;
         requested += limits.reduce((sum, limit) => sum + resourceAmount(limit), fixed) * Math.max(field.replicas, row.targetReplicas);
     }
-    return Math.max(0, computed, used) + requested;
+    return Math.max(0, computed, allocated) + requested;
 }
 
 function resourceProjection(edits) {
@@ -517,32 +547,137 @@ function installedParams(app, group, options, params) {
     return fields;
 }
 
-export function detailInstallRows(app, { group, installOptions, separateUnit = false } = {}) {
+// Consecutive URL escapes (e.g. %E6%95%B0) aren't installation parameters.
+const parameterToken = /%(?![A-Fa-f\d]{2}%[A-Fa-f\d]{2})([a-zA-Z_][\w.-]*)%/;
+const parameterTokens = new RegExp(parameterToken, 'g');
+const secretName = /password|passwd|secret|token|private[_-]?key|api[_-]?key/i;
+
+function hasTemplate(value, moduleName) {
+    return moduleName ? parameterToken.test(value) : /%(HOST|PORT)%/.test(value);
+}
+
+function installFields(app, { group, installOptions, includeDefaults = true }) {
     if (!app?.metadata) return [];
     let params;
     try { params = startParams(app); } catch { params = []; }
     const installed = installedParams(app, group, installOptions, params).filter(param => !param.hidden);
     const env = app.spec?.template?.spec?.containers?.[0]?.env || [];
-    // Fall back per workload, never merge stale environment values into an Install.
     const fields = installed.length ? installed : params.filter(param => !param.hidden);
     return fields.map(param => {
-        const { name, title, description, unit } = param;
+        const { name } = param;
         const source = env.find(item => item.name === name);
-        const entry = source?.valueFrom ? source : installed.length ? param
-            : source ?? { value: param.value ?? param.values_text };
-        const sensitive = param.password || param.type === 'password' || /password|passwd|secret|token|private[_-]?key|api[_-]?key/i.test(name);
-        let value = String(entry?.value ?? '');
-        if (entry?.valueFrom) value = '引用值';
-        else if (value && sensitive) value = '••••••';
-        const copyValue = !sensitive && !entry?.valueFrom && entry?.value != null ? String(entry.value) : '';
-        const displayUnit = copyValue && unit ? String(unit) : '';
-        return {
-            title: title || name, description, copyValue,
-            value: displayUnit && !separateUnit ? value + ' ' + displayUnit : value,
-            unit: separateUnit ? displayUnit : '',
-            multiline: param.type === 'textarea' || /[\r\n]/.test(value),
-        };
+        const sensitive = param.password || param.type === 'password' || secretName.test(name);
+        const entry = source?.valueFrom ? source : installed.length ? param : source;
+        const declared = param.value ?? param.values_text;
+        const template = param.module_name && parameterToken.test(declared);
+        const fallback = !entry && (template || (includeDefaults && !sensitive)) ? declared : '';
+        let raw = String(entry?.value ?? fallback ?? '');
+        // Only templates may fall back to the deployed value. Explicit Install values, including '', win.
+        const pending = !entry?.valueFrom && hasTemplate(raw, param.module_name);
+        const containsSecret = pending && [...raw.matchAll(parameterTokens)].some(([, key]) => secretName.test(key));
+        if (pending) {
+            const definition = params.find(item => item.name === name);
+            const resolved = [source?.value, definition?.value, definition?.values_text]
+                .find(value => value != null && value !== '' && !parameterToken.test(value));
+            if (resolved != null) raw = String(resolved);
+        }
+        return { param, raw, sensitive: sensitive || containsSecret, reference: !!entry?.valueFrom };
     });
+}
+
+function displayInstallRow({ param, raw, sensitive, reference }, separateUnit) {
+    const { name, title, description, unit } = param;
+    if (hasTemplate(raw, param.module_name)) raw = '';
+    // Keep plaintext out of the serialized row and the masked input.
+    const readSecret = sensitive && raw && !reference ? () => raw : undefined;
+    const value = reference ? '引用值' : readSecret ? '••••••' : raw;
+    const copyValue = !sensitive && !reference ? raw : '';
+    const displayUnit = copyValue && unit ? String(unit) : '';
+    return {
+        title: title || name, description, copyValue, readSecret,
+        value: displayUnit && !separateUnit ? value + ' ' + displayUnit : value,
+        unit: separateUnit ? displayUnit : '',
+        multiline: param.type === 'textarea' || /[\r\n]/.test(raw),
+    };
+}
+
+export function detailInstallRows(app, options = {}) {
+    return installFields(app, options).map(field => displayInstallRow(field, options.separateUnit));
+}
+
+// Share lookups within this page load only. A different release can bind the same module elsewhere.
+async function dependencyValues(app, {param, raw}, { group, installOptions, panel, cache }) {
+    const moduleName = param.module_name;
+    const id = normalizeIdentifie(moduleName);
+    if (!id) return;
+    const matches = item => normalizeIdentifie(item?.identifie) === id;
+    const modules = Array.isArray(installOptions) ? installOptions.filter(matches) : [];
+    const namespace = app.metadata.namespace || (group?.metadata && groupNamespace(group));
+    if (modules.length) {
+        // Never look up an internal module as an unrelated external installation.
+        if (modules.length !== 1) return;
+        const [option] = modules;
+        const entries = option.envkv ?? option.envKv;
+        const values = new Map();
+        if (Array.isArray(entries)) {
+            for (const entry of entries) {
+                if (!entry?.name || entry.valueFrom) continue;
+                values.set(entry.name, option.helmValues?.[entry.name] ?? entry.value);
+            }
+        }
+        if (option.pvcname && !values.has('PVC_NAME')) values.set('PVC_NAME', option.pvcname);
+        for (const key of ['HOST', 'PORT']) {
+            if (option.helmValues?.[key] != null) values.set(key, option.helmValues[key]);
+        }
+        const missing = ['HOST', 'PORT'].filter(key => raw.includes('%' + key + '%')
+            && (values.get(key) == null || values.get(key) === '' || parameterToken.test(values.get(key))));
+        if (!missing.length) return values;
+        const suffix = app.metadata.labels?.['w7panel.com/suffix'] || group?.spec?.suffix;
+        const name = suffix && id + '-' + suffix;
+        const workloads = name && group?.status?.runtime?.items?.filter(item => item.name === name);
+        if (workloads?.length === 1 && group.metadata?.name) {
+            const params = { name, namespace: workloads[0].namespace || namespace, groupName: group.metadata.name };
+            const deployed = await installedEnvs(panel, cache, '/zpk/last-version/env', params);
+            for (const key of missing) {
+                if (deployed?.has(key)) values.set(key, deployed.get(key));
+            }
+        }
+        return values;
+    }
+    const dependencies = (group?.spec?.dependencies || []).filter(matches);
+    if (dependencies.length > 1) return;
+    const [binding] = dependencies;
+    return installedEnvs(panel, cache, '/zpk/out-depends/env', {
+        identifie: binding?.identifie || moduleName,
+        groupName: binding?.name || '',
+        namespace: binding?.namespace || namespace,
+    });
+}
+
+function installedEnvs(panel, cache, path, params) {
+    if (!panel || !params.namespace) return;
+    const key = JSON.stringify([path, params]);
+    if (!cache.has(key)) {
+        cache.set(key, panel.get(path, { params, noAlert: true })
+            .then(({data}) => data?.installed ? new Map(Object.entries(data.envs || {})) : null)
+            .catch(() => null));
+    }
+    return cache.get(key);
+}
+
+export async function loadDetailInstallRows(app, options) {
+    const fields = installFields(app, options);
+    const cache = options.cache || new Map();
+    return Promise.all(fields.map(async field => {
+        if (!field.reference && field.param.module_name && parameterToken.test(field.raw)) {
+            const values = await dependencyValues(app, field, { ...options, cache });
+            field.raw = field.raw.replace(parameterTokens, (token, key) => {
+                const value = values?.get(key);
+                return value == null || value === '' ? token : String(value);
+            });
+        }
+        return displayInstallRow(field, options.separateUnit);
+    }));
 }
 
 function configurationRepoUrl(repoUrl) {

@@ -5,7 +5,7 @@ const groupsApi = require('../src/utils/appgroup.ts');
 const resources = require('../src/utils/w7panel-resource.ts');
 const quotaApi = require('../src/utils/resource-quota.mjs');
 const { quantity } = quotaApi;
-const { groupQuotaForm, saveGroupQuotas } = require('../src/utils/app-overview.mjs');
+const { groupQuotaForm, saveGroupQuotas, observeGroupUsage } = require('../src/utils/app-overview.mjs');
 const panelApi = { post: async () => ({ data: [['ce'], ['shi']] }) };
 const resourcesApi = require('../src/utils/workload-resources.mjs');
 
@@ -21,7 +21,7 @@ const api = {
   put: async (path, group) => { requestPath = path; saved = group; },
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaModal', 'panelApi', 'groupQuotaForm', 'saveGroupQuotas', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, panelApi, groupQuotaForm, saveGroupQuotas, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaModal', 'panelApi', 'observeGroupUsage', 'groupQuotaForm', 'saveGroupQuotas', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, panelApi, observeGroupUsage, groupQuotaForm, saveGroupQuotas, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];
@@ -280,12 +280,27 @@ test('Helm tasks use the same namespace, explicit group and installation marker 
   assert.equal(groupsApi.getSchedulingGroup({ ...items[1], spec: job.spec }, 'default', 'Job'), '');
 });
 
-test('group page shows measured usage, allocation and remaining quota', () => {
+test('group page loads usage only when the popover opens', async t => {
   const { model } = pageModel();
   const current = group({ resourceLimits: { coveredResources: ['cpu'], resources: { cpu: '1' } } });
   current.status = { scheduling: { resources: { allocated: { cpu: '500m' }, used: { cpu: '250m' }, remaining: { cpu: '500m' } } } };
+  global.document = new EventTarget();
+  t.after(() => { model.stopUsage?.(); delete global.document; delete panelApi.get; });
+  let calls = 0;
+  panelApi.get = async path => {
+    calls++;
+    assert.equal(path, '/namespaces/default/appgroups/batch/usage');
+    return {data: {cpu:'350m'}};
+  };
+  assert.equal(model.quotaRows(current)[0].used, '-');
+  assert.equal(calls, 0);
+  model.showUsage(current, true);
+  await new Promise(resolve => setImmediate(resolve));
   const [cpu] = model.quotaRows(current);
-  assert.equal(cpu.used, '250m');
+  assert.equal(calls, 1);
+  model.showUsage(current, false);
+  assert.equal(current.status.scheduling.resources.used.cpu, '250m');
+  assert.equal(cpu.used, '350m');
   assert.equal(cpu.allocated, '500m');
   assert.equal(cpu.remaining, '500m');
 });
