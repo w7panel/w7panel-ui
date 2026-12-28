@@ -206,7 +206,7 @@ bash compress-ui-test.sh all
 
 ### 应用组访问地址
 
-应用列表与安装页读取 AppGroup 的 `status.summary.domains` 和 `status.summary.defaultDomain`。修改默认域名时，域名页只更新摘要里的默认地址，继续同步首个工作负载首容器的 `DOMAIN_URL`。回归使用 `node --test scripts/appgroup-metadata.test.mjs scripts/app-install-addon-status.test.cjs scripts/ingress-domain-policy.test.cjs`。
+应用列表与安装页读取 AppGroup 的 `status.network.domains` 和 `status.network.defaultDomain`。修改默认域名时，域名页只更新网络状态里的默认地址，继续同步首个工作负载首容器的 `DOMAIN_URL`。回归使用 `node --test scripts/appgroup-metadata.test.mjs scripts/app-install-addon-status.test.cjs scripts/ingress-domain-policy.test.cjs`。
 
 ### 安装任务与部署详情
 

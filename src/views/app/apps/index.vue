@@ -250,7 +250,7 @@ import helmForm from '../pages/helm-form.vue';
 import { getPermission,getFileEditor,getUserInfo } from '@/utils/auth';
 import {
     filterAppGroupWorkloadItems,
-    getAppGroupDomainSummary,
+    getAppGroupNetworkStatus,
     listAppGroupsByType,
     hasAppGroupAttribute,
     getAppGroupListRouteName,
@@ -503,7 +503,7 @@ export default {
                 if(this.$route.name !== routeName){return}
                 const list = groups.map(i=>{
                     
-                    const { domains, defaultDomain } = getAppGroupDomainSummary(i);
+                    const { domains, defaultDomain } = getAppGroupNetworkStatus(i);
                     const domain_apps = this.dedupeDomains(domains);
                     let statusItem = filterAppGroupWorkloadItems(i?.status?.runtime?.items || []);
                     let childrenApp = statusItem.map(si=>({

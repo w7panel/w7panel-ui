@@ -63,11 +63,11 @@ export function getAppGroupAnnotation(group: any, name: string) {
     return group?.metadata?.annotations?.[prefix + name];
 }
 
-export function getAppGroupDomainSummary(group: any) {
-    const summary = group?.status?.summary;
+export function getAppGroupNetworkStatus(group: any) {
+    const network = group?.status?.network;
     const isAddress = (value: unknown): value is string => typeof value === 'string' && /^https?:\/\/[^/\s]+/i.test(value);
-    const domains: string[] = Array.isArray(summary?.domains) ? summary.domains.filter(isAddress) : [];
-    const defaultDomain = isAddress(summary?.defaultDomain) ? summary.defaultDomain : '';
+    const domains: string[] = Array.isArray(network?.domains) ? network.domains.filter(isAddress) : [];
+    const defaultDomain = isAddress(network?.defaultDomain) ? network.defaultDomain : '';
     return { domains, defaultDomain };
 }
 

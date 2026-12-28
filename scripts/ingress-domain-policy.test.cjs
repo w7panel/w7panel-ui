@@ -248,13 +248,13 @@ function domainView(workload = {}) {
   return view;
 }
 
-test('only edits to the default domain patch the summary and the first workload DOMAIN_URL', async () => {
+test('only edits to the default domain patch the network status and the first workload DOMAIN_URL', async () => {
   for (const isDefault of [true, false]) {
     const view = domainView({spec:{template:{spec:{containers:[{name:'web',env:[{name:'DOMAIN_URL',value:'old'}]}]}}}});
     view.appList = [{kind:'deployments',name:'site'},{kind:'deployments',name:'skip'}];
     const host = 'abc.old.w7.com';
     const row = {name:'root',host,fullDomain:'http://'+host,app:'app',originType:2};
-    view.groupData.status = {summary:{domains:[row.fullDomain],defaultDomain:isDefault ? row.fullDomain : 'https://other.test'}};
+    view.groupData.status = {network:{domains:[row.fullDomain],defaultDomain:isDefault ? row.fullDomain : 'https://other.test'}};
     const root = ingress('root',{});
     root.spec.rules[0].host = host;
     view.dataList = [root];
@@ -267,7 +267,7 @@ test('only edits to the default domain patch the summary and the first workload 
     const [,group,workload] = view.writes;
     assert.equal(group.url,'/group');
     const url = 'https://abc.new.w7.com';
-    assert.deepEqual(JSON.parse(JSON.stringify(group.data)),{status:{summary:{defaultDomain:url}}});
+    assert.deepEqual(JSON.parse(JSON.stringify(group.data)),{status:{network:{defaultDomain:url}}});
     assert.equal(workload.url,'/apis/apps/v1/namespaces/default/deployments/site');
     assert.equal(workload.data.spec.template.spec.containers[0].env[0].value,url);
   }

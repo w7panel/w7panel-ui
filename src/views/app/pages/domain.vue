@@ -866,7 +866,7 @@ export default {
             return suffix ? `${domain}.${suffix}` : domain;
         },
         appDefaultDomain(){
-            return this.groupData?.status?.summary?.defaultDomain;
+            return this.groupData?.status?.network?.defaultDomain;
         },
         hasAppOptions(){
             if(this.inRvproxy){
@@ -2007,7 +2007,7 @@ export default {
                             let domain = (this.domainForm.auto_ssl?'https://':'http://') + fullDomain;
                             try{
                                 await k8sproxy.patch(getAppGroupApi(this.groupIdentity.groupName), {
-                                    status: { summary: { defaultDomain: domain } }
+                                    status: { network: { defaultDomain: domain } }
                                 },{
                                     headers: {'Content-Type': 'application/merge-patch+json'}
                                 })

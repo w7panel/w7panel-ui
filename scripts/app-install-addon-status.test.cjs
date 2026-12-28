@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {groupPath,getAppGroupApi,getAppGroupDomainSummary,appGroupIdentity} = require('../src/utils/appgroup.ts');
+const {groupPath,getAppGroupApi,getAppGroupNetworkStatus,appGroupIdentity} = require('../src/utils/appgroup.ts');
 const source = fs.readFileSync(path.join(__dirname,'../src/components/store-install.vue'),'utf8');
 const method = source.slice(source.indexOf('        async getStatus(name){'),source.indexOf('        async getStatusApp(){')).trim().replace(/,$/,'');
 function setup(installation,group){
@@ -11,7 +11,7 @@ function setup(installation,group){
   group={...group,metadata:{name:'tenant.requested',labels:{'w7panel.com/namespace':'tenant'},...group.metadata}};
  }
  const calls=[];let polls=0;
- const getStatus=vm.runInNewContext('({'+method+'}).getStatus',{groupPath,getAppGroupApi,getAppGroupDomainSummary,appGroupIdentity,
+ const getStatus=vm.runInNewContext('({'+method+'}).getStatus',{groupPath,getAppGroupApi,getAppGroupNetworkStatus,appGroupIdentity,
   clearTimeout(){},setTimeout(){polls++;return 1},
   k8sproxy:{async get(url){calls.push(url);const data=url.startsWith('/apis/addon.w7panel.com/')?installation:group;if(data instanceof Error)throw data;return {data}}},
  });
@@ -21,8 +21,15 @@ function setup(installation,group){
 const missing=()=>Object.assign(new Error('missing'),{response:{status:404}});
 const readyGroup={spec:{install:{isHelm:true}},status:{install:{phase:'deployed'}}};
 test('installation prefers the default entry and respects an explicit domain',async()=>{
- for(const [domain,expected] of [['', 'https://shop.test'],['https://custom.test','https://custom.test']]){
-  const ctx=setup(null,{...readyGroup,status:{...readyGroup.status,summary:{domains:['http://alt.test'],defaultDomain:'https://shop.test'}}});
+ const entry={domains:['http://alt.test'],defaultDomain:'https://shop.test'};
+ for(const [network,domain,expected] of [
+  [{...entry,domains:[]},'',entry.defaultDomain],
+  [entry,'',entry.defaultDomain],
+  [{domains:entry.domains},'',entry.domains[0]],
+  [undefined,'',''],
+  [entry,'https://custom.test','https://custom.test'],
+ ]){
+  const ctx=setup(null,{...readyGroup,status:{...readyGroup.status,network}});
   Object.assign(ctx.state,{installationName:'',is_component:false,$route:{query:{domain}},domain});
   await ctx.run();
   assert.equal(ctx.state.domain,expected);
