@@ -74,6 +74,12 @@ const router = createRouter(({
       },
     },
     {
+      path: '/login/ckm/callback',
+      name: 'ckm-login-callback',
+      component: () => import('@/views/login/oidc-callback.vue'),
+      meta: { requiresAuth: false },
+    },
+    {
       path: '/',
       redirect: { name: 'cluster-panel' },
     },
