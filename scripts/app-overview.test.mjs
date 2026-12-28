@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, readInstall, loadAppInstallation, detailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
-    quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
+    observeGroupUsage, quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
 
@@ -120,11 +120,11 @@ test('namespace-aware manifest, status and live services merge without duplicate
 test('per-pod and scheduler totals include init containers, replicas and independent bandwidth', async () => {
     const { app, row, group } = fixture();
     app.spec.template.spec.initContainers = [{ resources: { limits: { memory: '512Mi' } } }];
-    group.status = { scheduling: { resources: { allocated: { memory: '5Gi', cpu: '3000m' } } } };
+    group.status = { scheduling: { resources: { allocated: { memory: '5Gi', cpu: '3000m' }, used: { memory: '12Gi' } } } };
     group.spec.scheduling.resourceLimits.resources['ingress-bandwidth'] = '60M';
     const quotas = quotaRows(group, [row]);
     const mem = quotas.find(f => f.key === 'memory');
-    assert.equal(mem.used, quantity('5Gi'));
+    assert.equal(mem.allocated, quantity('5Gi'));
     assert.equal(mem.computed, quantity('4Gi'));
     assert.equal(perPod(app, 'cpu'), 1);
     assert.equal(quotas.filter(f => f.key.includes('bandwidth')).length, 2);
@@ -384,7 +384,7 @@ test('stopped workloads preview pod limits using the saved replica count', async
     const {config,client} = await resourceEditor(row, group);
     const fields = config.fields;
     const memory = fields.find(f => f.key === 'memory');
-    assert.equal(memory.used, 0);
+    assert.equal(memory.allocated, 0);
     assert.equal(previewResource(memory, row).after, quantity('6Gi'));
     memory.value = '2.5';
     await assert.rejects(saveInstallConfig(client, config), { message: '内存：超额' });
@@ -1479,7 +1479,7 @@ test('read-only overview ignores conflicting and additional Install quotas', asy
         ['CPU','4 核'], ['内存','8 GB'], ['带宽','100 Mbps'], ['系统盘','—'], ['并发数','—'],
     ]);
     assert.equal(ctx.quotas[0].total, 4);
-    assert.equal(ctx.quotas[0].used, 0.8);
+    assert.equal(ctx.quotas[0].allocated, 0.8);
     assert.equal(reads, 1);
 });
 
@@ -1630,6 +1630,8 @@ test('usage bars use actual measurements, separate unequal directions and distin
         cpu:'500m',memory:'0','egress-bandwidth':'150M','ingress-bandwidth':'20M',
     }}};
     await ctx.load();
+    assert.ok(Number.isNaN(ctx.usage[0].used), 'ignore the historical AppGroup sample');
+    ctx.liveUsage = group.status.scheduling.resources.used;
     assert.deepEqual(ctx.usage.map(q => [q.name,q.ratio]), [
         ['CPU',0.125],['内存',0],['上行带宽',1.5],['下行带宽',0.2],['系统盘',null],['并发数',null],
     ]);
@@ -2200,4 +2202,33 @@ test('a replaced workload cannot receive stale Pod edits even without limits', a
     assert.equal(await ctx.savePod(), false);
     assert.match(ctx.editPod.error, /工作负载已变化/);
     assert.deepEqual(patches, []);
+});
+
+test('usage refresh runs only for a visible view and ignores late results after cancellation', async t => {
+    const page = new EventTarget();
+    global.document = page;
+    const calls = [], results = [];
+    const panel = { get(path, options) {
+        return new Promise((resolve,reject) => calls.push({ path, ...options, resolve, reject }));
+    }};
+    const stop = observeGroupUsage(panel, 'team', 'team.app', data => results.push(data), true);
+    t.after(() => { stop(); delete global.document; });
+    assert.equal(calls[0].path, '/namespaces/team/appgroups/team.app/usage');
+    page.hidden = true;
+    page.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls[0].signal.aborted, true);
+    assert.equal(calls.length, 1);
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    calls[1].resolve({ data: {cpu:'200m'} });
+    calls[0].resolve({ data: {cpu:'1'} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(results, [{cpu:'200m'}]);
+    page.dispatchEvent(new Event('visibilitychange'));
+    calls[2].reject(new Error('no metrics'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(results, [{cpu:'200m'}, {}]);
+    stop();
+    page.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(calls.length, 3);
 });

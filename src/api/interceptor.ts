@@ -119,6 +119,10 @@ axios.interceptors.request.use(
 
         if(!config?.customToken && config?.url!='/panel-api/v1/auth/refresh-token2' && !config.noTokenRequired){
             const controller = new AbortController();
+            // 同时响应页面主动取消和登录失效时的统一取消。
+            const source = config.signal;
+            if (source?.aborted) controller.abort();
+            else source?.addEventListener?.('abort', () => controller.abort(), { once: true });
             config.signal = controller.signal;
             pendingRequests.set(config.name, controller);
         }

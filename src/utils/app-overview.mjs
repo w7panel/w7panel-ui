@@ -137,10 +137,40 @@ export function quotaSummary(group) {
     });
 }
 
+// 用量只保存在当前视图，不能混入 YAML 编辑或 AppGroup 提交对象。
+export function observeGroupUsage(panel, namespace, name, update, repeat = false) {
+    const path = '/namespaces/' + encodeURIComponent(namespace) + '/appgroups/' + encodeURIComponent(name) + '/usage';
+    let timer, request;
+    function pause() {
+        clearTimeout(timer);
+        request?.abort();
+    }
+    async function refresh() {
+        pause();
+        if (document.hidden) return;
+        request = new AbortController();
+        const { signal } = request;
+        try {
+            const { data } = await panel.get(path, { signal, noAlert: true });
+            if (!signal.aborted) update(data || {});
+        } catch {
+            if (!signal.aborted) update({});
+        } finally {
+            if (repeat && !signal.aborted) timer = setTimeout(refresh, 20000);
+        }
+    }
+    document.addEventListener('visibilitychange', refresh);
+    refresh();
+    return () => {
+        document.removeEventListener('visibilitychange', refresh);
+        pause();
+    };
+}
+
 // 实际用量与准入校验使用的分配量分开，未上报时不将分配量当作实测值。
-export function quotaUsage(group, summary = quotaSummary(group)) {
+export function quotaUsage(group, summary = quotaSummary(group), measured = {}) {
     const resources = group?.status?.scheduling?.resources;
-    const used = key => resources?.used?.[key] ?? (key === 'pods' ? resources?.allocated?.pods : undefined);
+    const used = key => measured[key] ?? (key === 'pods' ? resources?.allocated?.pods : undefined);
     const split = !summary.some(row => row.key === ingress) && (quantity(used(egress)) !== quantity(used(ingress))
         || (used(egress) == null) !== (used(ingress) == null));
     const rows = summary.flatMap(row => split && row.key === egress
@@ -202,7 +232,7 @@ export function podResourcePatch(row, form, quotas) {
         if (value === current) continue;
         if (!(value > 0)) throw new Error('请设置大于 0 的' + quota.name + '限制');
         const after = Math.max(0, quota.computed - current * row.replicas,
-            quota.used - current * admittedReplicas(row)) + value * row.targetReplicas;
+            quota.allocated - current * admittedReplicas(row)) + value * row.targetReplicas;
         if (!Number.isFinite(after)) throw new Error('无法确认资源用量，请刷新后重试');
         if (after > quota.total + 1e-9) throw new Error(quota.name + '将超出配额');
     }
@@ -275,14 +305,14 @@ export async function saveGroupQuotas(client, record, form) {
 
 // Keep workload and scheduling calculations separate for validation on edit and start.
 export function quotaRows(group, apps) {
-    const allocated = group?.status?.scheduling?.resources?.allocated;
-    // 界面合并显示，准入仍要分别核对两个方向的实际占用和配额。
+    const declared = group?.status?.scheduling?.resources?.allocated;
+    // 界面合并显示，准入仍要分别核对两个方向的分配量和配额。
     return configuredLimits(group).map(limit => {
         const { key } = limit;
         const sum = replicas => apps.reduce((n, row) => n + (row.app ? perPod(row.app, key) * replicas(row) : NaN), 0);
         const computed = sum(row => row.replicas);
-        const used = allocated?.[key] != null ? quantity(allocated[key]) : sum(admittedReplicas);
-        return { ...limit, used, computed };
+        const allocated = declared?.[key] != null ? quantity(declared[key]) : sum(admittedReplicas);
+        return { ...limit, allocated, computed };
     });
 }
 
@@ -342,7 +372,7 @@ function resourceAmount(field) {
 
 // Remove all edited workloads from both baselines before adding the new limits.
 function projectedUsage(quota, edits) {
-    let { computed, used } = quota;
+    let { computed, allocated } = quota;
     let requested = 0;
     const counted = new Set();
     for (const { field, row, config } of edits) {
@@ -351,12 +381,12 @@ function projectedUsage(quota, edits) {
         const limits = config ? config.fields.filter(other => other.key === field.key) : [field];
         const current = perPod(row.app, quota.key);
         computed -= current * row.replicas;
-        used -= current * admittedReplicas(row);
+        allocated -= current * admittedReplicas(row);
         // Pod-level CPU and memory replace container limits. GPU keeps init reservations.
         const fixed = quota.key === gpu ? containerTotal(row.app.spec.template.spec.initContainers || [], gpu) : 0;
         requested += limits.reduce((sum, limit) => sum + resourceAmount(limit), fixed) * Math.max(field.replicas, row.targetReplicas);
     }
-    return Math.max(0, computed, used) + requested;
+    return Math.max(0, computed, allocated) + requested;
 }
 
 function resourceProjection(edits) {

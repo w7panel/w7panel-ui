@@ -13,7 +13,7 @@
           <a-table-column title="单次执行" data-index="jobCount" :width="90" />
           <a-table-column title="资源配额">
             <template #cell="{record: {group}}">
-              <a-popover v-if="quotaRows(group).length" position="top">
+              <a-popover v-if="quotaRows(group).length" position="top" @popup-visible-change="showUsage(group, $event)">
                 <span class="quota-text">{{ quotaText(group) }}</span>
                 <template #content>
                   <div>已分配 / 实际使用 / 总额 / 剩余 / 待准入</div>
@@ -121,7 +121,7 @@
   import nodeSelect from '@/components/node/node-select.vue';
   import { quotaFields, quantity } from '@/utils/resource-quota.mjs';
   import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
-  import { groupQuotaForm, saveGroupQuotas } from '@/utils/app-overview.mjs';
+  import { groupQuotaForm, saveGroupQuotas, observeGroupUsage } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
 
@@ -148,6 +148,7 @@
     data() {
       return {
         namespaceActive: '',
+        liveUsage: {}, usageGroup: '', stopUsage: null,
         permission: [],
         editQuota: null,
         showExtra: false,
@@ -169,7 +170,18 @@
       this.namespaceActive = useNamespaceStore().namespace;
       this.permission = getPermission() || [];
     },
+    deactivated() { this.stopUsage?.(); },
+    beforeUnmount() { this.stopUsage?.(); },
     methods: {
+      showUsage(group, visible) {
+        const key = group.metadata.uid || group.metadata.name;
+        if (!visible && key !== this.usageGroup) return;
+        this.stopUsage?.();
+        this.liveUsage = {};
+        this.usageGroup = visible ? key : '';
+        if (!visible || !group.spec.scheduling.resourceLimits.coveredResources.some(k => k === 'cpu' || k === 'memory')) return;
+        this.stopUsage = observeGroupUsage(panelApi, this.namespaceActive, group.metadata.name, data => { this.liveUsage = data; });
+      },
       canEdit(group) {
         return this.permission.includes('app/jobgroups/edit') && isBatchGroup(group) && !isSystemBatchGroup(group);
       },
@@ -227,7 +239,7 @@
             (name === 'ingress-bandwidth' ? '下行带宽' : name),
           limit: limits.resources?.[name] ?? '—',
           allocated: group?.status?.scheduling?.resources?.allocated?.[name] ?? '0',
-          used: group?.status?.scheduling?.resources?.used?.[name] ?? '—',
+          used: this.usageGroup === (group.metadata.uid || group.metadata.name) ? this.liveUsage[name] ?? '—' : '—',
           remaining: group?.status?.scheduling?.resources?.remaining?.[name] ?? '—',
           pending: group?.status?.scheduling?.resources?.pending?.[name] ?? '0',
         }));
