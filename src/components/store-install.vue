@@ -334,7 +334,7 @@
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupTitle, appGroupIdentity, clusterGroupName, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupDomainSummary, getAppGroupTitle, appGroupIdentity, clusterGroupName, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { installParamDefaults } from '@/utils/app-install-params';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
@@ -1182,12 +1182,8 @@ export default {
                     icon: data?.spec?.info?.icon,
                 }
                 if(!this.is_component && !this.$route.query.domain){
-                    let domain_apps = [];
-                    try{
-                        domain_apps = JSON.parse(data?.metadata?.annotations?.['w7panel.com/domains'])
-                    }catch{}
-                    let domain = domain_apps?.[0] || '';
-                    this.domain = domain;
+                    const { domains, defaultDomain } = getAppGroupDomainSummary(data);
+                    this.domain = defaultDomain || domains[0] || '';
                 }
                 this.identifie = getAppGroupIdentifie(data);
                 this.setAppManifestType(data);
@@ -2067,9 +2063,8 @@ export default {
                         ? {...(current ? complete.job : {}), ...job, phase:install.phase}
                         : null;
                     if(!this.is_component && !this.$route.query.domain){
-                        let domains = [];
-                        try{domains = JSON.parse(res?.data?.metadata?.annotations?.['w7panel.com/domains'] ?? '[]')}catch{}
-                        this.domain = domains?.[0] || '';
+                        const { domains, defaultDomain } = getAppGroupDomainSummary(res.data);
+                        this.domain = defaultDomain || domains[0] || '';
                     }
                     if(complete.job) await this.getStatusApp();
                 }

@@ -202,6 +202,10 @@ bash compress-ui-test.sh all
 
 回归：`node --test scripts/application-manager.test.cjs scripts/detail-micro-entry.test.cjs`，以及现有 `scripts/app-install-*.test.cjs`；执行 `npm run build` 检查页面编译。
 
+### 应用组访问地址
+
+应用列表与安装页读取 AppGroup 的 `status.summary.domains` 和 `status.summary.defaultDomain`。修改默认域名时，域名页只更新摘要里的默认地址，继续同步首个工作负载首容器的 `DOMAIN_URL`。回归使用 `node --test scripts/appgroup-metadata.test.mjs scripts/app-install-addon-status.test.cjs scripts/ingress-domain-policy.test.cjs`。
+
 ### 安装任务与部署详情
 
 应用详情的“执行脚本”在所选工作负载的空间查询 Job。列表同时匹配完整应用组名、`w7panel.com/job-source=appgroup` 和 `app` 标签。日志使用同一空间，安装任务只读。用 `node --test scripts/jobgroup-page.test.cjs scripts/native-site-files-navigation.test.cjs` 验证切换子应用和跨空间查询。
