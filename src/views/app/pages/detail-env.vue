@@ -34,7 +34,9 @@ watch([() => props.data, () => props.group], async ([app, group], _, onCleanup) 
     onCleanup(() => { stale = true; });
     const installation = await loadAppInstallation(k8sproxy, group, props.canEdit);
     if (stale) return;
-    const fields = await loadDetailInstallRows(app, { group, installOptions: installation?.installOptions, panel: panelApi });
+    const fields = await loadDetailInstallRows(app, {
+        group, panel: panelApi, installOptions: installation?.installOptions, repoUrl: installation?.repoUrl,
+    });
     if (!stale) rows.value = fields;
 }, { immediate: true });
 </script>
@@ -49,7 +51,7 @@ watch([() => props.data, () => props.group], async ([app, group], _, onCleanup) 
     align-content: start;
     align-items: center;
     gap: 20px 16px;
-    height: 400px;
+    height: 200px;
     overflow-y: auto;
     margin: 0;
     font-size: 14px;
