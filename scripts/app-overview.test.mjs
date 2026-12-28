@@ -483,6 +483,73 @@ test('only placeholders fall back to the deployed value and copying uses the res
     }
 });
 
+test('overview and detail recover missing dependency declarations without importing artifact defaults', async () => {
+    const { group, row:{app}, record, client } = installFixture();
+    delete app.metadata.annotations['w7.cc/start-params'];
+    record.spec.repoUrl = 'https://example.test/seller?version=1';
+    const env = [{name:'REDIS_HOST',value:'%HOST%'}, {name:'REDIS_PORT',value:'%PORT%'},
+        {name:'AUTH',value:'%PASSWORD%'}, {name:'EMPTY'}, {name:'HIDDEN',value:'%HOST%'}];
+    record.spec.installOptions[1].envkv = env;
+    app.spec.template.spec.containers[0].env = env;
+    const installation = await loadAppInstallation(client,group);
+    const calls = [];
+    const panel = {async get(path, { params }) {
+        calls.push([path, params]);
+        if (path === '/zpk/config') return {data:[
+            {identifie:'seller',startParams:[{name:'REDIS_HOST',module_name:'wrong'}]},
+            {identifie:'seller-api',startParams:[
+                {name:'REDIS_HOST',module_name:'w7_redis'}, {name:'REDIS_PORT',module_name:'w7_redis'},
+                {name:'AUTH',module_name:'w7_redis'}, {name:'EMPTY',values_text:'default'},
+                {name:'HIDDEN',module_name:'w7_redis',hidden:true}, {name:'EXTRA',values_text:'default'},
+            ]},
+        ]};
+        return {data:{installed:true, envs:{HOST:'redis.internal',PORT:'6379',PASSWORD:'private-value'}}};
+    }};
+    const options = {...installation, group, panel, cache:new Map()};
+    const [overview, detail] = await Promise.all([
+        loadDetailInstallRows(app,{...options,includeDefaults:false,separateUnit:true}),
+        loadDetailInstallRows(app,options),
+    ]);
+    for (const rows of [overview, detail]) {
+        assert.deepEqual(rows.map(r=>[r.title,r.value,r.copyValue]),[
+            ['REDIS_HOST','redis.internal','redis.internal'], ['REDIS_PORT','6379','6379'],
+            ['AUTH','••••••',''], ['EMPTY','',''],
+        ]);
+        assert.equal(rows[2].readSecret(),'private-value');
+        assert.doesNotMatch(JSON.stringify(rows),/private-value/);
+    }
+    assert.deepEqual(calls,[
+        ['/zpk/config',{repoUrl:'https://example.test/seller?version=1&configuration_only=true',namespace:'team'}],
+        ['/zpk/out-depends/env',{identifie:'w7_redis',namespace:'team',groupName:''}],
+    ]);
+    assert.equal(env[1].value,'%PORT%');
+});
+
+test('schema fallback skips concrete and referenced values and fails closed on missing or ambiguous modules', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    group.spec.install = {zpkUrl:'https://example.test/seller'};
+    const option = installOptions[1];
+    option.envkv = [{name:'HOSTNAME',value:'db.test'}, {name:'KEY',value:'%HOST%'}, {name:'EMPTY'}];
+    const calls = [];
+    const schema = {identifie:'Seller_API',startParams:[{name:'REDIS_PORT',module_name:'redis'}]};
+    let modules;
+    const panel = {async get(path) {
+        calls.push(path);
+        if (!modules) throw new Error('unavailable');
+        return {data:modules};
+    }};
+    const load = () => loadDetailInstallRows(app,{group,installOptions,panel});
+    assert.deepEqual((await load()).map(r=>r.value),['db.test','引用值','']);
+    assert.deepEqual(calls,[]);
+    option.envkv.push({name:'REDIS_PORT',value:'%PORT%'});
+    for (modules of [null, [schema,schema], [{...schema,identifie:'different'}]]) {
+        const rows = await load();
+        assert.deepEqual(rows.map(r=>r.value),['db.test','引用值','','']);
+        assert.equal(rows[3].copyValue,'');
+    }
+    assert.deepEqual(calls,Array(3).fill('/zpk/config'));
+});
+
 test('overview resolves external dependencies once per binding and refreshes without keeping stale values', async () => {
     const {ctx, app, group, panelApi} = await overviewFixture();
     group.spec.dependencies = [{identifie:'w7-mysql', namespace:'database', name:'database.primary'}];

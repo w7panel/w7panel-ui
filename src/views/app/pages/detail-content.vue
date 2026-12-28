@@ -1,32 +1,32 @@
 <template>
     <div>
-        <div class="overview ml-10">
-            <a-form :model="form" label-suffix="" auto-label-width label-align="left">
-                <div class="form-title">基本信息</div>
-                <a-form-item label="应用名称">
-                    {{ form.title || form.name }}
-                    <span v-if="form.title" class="c-99">（标识：{{ form.name }}）</span>
-                </a-form-item>
-                <a-form-item label="内网域名">
-                    <span>{{localDomain}}</span>
-                    <span class="c-blue cursor ml-10" @click="onekeyCopy(localDomain)">复制</span>
-                </a-form-item>
-                <a-form-item v-if="form.headless" label="无头服务域名">
-                    <div class="df ai-c" style="flex:1;">
-                        <a-select v-model="podValue" style="flex:0;">
-                            <a-option v-for="item in podList" :key="item.name" :label="item.name" :value="item.name"></a-option>
-                        </a-select>
-                        <span>.{{form.name}}-headless.default.svc.cluster.local</span>
-                        <span class="c-blue cursor ml-10" @click="onekeyCopy(`${podValue}.${form.name}-headless.default.svc.cluster.local`)">复制</span>
-                    </div>
-                </a-form-item>
-            </a-form>
-            <detail-env :data="data" :group="group" :can-edit="canEdit">
-                <div class="form-title">安装配置</div>
-            </detail-env>
-        </div>
+        <a-form :model="form" label-suffix="" auto-label-width class="detail-form ml-10" label-align="left">
+            <div class="overview">
+                <div>
+                    <div class="form-title">基本信息</div>
+                    <a-form-item label="应用名称">
+                        {{ form.title || form.name }}
+                        <span v-if="form.title" class="c-99">（标识：{{ form.name }}）</span>
+                    </a-form-item>
+                    <a-form-item label="内网域名">
+                        <span>{{localDomain}}</span>
+                        <span class="c-blue cursor ml-10 nowrap" @click="onekeyCopy(localDomain)">复制</span>
+                    </a-form-item>
+                    <a-form-item v-if="form.headless" label="无头服务域名">
+                        <div class="df ai-c" style="flex:1;">
+                            <a-select v-model="podValue" style="flex:0;">
+                                <a-option v-for="item in podList" :key="item.name" :label="item.name" :value="item.name"></a-option>
+                            </a-select>
+                            <span>.{{form.name}}-headless.default.svc.cluster.local</span>
+                            <span class="c-blue cursor ml-10 nowrap" @click="onekeyCopy(`${podValue}.${form.name}-headless.default.svc.cluster.local`)">复制</span>
+                        </div>
+                    </a-form-item>
+                </div>
+                <detail-env :data="data" :group="group" :can-edit="canEdit">
+                    <div class="form-title">安装配置</div>
+                </detail-env>
+            </div>
 
-        <a-form :model="form" label-suffix="" auto-label-width class="ml-10" label-align="left">
             <div class="form-title">全局设置</div>
             <a-form-item label="资源限制">
                 <div class="resource-summary">
@@ -1213,8 +1213,10 @@ export default {
 </script>
 
 <style scoped>
-.overview{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));column-gap:80px;container-type:inline-size;}
-.overview > *{min-width:0;overflow-wrap:anywhere;}
+.detail-form{width:auto;}
+/* Safari can collapse auto-fit grid tracks inside an inline-size query container. */
+.overview{display:flex;flex-wrap:wrap;column-gap:80px;container-type:inline-size;}
+.overview > *{flex:1 1 310px;min-width:0;overflow-wrap:anywhere;}
 .resource-summary{display:flex;flex-wrap:wrap;gap:6px 24px;}
 .scheduling-summary{overflow-wrap:anywhere;min-width:0;}
 .form-title{padding:20px 0; font-size:18px; font-weight:500;}

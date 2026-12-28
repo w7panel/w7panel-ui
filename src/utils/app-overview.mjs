@@ -498,14 +498,17 @@ function startParams(app) {
     } catch { throw new Error('启动参数声明解析失败'); }
 }
 
-function installedParams(app, group, options, params) {
-    if (!group?.metadata || !Array.isArray(options) || !options.length) return [];
+function workloadOption(app, group, options) {
+    if (!group?.metadata || !Array.isArray(options) || !options.length) return;
     const { name, namespace = groupNamespace(group) } = app.metadata;
-    let option;
     try {
         const index = installOptionIndex(options, { app, kind: app.kind, name, namespace }, group);
-        option = options[index];
-    } catch { return []; } // Ambiguous modules must never borrow another workload's values.
+        return options[index];
+    } catch { return; } // Ambiguous modules must never borrow another workload's values.
+}
+
+function installedParams(app, group, options, params) {
+    const option = workloadOption(app, group, options);
     if (!option) return [];
     const entries = option.envkv ?? option.envKv ?? [];
     if (!Array.isArray(entries)) return [];
@@ -574,7 +577,7 @@ function installFields(app, { group, installOptions, includeDefaults = true }) {
         let raw = String(entry?.value ?? fallback ?? '');
         // Only templates may fall back to the deployed value. Explicit Install values, including '', win.
         const pending = !entry?.valueFrom && hasTemplate(raw, param.module_name);
-        const containsSecret = pending && [...raw.matchAll(parameterTokens)].some(([, key]) => secretName.test(key));
+        const containsSecret = [...raw.matchAll(parameterTokens)].some(([, key]) => secretName.test(key));
         if (pending) {
             const definition = params.find(item => item.name === name);
             const resolved = [source?.value, definition?.value, definition?.values_text]
@@ -665,10 +668,41 @@ function installedEnvs(panel, cache, path, params) {
     return cache.get(key);
 }
 
+// Older workloads can retain %HOST% / %PORT% in both Install and env without the
+// start-params annotation. Only recover the dependency declaration, never defaults.
+async function dependencyDefinitions(app, { group, installOptions, repoUrl, panel }, cache) {
+    const url = group?.spec?.install?.zpkUrl || repoUrl || group?.spec?.addon?.repoUrl;
+    if (!url || !panel || !group?.metadata) return;
+    const option = workloadOption(app, group, installOptions);
+    if (installOptions?.length && !option) return;
+    try {
+        const params = { repoUrl: configurationRepoUrl(url), namespace: groupNamespace(group) };
+        const key = JSON.stringify(['/zpk/config', params]);
+        if (!cache.has(key)) cache.set(key, panel.get('/zpk/config', { params, noAlert: true }));
+        const { data } = await cache.get(key);
+        const id = option?.identifie || workloadOption(app, group, data)?.identifie;
+        if (!id) return;
+        const schema = storeModule(data, normalizeIdentifie(id));
+        return new Map(schema.startParams?.map(param => [param.name, param]));
+    } catch {
+        return; // Unavailable or ambiguous schemas must not hide other configuration.
+    }
+}
+
 export async function loadDetailInstallRows(app, options) {
     const fields = installFields(app, options);
     const cache = options.cache || new Map();
-    return Promise.all(fields.map(async field => {
+    const missing = fields.filter(field => !field.reference && !field.param.module_name && parameterToken.test(field.raw));
+    if (missing.length) {
+        const definitions = await dependencyDefinitions(app, options, cache);
+        for (const field of missing) {
+            const definition = definitions?.get(field.param.name);
+            if (!definition) continue;
+            field.param = { ...field.param, module_name: definition.module_name, hidden: definition.hidden };
+            field.sensitive ||= definition.password || definition.type === 'password';
+        }
+    }
+    return Promise.all(fields.filter(field => !field.param.hidden).map(async field => {
         if (!field.reference && field.param.module_name && parameterToken.test(field.raw)) {
             const values = await dependencyValues(app, field, { ...options, cache });
             field.raw = field.raw.replace(parameterTokens, (token, key) => {
@@ -799,6 +833,7 @@ async function unlinkedRecord(client, group) {
                 resource: bootstrap ? 'bootstrapinstalls' : 'installs', namespace: bootstrap ? '' : namespace, name: item.metadata.name,
             }),
             installOptions: bootstrap ? undefined : item.spec.installOptions,
+            repoUrl: bootstrap ? undefined : item.spec.repoUrl,
         }));
     }));
     const records = lists.flat();
@@ -825,7 +860,8 @@ export async function loadAppInstallation(client, group, discoverUnlinked = fals
         const { data } = response;
         const record = declarationRecord(group, data, ref);
         record.configurable = record.kind === 'Install';
-        return { lifecycle: record, installOptions: record.kind === 'Install' ? data.spec.installOptions : undefined };
+        const spec = record.kind === 'Install' ? data.spec : undefined;
+        return { lifecycle: record, installOptions: spec?.installOptions, repoUrl: spec?.repoUrl };
     } catch {
         // A failed lookup cannot establish that the group is unmanaged.
         return null;
