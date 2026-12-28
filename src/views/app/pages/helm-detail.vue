@@ -3,7 +3,7 @@
         <div class="summary">
             <section class="app-info">
                 <img v-if="appIcon && appIcon !== failedIcon" :key="appIcon" class="app-icon" :src="appIcon" alt="应用图标" @error="failedIcon = appIcon" />
-                <div v-else class="app-icon fallback-icon" aria-label="默认应用图标"><icon-apps /></div>
+                <icon-common v-else class="app-icon" role="img" aria-label="默认应用图标" />
                 <div class="info-body">
                     <header>
                         <h3>{{ info.应用名称 || '-' }}</h3>
@@ -149,7 +149,7 @@ import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } fr
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
 import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatResource, perPod,
-    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, quotaUsage, workloadLimitsText, podResourcePatch, detailInstallRows,
+    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, quotaUsage, workloadLimitsText, podResourcePatch, loadDetailInstallRows,
     loadAppInstallation, loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
@@ -388,11 +388,14 @@ export default {
                 ]);
                 if (id !== this.request) return;
                 const lifecycle = installation?.lifecycle ?? null;
-                for (const row of resources) {
-                    if (row.app) row.configFields = detailInstallRows(row.app, {
+                const cache = new Map();
+                await Promise.all(resources.filter(row => row.app).map(async row => {
+                    row.configFields = await loadDetailInstallRows(row.app, {
+                        panel: panelApi, cache,
                         group: appGroup, installOptions: installation?.installOptions, separateUnit: true, includeDefaults: false,
                     });
-                }
+                }));
+                if (id !== this.request) return;
                 if (resources.some(r => r.isApp && !r.app)) warnings.push('部分应用状态不可用，请检查权限或刷新');
                 if (appGroup && this.editable && !lifecycle) {
                     warnings.push('无法确认应用来源，请检查安装声明和读取权限');
@@ -650,7 +653,6 @@ h4 { font-size: 16px; font-weight: 400; }
 .description { margin: 8px 0 0; overflow-wrap: anywhere; }
 .app-info { display: grid; grid-template-columns: 60px minmax(0,1fr); gap: 16px 20px; align-content: start; }
 .app-icon { width: 60px; height: 60px; object-fit: contain; border-radius: 10%; }
-.fallback-icon { display: grid; place-items: center; background: var(--color-fill-2); color: var(--color-text-3); font-size: 32px; }
 .quota-card { grid-column: 2; display: grid; gap: 12px; }
 .quota-row { display: grid; grid-template-columns: 4em minmax(0,1fr) minmax(108px,30%); gap: 12px; align-items: center; color: var(--color-text-2); }
 .bar { position: relative; background: var(--color-fill-3); border-radius: 12px; overflow: hidden; text-align: center; font-size: 12px; line-height: 20px; }

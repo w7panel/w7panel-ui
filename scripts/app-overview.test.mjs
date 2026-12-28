@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    batchPatch, collectResources, readInstall, loadAppInstallation, detailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
+    batchPatch, collectResources, readInstall, loadAppInstallation, detailInstallRows, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
@@ -457,6 +457,83 @@ test('workload detail selects the matching Install module and does not mix in st
     assert.doesNotMatch(JSON.stringify(rows), /sensitive|reference|not-a-param|hidden/);
     assert.equal(rows[2].readSecret(), 'sensitive');
     assert.equal(rows[1].readSecret, undefined);
+});
+
+test('only placeholders fall back to the deployed value and copying uses the resolved result', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'SITE', module_name:'db', values_text:'db.team.svc.cluster.local'},
+        {name:'URL', module_name:'db', values_text:'mysql://%HOST%:%PORT%'},
+        {name:'AUTH', module_name:'db', type:'password', values_text:'%PASSWORD%'},
+    ]);
+    app.spec.template.spec.containers[0].env = [
+        {name:'URL',value:'mysql://db.team.svc.cluster.local:3306'}, {name:'AUTH',value:'actual-secret'},
+        {name:'EMPTY',value:'old'}, {name:'SAVED',value:'old'},
+    ];
+    installOptions[1].envkv = [
+        {name:'SITE',value:'%HOST%'}, {name:'URL',value:'mysql://%HOST%:%PORT%'},
+        {name:'AUTH',value:'%PASSWORD%'}, {name:'EMPTY'}, {name:'SAVED',value:'current'},
+    ];
+    for (const includeDefaults of [true, false]) {
+        const rows = await loadDetailInstallRows(app,{group,installOptions,includeDefaults});
+        assert.deepEqual(rows.map(r=>r.value), ['db.team.svc.cluster.local','mysql://db.team.svc.cluster.local:3306','••••••','','current']);
+        assert.equal(rows[1].copyValue,rows[1].value);
+        assert.equal(rows[2].readSecret(),'actual-secret');
+        assert.doesNotMatch(JSON.stringify(rows),/actual-secret|%HOST%/);
+    }
+});
+
+test('overview resolves external dependencies once per binding and refreshes without keeping stale values', async () => {
+    const {ctx, app, group, panelApi} = await overviewFixture();
+    group.spec.dependencies = [{identifie:'w7-mysql', namespace:'database', name:'database.primary'}];
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'HOSTNAME', values_text:'%HOST%'}, {name:'URL', values_text:'mysql://%HOST%:%PORT%/test'},
+        {name:'DB_PASSWORD', values_text:'%PASSWORD%'}, {name:'FLAG',values_text:'%ENABLED%'},
+        {name:'MISSING',values_text:'%HOST%:%UNKNOWN%'},
+    ].map(field => ({...field,module_name:'w7_mysql'})));
+    const get = panelApi.get;
+    const calls = [];
+    panelApi.get = async (url, options) => {
+        if (url !== '/zpk/out-depends/env') return get(url,options);
+        calls.push(options.params);
+        if (calls.length > 1) throw new Error('unavailable');
+        return {data:{installed:true,envs:{HOST:'mysql.db', PORT:0, PASSWORD:'actual-secret', ENABLED:false}}};
+    };
+    await ctx.load();
+    assert.deepEqual(calls,[{identifie:'w7-mysql',namespace:'database',groupName:'database.primary'}]);
+    const rows = ctx.activeConfig.fields;
+    assert.deepEqual(rows.map(r=>r.copyValue),['mysql.db','mysql://mysql.db:0/test','','false','']);
+    assert.equal(rows[2].readSecret(),'actual-secret');
+    assert.doesNotMatch(JSON.stringify(rows),/actual-secret|%HOST%|%UNKNOWN%/);
+    await ctx.load();
+    assert.equal(calls.length,2);
+    assert.ok(ctx.activeConfig.fields.every(r=> !r.value && !r.copyValue && !r.readSecret));
+});
+
+test('internal module placeholders never borrow another release, hidden fields or Secret references', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    const source = installOptions[0];
+    source.envkv = [{name:'HOST',value:'db.internal'}, {name:'PORT',value:'3306'}];
+    installOptions[1].envkv = [{name:'URL',value:'%HOST%:%PORT%'},{name:'KEY',value:'%HOST%'},{name:'PRIVATE',value:'%HOST%'}];
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'URL',module_name:'Seller'}, {name:'KEY',module_name:'other'}, {name:'PRIVATE',module_name:'other',hidden:true},
+    ]);
+    const fields = () => loadDetailInstallRows(app,{group,installOptions});
+    assert.deepEqual((await fields()).map(r=>[r.value,r.copyValue]),[['db.internal:3306','db.internal:3306'],['引用值','']]);
+    source.envkv = [];
+    group.spec.suffix = 'abc';
+    group.status = {runtime:{items:[{kind:'Deployment',name:'seller-abc',namespace:'worker'}]}};
+    const calls = [];
+    const panel = {async get(path, {params}) {
+        calls.push([path,params]);
+        return {data:{installed:true,envs:{HOST:'seller-abc.worker.svc.example',PORT:'5432'}}};
+    }};
+    const rows = await loadDetailInstallRows(app,{group,installOptions,panel});
+    assert.equal(rows[0].value,'seller-abc.worker.svc.example:5432');
+    assert.deepEqual(calls,[['/zpk/last-version/env',{name:'seller-abc',namespace:'worker',groupName:'team.store'}]]);
+    installOptions.push({...source});
+    assert.equal((await loadDetailInstallRows(app,{group,installOptions,panel}))[0].value,'');
+    assert.equal(calls.length,1);
 });
 
 test('Install without a workload annotation still supplies its saved startup, domain and storage values', async () => {
