@@ -455,6 +455,8 @@ test('workload detail selects the matching Install module and does not mix in st
         ['端口','9090','9090'], ['KEY','引用值',''], ['PASSWORD','••••••',''], ['COUNT','0','0'], ['EMPTY','',''],
     ]);
     assert.doesNotMatch(JSON.stringify(rows), /sensitive|reference|not-a-param|hidden/);
+    assert.equal(rows[2].readSecret(), 'sensitive');
+    assert.equal(rows[1].readSecret, undefined);
 });
 
 test('Install without a workload annotation still supplies its saved startup, domain and storage values', async () => {
@@ -527,6 +529,8 @@ test('workload detail shows only declared environment values and masks secrets',
         ['端口','80'], ['KEY','引用值'], ['API_KEY','••••••'], ['AUTH','••••••'], ['超时','0 秒'],
     ]);
     assert.ok(!JSON.stringify(rows).includes('private-value'));
+    assert.equal(rows[2].readSecret(), 'private-value');
+    assert.equal(rows[3].readSecret(), 'private-value');
 });
 
 function batchFixture() {
@@ -1598,7 +1602,23 @@ test('overview shares one verified Install read with lifecycle and clears stale 
     assert.deepEqual(ctx.activeConfig.fields,[]);
 });
 
-test('overview configuration is read-only, tabbed by workload, and only copies non-sensitive values', async () => {
+test('overview leaves unconfigured fields blank even when startup parameters declare defaults', async () => {
+    const {ctx, app} = await overviewFixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'global.REGISTRY_NATIVE_PASSWORD', values_text:'default-password'},
+        {name:'global.WEBHOOK_TOKEN', value:'default-token'},
+        {name:'NOTE', type:'textarea', values_text:'example'},
+        {name:'TIMEOUT', unit:'秒', values_text:'30'},
+    ]);
+    app.spec.template.spec.containers[0].env = [{name:'TIMEOUT', value:'0'}];
+    await ctx.load();
+    assert.deepEqual(ctx.activeConfig.fields.map(f => [f.title, f.value, f.copyValue, f.unit]), [
+        ['global.REGISTRY_NATIVE_PASSWORD','','',''], ['global.WEBHOOK_TOKEN','','',''],
+        ['NOTE','','',''], ['TIMEOUT','0','0','秒'],
+    ]);
+});
+
+test('overview configuration is read-only, tabbed by workload, and keeps passwords masked by default', async () => {
     const {ctx, app} = await overviewFixture();
     app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
         {name:'TIME', title:'超时', unit:'秒', description:'请求超时时间'}, {name:'PASSWORD'}, {name:'KEY'}, {name:'PRIVATE',hidden:true},
@@ -1615,13 +1635,67 @@ test('overview configuration is read-only, tabbed by workload, and only copies n
         ['超时','0','秒','0',false], ['PASSWORD','••••••','','',false], ['KEY','引用值','','',false],
         ['NOTE','text','','text',true], ['LINES','a\nb','','a\nb',true],
     ]);
-    let copied;
-    ctx.copy = value => { copied = value; };
-    await ctx.copyConfig(ctx.activeConfig.fields[0].copyValue);
-    assert.equal(copied, '0');
+    assert.equal(ctx.activeConfig.fields[1].readSecret(), 'sensitive');
+    assert.equal(ctx.activeConfig.fields[2].readSecret, undefined);
     ctx.resources.push({id:'b',isApp:true,name:'b',app:{metadata:{}}});
     ctx.configId = 'b';
     assert.deepEqual(ctx.activeConfig.fields, []);
+});
+
+test('configuration controls copy raw values independently of visibility and hide passwords on replacement', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { parse, compileScript } = await import('vue/compiler-sfc');
+    const { default: ts } = await import('typescript');
+    const vue = await import('vue');
+    const file = new URL('../src/views/app/pages/config-value.vue', import.meta.url);
+    const {descriptor} = parse(readFileSync(file, 'utf8'));
+    const script = compileScript(descriptor, { id:'config-value' });
+    const output = ts.transpileModule(script.content, {compilerOptions:{module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2020}});
+    const copied = [];
+    const deps = {
+        vue, '@vueuse/core':{useClipboard:()=>({copy:value=>copied.push(value)})},
+        '@arco-design/web-vue':{Message:{success(){}, error:assert.fail}},
+    };
+    const mod = {};
+    new Function('require','exports',output.outputText)(id=>deps[id],mod);
+    const {app} = fixture();
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'AUTH',type:'password'}, {name:'TOKEN'}, {name:'PASSWORD',values_text:'default'},
+        {name:'KEY'}, {name:'COUNT',unit:'秒'},
+    ]);
+    app.spec.template.spec.containers[0].env = [
+        {name:'AUTH',value:'first'}, {name:'TOKEN',value:'second'}, {name:'KEY',valueFrom:{secretKeyRef:{}}}, {name:'COUNT',value:'0'},
+    ];
+    const fields = detailInstallRows(app);
+    const props = vue.reactive({field:fields[0]});
+    const controls = mod.default.setup(props, {expose(){}});
+    assert.equal(controls.displayValue.value, '••••••');
+    await controls.copyConfig();
+    assert.equal(controls.displayValue.value, '••••••');
+    controls.masked.value = false;
+    assert.equal(controls.displayValue.value, 'first');
+    controls.masked.value = true;
+    assert.equal(controls.displayValue.value, '••••••');
+    controls.masked.value = false;
+    props.field = fields[1];
+    await vue.nextTick();
+    assert.equal(controls.displayValue.value, '••••••');
+    controls.masked.value = false;
+    await controls.copyConfig();
+    for (const field of fields.slice(2)) {
+        props.field = field;
+        await vue.nextTick();
+        assert.equal(field.readSecret, undefined);
+        await controls.copyConfig();
+    }
+    props.inline = true;
+    props.field = fields[0];
+    await vue.nextTick();
+    assert.equal(controls.canCopy.value, false);
+    controls.masked.value = false;
+    assert.equal(controls.displayValue.value, 'first');
+    await controls.copyConfig();
+    assert.deepEqual(copied, ['first','second','0']);
 });
 
 test('usage bars use actual measurements, separate unequal directions and distinguish zero from missing', async () => {

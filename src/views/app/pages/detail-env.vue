@@ -10,7 +10,10 @@
                         <template #content>{{ row.description }}</template>
                     </a-popover>
                 </dt>
-                <dd>{{ row.value || '-' }}</dd>
+                <dd>
+                    <config-value v-if="row.readSecret" :field="row" inline />
+                    <template v-else>{{ row.value || '-' }}</template>
+                </dd>
             </template>
         </dl>
     </section>
@@ -20,6 +23,7 @@
 import { ref, watch } from 'vue';
 import { k8sproxy } from '@/utils/api';
 import { detailInstallRows, loadAppInstallation } from '@/utils/app-overview.mjs';
+import ConfigValue from './config-value.vue';
 
 const props = defineProps(['data', 'group', 'canEdit']);
 const rows = ref([]);

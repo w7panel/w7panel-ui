@@ -517,7 +517,7 @@ function installedParams(app, group, options, params) {
     return fields;
 }
 
-export function detailInstallRows(app, { group, installOptions, separateUnit = false } = {}) {
+export function detailInstallRows(app, { group, installOptions, separateUnit = false, includeDefaults = true } = {}) {
     if (!app?.metadata) return [];
     let params;
     try { params = startParams(app); } catch { params = []; }
@@ -528,19 +528,20 @@ export function detailInstallRows(app, { group, installOptions, separateUnit = f
     return fields.map(param => {
         const { name, title, description, unit } = param;
         const source = env.find(item => item.name === name);
-        const entry = source?.valueFrom ? source : installed.length ? param
-            : source ?? { value: param.value ?? param.values_text };
         const sensitive = param.password || param.type === 'password' || /password|passwd|secret|token|private[_-]?key|api[_-]?key/i.test(name);
-        let value = String(entry?.value ?? '');
-        if (entry?.valueFrom) value = '引用值';
-        else if (value && sensitive) value = '••••••';
-        const copyValue = !sensitive && !entry?.valueFrom && entry?.value != null ? String(entry.value) : '';
+        const entry = source?.valueFrom ? source : installed.length ? param : source;
+        const fallback = !entry && includeDefaults && !sensitive ? param.value ?? param.values_text : '';
+        const raw = String(entry?.value ?? fallback ?? '');
+        // Keep plaintext out of the serialized row and the masked input.
+        const readSecret = sensitive && raw && !entry?.valueFrom ? () => raw : undefined;
+        const value = entry?.valueFrom ? '引用值' : readSecret ? '••••••' : raw;
+        const copyValue = !sensitive && !entry?.valueFrom ? raw : '';
         const displayUnit = copyValue && unit ? String(unit) : '';
         return {
-            title: title || name, description, copyValue,
+            title: title || name, description, copyValue, readSecret,
             value: displayUnit && !separateUnit ? value + ' ' + displayUnit : value,
             unit: separateUnit ? displayUnit : '',
-            multiline: param.type === 'textarea' || /[\r\n]/.test(value),
+            multiline: param.type === 'textarea' || /[\r\n]/.test(raw),
         };
     });
 }

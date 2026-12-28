@@ -44,16 +44,7 @@
                             <a-form-item v-for="(field, index) in row.fields" :key="index">
                                 <template #label><span class="config-label">{{ field.title }}</span></template>
                                 <div class="config-field">
-                                    <div class="config-input">
-                                        <a-textarea v-if="field.multiline" :model-value="field.value || '-'"
-                                            :textarea-attrs="{ readonly: true, 'aria-label': field.title }" :auto-size="{ minRows: 2, maxRows: 20 }" />
-                                        <a-input v-else readonly :model-value="field.value || '-'" :input-attrs="{ 'aria-label': field.title }" />
-                                        <span v-if="field.unit">{{ field.unit }}</span>
-                                        <a-button v-if="field.copyValue" type="text" size="small" title="点击复制"
-                                            :aria-label="'复制' + field.title" @click="copyConfig(field.copyValue)">
-                                            <template #icon><icon-copy /></template>
-                                        </a-button>
-                                    </div>
+                                    <config-value :field="field" />
                                     <div v-if="field.description" class="mt-4 c-aa">{{ field.description }}</div>
                                 </div>
                             </a-form-item>
@@ -150,7 +141,7 @@ import { defineAsyncComponent } from 'vue';
 import { panelApi, k8sproxy } from '@/utils/api';
 import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
-import { useClipboard } from '@vueuse/core';
+import ConfigValue from './config-value.vue';
 import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
 import WorkloadResources from '@/components/workload-resources.vue';
 import { resourceForm } from '@/utils/workload-resources.mjs';
@@ -165,12 +156,8 @@ export default {
     props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
     components: {
-        yamlDrawer, ResourceQuotaModal, WorkloadResources,
+        yamlDrawer, ResourceQuotaModal, WorkloadResources, ConfigValue,
         SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
-    },
-    setup() {
-        const { copy } = useClipboard({ legacy: true });
-        return { copy };
     },
     data() {
         return {
@@ -270,14 +257,6 @@ export default {
             return 'normal';
         },
         limitsText: workloadLimitsText,
-        async copyConfig(value) {
-            try {
-                await this.copy(value);
-                this.$message.success('已复制');
-            } catch {
-                this.$message.error('复制失败，请手动复制');
-            }
-        },
         openPod(row) {
             if (!this.editable || !this.appGroup || !row.app || this.loading || this.batching) return;
             const template = row.app.spec.template;
@@ -411,7 +390,7 @@ export default {
                 const lifecycle = installation?.lifecycle ?? null;
                 for (const row of resources) {
                     if (row.app) row.configFields = detailInstallRows(row.app, {
-                        group: appGroup, installOptions: installation?.installOptions, separateUnit: true,
+                        group: appGroup, installOptions: installation?.installOptions, separateUnit: true, includeDefaults: false,
                     });
                 }
                 if (resources.some(r => r.isApp && !r.app)) warnings.push('部分应用状态不可用，请检查权限或刷新');
@@ -688,9 +667,6 @@ h4 { font-size: 16px; font-weight: 400; }
 .config-values { padding: 20px 12px 0; overflow-y: auto; overflow-wrap: anywhere; }
 .config-label { display: inline-block; width: max-content; max-width: 160px; white-space: pre-wrap; line-height: 1.5; vertical-align: middle; }
 .config-field { width: 100%; min-width: 0; }
-.config-input { display: flex; align-items: center; gap: 8px; }
-.config-input > :first-child { flex: 1; min-width: 0; }
-.config-input > button { flex: none; }
 .batch { margin-left: auto; }
 .toolbar { margin-bottom: 16px; gap: 8px; padding-top: 24px; border-top: 1px solid var(--color-border-2); }
 .toolbar :deep(.arco-select) { width: 160px; max-width: 40%; }
