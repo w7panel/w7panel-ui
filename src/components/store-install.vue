@@ -334,7 +334,7 @@
 </template>
 
 <script>
-import { logicalGroupName, getAppGroupDomainSummary, getAppGroupTitle, appGroupIdentity, clusterGroupName, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
+import { logicalGroupName, getAppGroupNetworkStatus, getAppGroupTitle, appGroupIdentity, clusterGroupName, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { installParamDefaults } from '@/utils/app-install-params';
 import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
@@ -1182,7 +1182,7 @@ export default {
                     icon: data?.spec?.info?.icon,
                 }
                 if(!this.is_component && !this.$route.query.domain){
-                    const { domains, defaultDomain } = getAppGroupDomainSummary(data);
+                    const { domains, defaultDomain } = getAppGroupNetworkStatus(data);
                     this.domain = defaultDomain || domains[0] || '';
                 }
                 this.identifie = getAppGroupIdentifie(data);
@@ -2063,7 +2063,7 @@ export default {
                         ? {...(current ? complete.job : {}), ...job, phase:install.phase}
                         : null;
                     if(!this.is_component && !this.$route.query.domain){
-                        const { domains, defaultDomain } = getAppGroupDomainSummary(res.data);
+                        const { domains, defaultDomain } = getAppGroupNetworkStatus(res.data);
                         this.domain = defaultDomain || domains[0] || '';
                     }
                     if(complete.job) await this.getStatusApp();

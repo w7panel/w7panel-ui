@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupDomainSummary, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
+import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupNetworkStatus, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
 
 test('AppGroup metadata reads only migrated keys', () => {
     const group = { metadata: { labels: {}, annotations: {
@@ -112,14 +112,14 @@ test('application getList consumes the filtered group array and clears empty res
     const methods = source.slice(source.indexOf('refreshList(){'), source.indexOf('createName(length){'));
     let items = [
         { metadata: { name: 'normal', labels: {'w7panel.com/namespace':'default'}, annotations:{'w7panel.com/domains':'["http://old.test"]'} },
-          status: { summary: { domains: ['https://new.test','http://new.test','javascript:alert(1)'], defaultDomain: 'https://new.test' } }, spec: {info:{title:'My app',icon:'new.svg'},addon:{title:'Original'},install:{zpkUrl:'repo',isHelm:true}} },
+          status: { network: { domains: ['https://new.test','http://new.test','javascript:alert(1)'], defaultDomain: 'https://new.test' } }, spec: {info:{title:'My app',icon:'new.svg'},addon:{title:'Original'},install:{zpkUrl:'repo',isHelm:true}} },
         { metadata: { name: 'plugin', labels: { 'w7panel.com/addon-type': 'app-plugin' } } },
         { metadata: { name: 'job', labels: { 'w7panel.com/resource-type': 'batch' } } },
         { metadata: { name: 'deleting', deletionTimestamp: '2026-12-01T00:00:00Z' } },
     ];
     const requests = [];
     const page = runInNewContext('({' + methods + '})', {
-        logicalGroupName, listAppGroupsByType, filterAppGroupWorkloadItems, getAppGroupTitle, getAppGroupDomainSummary, hasAppGroupAttribute,
+        logicalGroupName, listAppGroupsByType, filterAppGroupWorkloadItems, getAppGroupTitle, getAppGroupNetworkStatus, hasAppGroupAttribute,
         k8sproxy: { get: async () => ({ data: { items } }) },
         panelApi: { get: async () => ({ data: {} }) },
         axios: { get: async url => { requests.push(url); return { data: { version: '2' } }; } },
@@ -132,7 +132,7 @@ test('application getList consumes the filtered group array and clears empty res
     assert.deepEqual(Array.from(page.data, row => row.groupName), ['normal']);
     assert.deepEqual(page.data[0].domain_apps, ['https://new.test']);
     assert.equal(page.data[0].defaultDomain, 'https://new.test');
-    assert.deepEqual(getAppGroupDomainSummary({metadata:items[0].metadata}), {domains:[], defaultDomain:''});
+    assert.deepEqual(getAppGroupNetworkStatus({metadata:items[0].metadata}), {domains:[], defaultDomain:''});
     assert.equal(page.data[0].title, 'My app');
     assert.equal(page.data[0].icon, 'new.svg');
     assert.equal(page.data[0].zpkurl, 'repo');
