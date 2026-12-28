@@ -16,7 +16,7 @@ test('CPU uses cores on both sides and preserves missing values', () => {
   assert.equal(displayPair('cpu', '8000m', '12'), '8 核 → 12 核')
   assert.equal(displayPair('cpu', '250m', '0.25'), '0.25 核 → 0.25 核')
   assert.equal(displayPair('cpu', '1001m', '1.001'), '1.001 核 → 1.001 核')
-  assert.equal(displayPair('cpu', undefined, '0'), '— → 0 核')
+  assert.equal(displayPair('cpu', undefined, '0'), '- → 0 核')
 })
 
 test('memory and ephemeral storage always use Gi across Kubernetes quantity formats', () => {
@@ -34,8 +34,8 @@ test('Gi values round to two places and preserve missing values', () => {
   assert.equal(displayPair('memory', '1.995Gi', '2Gi'), '2.00 Gi → 2.00 Gi')
   assert.equal(displayPair('ephemeral-storage', '1Ki', '1.5Ki'), '0.00 Gi → 0.00 Gi')
   assert.equal(displayPair('memory', '0E', '0Ki'), '0.00 Gi → 0.00 Gi')
-  assert.equal(displayPair('memory', null, '2Gi'), '— → 2.00 Gi')
-  assert.equal(displayPair('memory', '', undefined), '— → —')
+  assert.equal(displayPair('memory', null, '2Gi'), '- → 2.00 Gi')
+  assert.equal(displayPair('memory', '', undefined), '- → -')
 })
 
 test('hugepages continue to choose a shared binary unit without rounding', () => {

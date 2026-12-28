@@ -3,17 +3,17 @@
         <div class="summary">
             <section class="app-info">
                 <img v-if="appIcon && appIcon !== failedIcon" :key="appIcon" class="app-icon" :src="appIcon" alt="应用图标" @error="failedIcon = appIcon" />
-                <div v-else class="app-icon fallback-icon" aria-label="默认应用图标"><icon-apps /></div>
+                <icon-common v-else class="app-icon" role="img" aria-label="默认应用图标" />
                 <div class="info-body">
                     <header>
-                        <h3>{{ info.应用名称 || '—' }}</h3>
+                        <h3>{{ info.应用名称 || '-' }}</h3>
                         <span v-if="info.当前版本" class="muted">{{ info.当前版本 }}</span>
                         <a-button v-if="editable && appGroup" type="text" size="small" aria-label="编辑应用名称" @click="openInfo">
                             <template #icon><icon-edit /></template>编辑
                         </a-button>
                         <a-badge :status="statusColor(groupStatus)" :text="groupStatus" />
                     </header>
-                    <a-typography-text class="description" :ellipsis="{ rows: 2, showTooltip: true }">{{ info.应用描述 || '—' }}</a-typography-text>
+                    <a-typography-text class="description" :ellipsis="{ rows: 2, showTooltip: true }">{{ info.应用描述 || '-' }}</a-typography-text>
                 </div>
                 <div class="quota-card">
                     <header>
@@ -30,7 +30,7 @@
                                 :style="{ width: Math.min(100, (item.ratio || 0) * 100) + '%' }"></div>
                             <span>{{ displayQuota(item.key, item.used) }}</span>
                         </div>
-                        <span>{{ !appGroup ? '—' : item.total == null ? '不限制' : '总额 ' + displayQuota(item.key, item.total) }}</span>
+                        <span>{{ !appGroup ? '-' : item.total == null ? '不限制' : '总额 ' + displayQuota(item.key, item.total) }}</span>
                     </div>
                 </div>
             </section>
@@ -44,16 +44,7 @@
                             <a-form-item v-for="(field, index) in row.fields" :key="index">
                                 <template #label><span class="config-label">{{ field.title }}</span></template>
                                 <div class="config-field">
-                                    <div class="config-input">
-                                        <a-textarea v-if="field.multiline" :model-value="field.value || '—'"
-                                            :textarea-attrs="{ readonly: true, 'aria-label': field.title }" :auto-size="{ minRows: 2, maxRows: 20 }" />
-                                        <a-input v-else readonly :model-value="field.value || '—'" :input-attrs="{ 'aria-label': field.title }" />
-                                        <span v-if="field.unit">{{ field.unit }}</span>
-                                        <a-button v-if="field.copyValue" type="text" size="small" title="点击复制"
-                                            :aria-label="'复制' + field.title" @click="copyConfig(field.copyValue)">
-                                            <template #icon><icon-copy /></template>
-                                        </a-button>
-                                    </div>
+                                    <config-value :field="field" />
                                     <div v-if="field.description" class="mt-4 c-aa">{{ field.description }}</div>
                                 </div>
                             </a-form-item>
@@ -150,7 +141,7 @@ import { defineAsyncComponent } from 'vue';
 import { panelApi, k8sproxy } from '@/utils/api';
 import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
-import { useClipboard } from '@vueuse/core';
+import ConfigValue from './config-value.vue';
 import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
 import WorkloadResources from '@/components/workload-resources.vue';
 import { resourceForm } from '@/utils/workload-resources.mjs';
@@ -158,19 +149,15 @@ import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } fr
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
 import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatResource, perPod,
-    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, quotaUsage, workloadLimitsText, podResourcePatch, detailInstallRows,
+    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, quotaUsage, workloadLimitsText, podResourcePatch, loadDetailInstallRows,
     loadAppInstallation, loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
     props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
     components: {
-        yamlDrawer, ResourceQuotaModal, WorkloadResources,
+        yamlDrawer, ResourceQuotaModal, WorkloadResources, ConfigValue,
         SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
-    },
-    setup() {
-        const { copy } = useClipboard({ legacy: true });
-        return { copy };
     },
     data() {
         return {
@@ -286,14 +273,6 @@ export default {
             return 'normal';
         },
         limitsText: workloadLimitsText,
-        async copyConfig(value) {
-            try {
-                await this.copy(value);
-                this.$message.success('已复制');
-            } catch {
-                this.$message.error('复制失败，请手动复制');
-            }
-        },
         openPod(row) {
             if (!this.editable || !this.appGroup || !row.app || this.loading || this.batching) return;
             const template = row.app.spec.template;
@@ -425,11 +404,14 @@ export default {
                 ]);
                 if (id !== this.request) return;
                 const lifecycle = installation?.lifecycle ?? null;
-                for (const row of resources) {
-                    if (row.app) row.configFields = detailInstallRows(row.app, {
-                        group: appGroup, installOptions: installation?.installOptions, separateUnit: true,
+                const cache = new Map();
+                await Promise.all(resources.filter(row => row.app).map(async row => {
+                    row.configFields = await loadDetailInstallRows(row.app, {
+                        panel: panelApi, cache,
+                        group: appGroup, installOptions: installation?.installOptions, separateUnit: true, includeDefaults: false,
                     });
-                }
+                }));
+                if (id !== this.request) return;
                 if (resources.some(r => r.isApp && !r.app)) warnings.push('部分应用状态不可用，请检查权限或刷新');
                 if (appGroup && this.editable && !lifecycle) {
                     warnings.push('无法确认应用来源，请检查安装声明和读取权限');
@@ -687,7 +669,6 @@ h4 { font-size: 16px; font-weight: 400; }
 .description { margin: 8px 0 0; overflow-wrap: anywhere; }
 .app-info { display: grid; grid-template-columns: 60px minmax(0,1fr); gap: 16px 20px; align-content: start; }
 .app-icon { width: 60px; height: 60px; object-fit: contain; border-radius: 10%; }
-.fallback-icon { display: grid; place-items: center; background: var(--color-fill-2); color: var(--color-text-3); font-size: 32px; }
 .quota-card { grid-column: 2; display: grid; gap: 12px; }
 .quota-row { display: grid; grid-template-columns: 4em minmax(0,1fr) minmax(108px,30%); gap: 12px; align-items: center; color: var(--color-text-2); }
 .bar { position: relative; background: var(--color-fill-3); border-radius: 12px; overflow: hidden; text-align: center; font-size: 12px; line-height: 20px; }
@@ -704,9 +685,6 @@ h4 { font-size: 16px; font-weight: 400; }
 .config-values { padding: 20px 12px 0; overflow-y: auto; overflow-wrap: anywhere; }
 .config-label { display: inline-block; width: max-content; max-width: 160px; white-space: pre-wrap; line-height: 1.5; vertical-align: middle; }
 .config-field { width: 100%; min-width: 0; }
-.config-input { display: flex; align-items: center; gap: 8px; }
-.config-input > :first-child { flex: 1; min-width: 0; }
-.config-input > button { flex: none; }
 .batch { margin-left: auto; }
 .toolbar { margin-bottom: 16px; gap: 8px; padding-top: 24px; border-top: 1px solid var(--color-border-2); }
 .toolbar :deep(.arco-select) { width: 160px; max-width: 40%; }

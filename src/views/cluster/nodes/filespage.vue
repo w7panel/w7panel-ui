@@ -1,7 +1,7 @@
 <template>
-    <div class="padding-20">
+    <div class="node-files-page padding-20 df df-c">
         <Breadcrumb :routes="routes" />
-        <div class="bg-white">
+        <div class="node-files-content bg-white fc">
             <file-component :is_component="true" origin="nodes" :ip="$route.query.ip" />
         </div>
     </div>
@@ -36,6 +36,7 @@ export default {
 }
 </script>
 
-<style>
-
+<style scoped>
+.node-files-page { height: 100%; }
+.node-files-content { min-height: 0; }
 </style>

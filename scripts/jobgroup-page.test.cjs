@@ -292,7 +292,7 @@ test('group page loads usage only when the popover opens', async t => {
     assert.equal(path, '/namespaces/default/appgroups/batch/usage');
     return {data: {cpu:'350m'}};
   };
-  assert.equal(model.quotaRows(current)[0].used, '—');
+  assert.equal(model.quotaRows(current)[0].used, '-');
   assert.equal(calls, 0);
   model.showUsage(current, true);
   await new Promise(resolve => setImmediate(resolve));
