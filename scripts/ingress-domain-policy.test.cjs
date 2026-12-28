@@ -225,14 +225,14 @@ test('a single fragment is bounded by literal labels, including partial labels',
   assert.match(templates.domainTemplateError('*.w7.com','abc.w7.com',[{domain:'other.com'}]), /白名单/);
 });
 
-function domainView() {
+function domainView(workload = {}) {
   const writes = [], warnings = [];
   const save = async (url,data) => {
     writes.push({url,data});
     return {data};
   };
   const options = component('src/views/app/pages/domain.vue',{
-    k8sproxy: { post:save, put:save, patch:save }, applyWildcardSsl:async()=>{}, isAutoSslIssuer:()=>false,
+    k8sproxy: { post:save, put:save, patch:save, get:async()=>({data:workload}) }, applyWildcardSsl:async()=>{}, isAutoSslIssuer:()=>false,
     ensureWildcardResolution:async()=>true, getAppGroupApi:()=>'/group', loadDomainWhiteList:async()=>[{domain:'w7.com'}],
   });
   const view = {
@@ -242,11 +242,36 @@ function domainView() {
     $message:{ warning:s=>warnings.push(s), success:()=>{}, error:s=>warnings.push(s) }, $emit(){},
     createName:()=> 'test', domainToname:host=>host.replaceAll('.','-'), getList(){}, refreshGroup(){},
   };
-  for(const key of ['groupTemplate','formTemplate','domainFormFullHost','formCardFullHost']) {
+  for(const key of ['appDefaultDomain','groupTemplate','formTemplate','domainFormFullHost','formCardFullHost']) {
     Object.defineProperty(view,key,{get:()=>options.computed[key].call(view)});
   }
   return view;
 }
+
+test('only edits to the default domain patch the summary and the first workload DOMAIN_URL', async () => {
+  for (const isDefault of [true, false]) {
+    const view = domainView({spec:{template:{spec:{containers:[{name:'web',env:[{name:'DOMAIN_URL',value:'old'}]}]}}}});
+    view.appList = [{kind:'deployments',name:'site'},{kind:'deployments',name:'skip'}];
+    const host = 'abc.old.w7.com';
+    const row = {name:'root',host,fullDomain:'http://'+host,app:'app',originType:2};
+    view.groupData.status = {summary:{domains:[row.fullDomain],defaultDomain:isDefault ? row.fullDomain : 'https://other.test'}};
+    const root = ingress('root',{});
+    root.spec.rules[0].host = host;
+    view.dataList = [root];
+    assert.equal(view.domainDeleteDenied(row),isDefault);
+    await view.domainFormShow(row);
+    Object.assign(view.domainForm,{domain:'abc.new.w7.com',auto_ssl:true});
+    await view.submitDomainForm({noMessage:true});
+    assert.equal(view.writes.length,isDefault ? 3 : 1);
+    if (!isDefault) continue;
+    const [,group,workload] = view.writes;
+    assert.equal(group.url,'/group');
+    const url = 'https://abc.new.w7.com';
+    assert.deepEqual(JSON.parse(JSON.stringify(group.data)),{status:{summary:{defaultDomain:url}}});
+    assert.equal(workload.url,'/apis/apps/v1/namespaces/default/deployments/site');
+    assert.equal(workload.data.spec.template.spec.containers[0].env[0].value,url);
+  }
+});
 
 test('proxy path edits preserve bound hosts and hyphenated match keys when switching regex mode', async () => {
   const view = domainView();

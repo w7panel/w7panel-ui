@@ -250,7 +250,7 @@ import helmForm from '../pages/helm-form.vue';
 import { getPermission,getFileEditor,getUserInfo } from '@/utils/auth';
 import {
     filterAppGroupWorkloadItems,
-    getAppGroupAnnotation,
+    getAppGroupDomainSummary,
     listAppGroupsByType,
     hasAppGroupAttribute,
     getAppGroupListRouteName,
@@ -503,7 +503,8 @@ export default {
                 if(this.$route.name !== routeName){return}
                 const list = groups.map(i=>{
                     
-                    let domain_apps = [];
+                    const { domains, defaultDomain } = getAppGroupDomainSummary(i);
+                    const domain_apps = this.dedupeDomains(domains);
                     let statusItem = filterAppGroupWorkloadItems(i?.status?.runtime?.items || []);
                     let childrenApp = statusItem.map(si=>({
                         title: si.title||si.name,
@@ -512,10 +513,6 @@ export default {
                         kind: si.kind.toLowerCase() + 's',
                         ready: si.ready,
                     }));
-                    try{
-                        domain_apps = JSON.parse(getAppGroupAnnotation(i, 'domains'));
-                        domain_apps = this.dedupeDomains(domain_apps);
-                    }catch(e){}
                     return {
                         title: getAppGroupTitle(i),
                         deletionTimestamp: i?.metadata?.deletionTimestamp,
@@ -528,7 +525,7 @@ export default {
                         deployStatus: i.status?.install?.phase,
                         zpkurl: i?.spec?.install?.zpkUrl || '',
                         isHelm: i?.spec?.install?.isHelm,
-                        defaultDomain: '',
+                        defaultDomain,
                         childrenApp,
                         domain_apps,
                         denyDelete: hasAppGroupAttribute(i, 'deny-delete'),

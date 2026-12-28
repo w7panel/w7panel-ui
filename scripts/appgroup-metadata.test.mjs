@@ -2,17 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
+import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupDomainSummary, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
 
 test('AppGroup metadata reads only migrated keys', () => {
     const group = { metadata: { labels: {}, annotations: {
         'w7.cc/manifest-type': 'tradition',
         'w7.cc/deny-delete': 'true',
-        'w7.cc/domains': '["old"]',
+        'w7.cc/ingress-config': '["old"]',
     } } };
     assert.equal(getAppGroupApplicationType(group), '');
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
-    assert.equal(getAppGroupAnnotation(group, 'domains'), undefined);
+    assert.equal(getAppGroupAnnotation(group, 'ingress-config'), undefined);
     group.metadata.annotations['w7.cc/identifie'] = 'old';
     assert.equal(getAppGroupIdentifie(group), '');
     group.metadata.labels['w7panel.com/identifie'] = 'current';
@@ -20,12 +20,12 @@ test('AppGroup metadata reads only migrated keys', () => {
     assert.equal(getAppGroupIdentifie({spec:{identifie:'demo'}}), 'demo');
     group.metadata.labels['w7panel.com/manifest-type'] = 'docker';
     group.metadata.annotations['addon.w7panel.com/app-attribute'] = '["deny-delete"]';
-    group.metadata.annotations['w7panel.com/domains'] = '[]';
+    group.metadata.annotations['w7panel.com/ingress-config'] = '[]';
     assert.equal(getAppGroupApplicationType(group), '');
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
     group.metadata.labels['addon.w7panel.com/official-app'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), false);
-    assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
+    assert.equal(getAppGroupAnnotation(group, 'ingress-config'), '[]');
     group.metadata.labels['w7panel.com/addon-type'] = 'helm';
     group.metadata.labels['w7panel.com/core-app'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'core-app'), true);
@@ -111,14 +111,15 @@ test('application getList consumes the filtered group array and clears empty res
     const source = readFileSync(new URL('../src/views/app/apps/index.vue', import.meta.url), 'utf8');
     const methods = source.slice(source.indexOf('refreshList(){'), source.indexOf('createName(length){'));
     let items = [
-        { metadata: { name: 'normal', labels: {'w7panel.com/namespace':'default'} }, spec: {info:{title:'My app',icon:'new.svg'},addon:{title:'Original'},install:{zpkUrl:'repo',isHelm:true}} },
+        { metadata: { name: 'normal', labels: {'w7panel.com/namespace':'default'}, annotations:{'w7panel.com/domains':'["http://old.test"]'} },
+          status: { summary: { domains: ['https://new.test','http://new.test','javascript:alert(1)'], defaultDomain: 'https://new.test' } }, spec: {info:{title:'My app',icon:'new.svg'},addon:{title:'Original'},install:{zpkUrl:'repo',isHelm:true}} },
         { metadata: { name: 'plugin', labels: { 'w7panel.com/addon-type': 'app-plugin' } } },
         { metadata: { name: 'job', labels: { 'w7panel.com/resource-type': 'batch' } } },
         { metadata: { name: 'deleting', deletionTimestamp: '2026-12-01T00:00:00Z' } },
     ];
     const requests = [];
     const page = runInNewContext('({' + methods + '})', {
-        logicalGroupName, listAppGroupsByType, filterAppGroupWorkloadItems, getAppGroupTitle, getAppGroupAnnotation, hasAppGroupAttribute,
+        logicalGroupName, listAppGroupsByType, filterAppGroupWorkloadItems, getAppGroupTitle, getAppGroupDomainSummary, hasAppGroupAttribute,
         k8sproxy: { get: async () => ({ data: { items } }) },
         panelApi: { get: async () => ({ data: {} }) },
         axios: { get: async url => { requests.push(url); return { data: { version: '2' } }; } },
@@ -129,6 +130,9 @@ test('application getList consumes the filtered group array and clears empty res
     page.appManifestType = '';
     await page.getList();
     assert.deepEqual(Array.from(page.data, row => row.groupName), ['normal']);
+    assert.deepEqual(page.data[0].domain_apps, ['https://new.test']);
+    assert.equal(page.data[0].defaultDomain, 'https://new.test');
+    assert.deepEqual(getAppGroupDomainSummary({metadata:items[0].metadata}), {domains:[], defaultDomain:''});
     assert.equal(page.data[0].title, 'My app');
     assert.equal(page.data[0].icon, 'new.svg');
     assert.equal(page.data[0].zpkurl, 'repo');
@@ -297,7 +301,7 @@ test('only panel labels enable AppGroup flags', () => {
     const labels = { 'w7panel.com/deny-delete': 'true', 'addon.w7panel.com/deny-delete': 'false',
         'addon.w7panel.com/official-app': 'true', 'app.w7panel.com/core-app': 'true' };
     const group = { metadata: { labels, annotations: { 'addon.w7panel.com/app-attribute': '["custom"]',
-        'addon.w7panel.com/domains': 'forged', 'w7panel.com/domains': '[]' } } };
+        'addon.w7panel.com/ingress-config': 'forged', 'w7panel.com/ingress-config': '[]' } } };
     assert.equal(hasAppGroupAttribute(group, 'deny-delete'), true);
     assert.equal(hasAppGroupAttribute(group, 'core-app'), false);
     labels['addon.w7panel.com/deny-delete'] = 'true';
@@ -312,5 +316,5 @@ test('only panel labels enable AppGroup flags', () => {
     labels['w7panel.com/core-app'] = 'true';
     assert.equal(hasAppGroupAttribute(group, 'core-app'), true);
     assert.equal(getAppGroupAnnotation(group, 'app-attribute'), '["custom"]');
-    assert.equal(getAppGroupAnnotation(group, 'domains'), '[]');
+    assert.equal(getAppGroupAnnotation(group, 'ingress-config'), '[]');
 });

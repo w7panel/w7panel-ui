@@ -309,7 +309,7 @@
 </template>
 
 <script>
-import { helmReleaseName, getAppGroupApi, groupListPath } from '@/utils/appgroup';
+import { helmReleaseName, groupListPath } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
@@ -759,7 +759,6 @@ export default {
                             useLoadingStore().loading = false;
                         }
 
-                        await this.updateGroupDomain();
 
                         this.domainForm.show = false;
                         if(await ensureWildcardResolution(fullDomain, this.namespaceActive, this.domainForm.dnsProfileId, this.domainForm.autoResolve)) this.$message.success("修改成功");
@@ -827,30 +826,11 @@ export default {
                     
                     await applyWildcardSsl(data, this.domainForm.dnsProfileId);
                     return k8sproxy.post("/apis/networking.k8s.io/v1/namespaces/"+ this.namespaceActive +"/ingresses", data).then(async res=>{
-                        await this.updateGroupDomain();
                         this.domainForm.show = false;
                         if(await ensureWildcardResolution(fullDomain, this.namespaceActive, this.domainForm.dnsProfileId, this.domainForm.autoResolve)) this.$message.success("创建成功");
                         this.getDomain();
                     })
                 }
-            });
-        },
-        updateGroupDomain(){
-            let search = 'group=' + this.domain.groupName;
-            return k8sproxy.get('/apis/networking.k8s.io/v1/namespaces/'+ this.namespaceActive +'/ingresses?labelSelector='+search, {loading:true}).then(res=>{
-                let data = res?.data?.items || [];
-                let arr = data.map(i=>{
-                    let is_auto_ssl = isAutoSslIssuer(i?.metadata?.annotations?.['cert-manager.io/cluster-issuer']);
-                    let d = i.spec.rules[0];
-                    let host = d.host;
-                    let path = d.http.paths[0].path;
-                    return (is_auto_ssl?'https://':'http://') + host + (path=='/'?'':path);
-                })
-                // 修改group
-                return k8sproxy.patch(getAppGroupApi(this.domain.groupName),
-                    {metadata: { annotations: {'w7panel.com/domains': JSON.stringify(arr)}}},
-                    {headers: {'Content-Type': 'application/merge-patch+json'}},
-                );
             });
         },
         async bindDomain(){

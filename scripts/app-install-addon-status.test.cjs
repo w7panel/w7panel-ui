@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {groupPath,getAppGroupApi,appGroupIdentity} = require('../src/utils/appgroup.ts');
+const {groupPath,getAppGroupApi,getAppGroupDomainSummary,appGroupIdentity} = require('../src/utils/appgroup.ts');
 const source = fs.readFileSync(path.join(__dirname,'../src/components/store-install.vue'),'utf8');
 const method = source.slice(source.indexOf('        async getStatus(name){'),source.indexOf('        async getStatusApp(){')).trim().replace(/,$/,'');
 function setup(installation,group){
@@ -11,7 +11,7 @@ function setup(installation,group){
   group={...group,metadata:{name:'tenant.requested',labels:{'w7panel.com/namespace':'tenant'},...group.metadata}};
  }
  const calls=[];let polls=0;
- const getStatus=vm.runInNewContext('({'+method+'}).getStatus',{groupPath,getAppGroupApi,appGroupIdentity,
+ const getStatus=vm.runInNewContext('({'+method+'}).getStatus',{groupPath,getAppGroupApi,getAppGroupDomainSummary,appGroupIdentity,
   clearTimeout(){},setTimeout(){polls++;return 1},
   k8sproxy:{async get(url){calls.push(url);const data=url.startsWith('/apis/addon.w7panel.com/')?installation:group;if(data instanceof Error)throw data;return {data}}},
  });
@@ -20,6 +20,14 @@ function setup(installation,group){
 }
 const missing=()=>Object.assign(new Error('missing'),{response:{status:404}});
 const readyGroup={spec:{install:{isHelm:true}},status:{install:{phase:'deployed'}}};
+test('installation prefers the default entry and respects an explicit domain',async()=>{
+ for(const [domain,expected] of [['', 'https://shop.test'],['https://custom.test','https://custom.test']]){
+  const ctx=setup(null,{...readyGroup,status:{...readyGroup.status,summary:{domains:['http://alt.test'],defaultDomain:'https://shop.test'}}});
+  Object.assign(ctx.state,{installationName:'',is_component:false,$route:{query:{domain}},domain});
+  await ctx.run();
+  assert.equal(ctx.state.domain,expected);
+ }
+});
 test('waits for AppGroup creation after persisting Install',async()=>{
  const ctx=setup({metadata:{generation:1},status:{phase:'Pending'}},missing());await ctx.run();
  assert.equal(ctx.state.complete.status,3);assert.equal(ctx.polls,1);

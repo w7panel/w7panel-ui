@@ -63,7 +63,7 @@
                 <a-option v-for="kind in kinds" :key="kind" :value="kind">{{ kind }}</a-option>
             </a-select>
             <a-input-search v-model="keyword" allow-clear placeholder="请输入资源名称" />
-            <a-tooltip content="刷新资源"><a-button aria-label="刷新资源" :loading="loading" :disabled="batching" @click="load()"><template #icon><icon-sync /></template></a-button></a-tooltip>
+            <a-tooltip content="刷新资源"><a-button aria-label="刷新资源" :loading="loading" :disabled="batching" @click="startUsage(); load()"><template #icon><icon-sync /></template></a-button></a-tooltip>
             <div v-if="editable" class="batch">
                 <a-button :type="groupStatus === '已停用' ? 'secondary' : 'primary'" :disabled="!canBatch('restart')" @click="confirmBatch('restart')"><template #icon><icon-refresh /></template>全部重启</a-button>
                 <a-button v-if="canBatch('start')" :type="groupStatus === '已停用' ? 'primary' : 'secondary'" @click="confirmBatch('start')"><template #icon><icon-play-arrow /></template>全部启动</a-button>
@@ -149,7 +149,7 @@ import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } fr
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
 import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatResource, perPod,
-    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, quotaUsage, workloadLimitsText, podResourcePatch, loadDetailInstallRows,
+    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, quotaUsage, workloadLimitsText, podResourcePatch, loadDetailInstallRows,
     loadAppInstallation, loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
@@ -161,7 +161,7 @@ export default {
     },
     data() {
         return {
-            resources: [], keyword: '', filter: 'apps', workloadKinds,
+            liveUsage: {}, stopUsage: null, resources: [], keyword: '', filter: 'apps', workloadKinds,
             loading: false, batching: false, warning: '', request: 0, apis: {},
             configId: null, appGroup: null, lifecycle: null, editInfo: null, editPod: null, tool: null, yamlData: null,
             failedIcon: '', editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
@@ -199,7 +199,7 @@ export default {
             return this.configApps.find(row => row.id === this.configId)
                 || this.configApps.find(row => row.fields.length) || this.configApps[0];
         },
-        usage() { return quotaUsage(this.appGroup, this.quotaSummary); },
+        usage() { return quotaUsage(this.appGroup, this.quotaSummary, this.liveUsage); },
         canEditQuota() { return this.isFounder && !!this.editable && !!this.appGroup && !!this.lifecycle; },
         quotaChanges() {
             return this.editQuota ? groupQuotaChanges(this.editQuota.form, this.editQuota.record.kind) : {};
@@ -229,6 +229,8 @@ export default {
     },
     watch: {
         groupPath: { immediate: true, handler() {
+            this.liveUsage = {};
+            if (this.stopUsage) this.startUsage();
             this.editQuota = null;
             this.failedIcon = '';
             this.appGroup = this.lifecycle = this.editInfo = this.editPod = this.tool = this.yamlData = null;
@@ -240,14 +242,28 @@ export default {
         } },
     },
     mounted() {
+        this.startUsage();
         window.addEventListener('w7panel-k8sinfo-change', this.refreshQuotaRole);
     },
+    activated() {
+        if (!this.stopUsage) this.startUsage();
+    },
+    deactivated() {
+        this.stopUsage?.();
+        this.stopUsage = null;
+    },
     beforeUnmount() {
+        this.stopUsage?.();
         window.removeEventListener('w7panel-k8sinfo-change', this.refreshQuotaRole);
         this.request++;
         clearTimeout(this.lifecycleTimer);
     },
     methods: {
+        startUsage() {
+            this.stopUsage?.();
+            const { namespace, groupName } = this.groupIdentity;
+            this.stopUsage = observeGroupUsage(panelApi, namespace, groupName, data => { this.liveUsage = data; }, true);
+        },
         displayQuota(key, value) {
             return formatResource(key, value).replace(/([GM])B$/, '$1i');
         },
@@ -503,7 +519,7 @@ export default {
                                 if (quota.total == null) continue;
                                 const increase = targets.reduce((sum, row) =>
                                     sum + perPod(row.app, quota.key) * row.targetReplicas, 0);
-                                const after = Math.max(quota.computed, quota.used) + increase;
+                                const after = Math.max(quota.computed, quota.allocated) + increase;
                                 if (!Number.isFinite(after)) throw new Error('无法确认可用配额，请刷新后再试');
                                 if (after > quota.total + 1e-9) throw new Error('启动后' + quota.name + '将超出配额');
                             }
