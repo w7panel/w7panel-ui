@@ -3,7 +3,7 @@ import { applyPodResources, resourceError } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
-import { GROUP_NAMESPACE_LABEL, START_PARAMS_ANNOTATION, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName } from './appgroup.ts';
+import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName } from './appgroup.ts';
 
 export { quantity };
 
@@ -489,17 +489,8 @@ function installOptionIndex(options, row, group) {
     return matches[0].index;
 }
 
-function startParams(app) {
-    const source = app.metadata.annotations?.[START_PARAMS_ANNOTATION];
-    if (!source) return [];
-    try {
-        const params = JSON.parse(source);
-        return Array.isArray(params) ? params.filter(p => typeof p?.name === 'string' && p.name.trim()) : [];
-    } catch { throw new Error('启动参数声明解析失败'); }
-}
-
 function workloadOption(app, group, options) {
-    if (!group?.metadata || !Array.isArray(options) || !options.length) return;
+    if (!app?.metadata || !group?.metadata || !Array.isArray(options) || !options.length) return;
     const { name, namespace = groupNamespace(group) } = app.metadata;
     try {
         const index = installOptionIndex(options, { app, kind: app.kind, name, namespace }, group);
@@ -507,8 +498,7 @@ function workloadOption(app, group, options) {
     } catch { return; } // Ambiguous modules must never borrow another workload's values.
 }
 
-function installedParams(app, group, options, params) {
-    const option = workloadOption(app, group, options);
+function installedParams(option, params) {
     if (!option) return [];
     const entries = option.envkv ?? option.envKv ?? [];
     if (!Array.isArray(entries)) return [];
@@ -525,19 +515,19 @@ function installedParams(app, group, options, params) {
         if (values.has(key) || definitions.has(key)) values.set(key, value);
     }
     const fields = [];
-    const domains = Array.isArray(option.domainGroups) ? option.domainGroups : [];
+    const domains = Array.isArray(option.domainGroups) ? option.domainGroups.filter(binding => binding?.host && binding.param) : [];
+    if (domains.length) {
+        // The installer can also save both URL variants for the same domain.
+        values.delete('DOMAIN_URL');
+        values.delete('DOMAIN_SSL_URL');
+    }
     for (const binding of domains) {
-        if (!binding?.host || !binding.param) continue;
         const key = binding.param === 'default' ? 'DOMAIN_URL' : binding.param;
         const definition = definitions.get(key);
         const title = definition?.title || (binding.param === 'default' ? '域名' : key);
         values.delete(key);
-        if (definition?.hidden) continue;
-        fields.push({ ...definition, name: key, title, value: binding.host });
-        if (binding.autoSSL != null) fields.push({
-            name: key + '.autoSSL', title: domains.length > 1 ? title + ' 自动 SSL' : '自动 SSL',
-            value: binding.autoSSL ? '开启' : '关闭',
-        });
+        fields.push({ ...definition, name: key, title, value: binding.host,
+            domainSSL: binding.autoSSL, multipleDomains: domains.length > 1 });
     }
     if (option.ingressHost && !domains.length && !values.has('DOMAIN_URL')) {
         values.set('DOMAIN_URL', option.ingressHost);
@@ -559,30 +549,22 @@ function hasTemplate(value, moduleName) {
     return moduleName ? parameterToken.test(value) : /%(HOST|PORT)%/.test(value);
 }
 
-function installFields(app, { group, installOptions, includeDefaults = true }) {
-    if (!app?.metadata) return [];
-    let params;
-    try { params = startParams(app); } catch { params = []; }
-    const installed = installedParams(app, group, installOptions, params).filter(param => !param.hidden);
+function installFields(app, option, params = []) {
+    const installed = installedParams(option, params);
     const env = app.spec?.template?.spec?.containers?.[0]?.env || [];
-    const fields = installed.length ? installed : params.filter(param => !param.hidden);
-    return fields.map(param => {
+    const fields = installed.length ? installed : params;
+    return fields.filter(param => !param.hidden).map(param => {
         const { name } = param;
         const source = env.find(item => item.name === name);
         const sensitive = param.password || param.type === 'password' || secretName.test(name);
         const entry = source?.valueFrom ? source : installed.length ? param : source;
+        // Config describes the fields. Only dependency templates may supply missing input.
         const declared = param.value ?? param.values_text;
-        const template = param.module_name && parameterToken.test(declared);
-        const fallback = !entry && (template || (includeDefaults && !sensitive)) ? declared : '';
-        let raw = String(entry?.value ?? fallback ?? '');
-        // Only templates may fall back to the deployed value. Explicit Install values, including '', win.
-        const pending = !entry?.valueFrom && hasTemplate(raw, param.module_name);
+        const template = param.module_name && parameterToken.test(declared) ? declared : '';
+        let raw = String(entry ? entry.value ?? '' : template);
         const containsSecret = [...raw.matchAll(parameterTokens)].some(([, key]) => secretName.test(key));
-        if (pending) {
-            const definition = params.find(item => item.name === name);
-            const resolved = [source?.value, definition?.value, definition?.values_text]
-                .find(value => value != null && value !== '' && !parameterToken.test(value));
-            if (resolved != null) raw = String(resolved);
+        if (!entry?.valueFrom && hasTemplate(raw, param.module_name) && source?.value && !parameterToken.test(source.value)) {
+            raw = String(source.value);
         }
         return { param, raw, sensitive: sensitive || containsSecret, reference: !!entry?.valueFrom };
     });
@@ -604,8 +586,14 @@ function displayInstallRow({ param, raw, sensitive, reference }, separateUnit) {
     };
 }
 
-export function detailInstallRows(app, options = {}) {
-    return installFields(app, options).map(field => displayInstallRow(field, options.separateUnit));
+function displayInstallRows(fields, separateUnit) {
+    return fields.flatMap(field => {
+        const row = displayInstallRow(field, separateUnit);
+        const { domainSSL, multipleDomains } = field.param;
+        if (domainSSL == null) return [row];
+        const title = multipleDomains ? row.title + ' 自动 SSL' : '自动 SSL';
+        return [row, displayInstallRow({ param: { title }, raw: domainSSL ? '开启' : '关闭' }, separateUnit)];
+    });
 }
 
 // Share lookups within this page load only. A different release can bind the same module elsewhere.
@@ -668,13 +656,9 @@ function installedEnvs(panel, cache, path, params) {
     return cache.get(key);
 }
 
-// Older workloads can retain %HOST% / %PORT% in both Install and env without the
-// start-params annotation. Only recover the dependency declaration, never defaults.
-async function dependencyDefinitions(app, { group, installOptions, repoUrl, panel }, cache) {
+async function installDefinitions(app, option, { group, installOptions, repoUrl, panel }, cache) {
     const url = group?.spec?.install?.zpkUrl || repoUrl || group?.spec?.addon?.repoUrl;
-    if (!url || !panel || !group?.metadata) return;
-    const option = workloadOption(app, group, installOptions);
-    if (installOptions?.length && !option) return;
+    if (!url || !panel || !group?.metadata || (installOptions?.length && !option)) return;
     try {
         const params = { repoUrl: configurationRepoUrl(url), namespace: groupNamespace(group) };
         const key = JSON.stringify(['/zpk/config', params]);
@@ -682,27 +666,19 @@ async function dependencyDefinitions(app, { group, installOptions, repoUrl, pane
         const { data } = await cache.get(key);
         const id = option?.identifie || workloadOption(app, group, data)?.identifie;
         if (!id) return;
-        const schema = storeModule(data, normalizeIdentifie(id));
-        return new Map(schema.startParams?.map(param => [param.name, param]));
+        return storeModule(data, normalizeIdentifie(id)).startParams ?? [];
     } catch {
-        return; // Unavailable or ambiguous schemas must not hide other configuration.
+        return; // Keep saved Install values when the schema is unavailable or ambiguous.
     }
 }
 
-export async function loadDetailInstallRows(app, options) {
-    const fields = installFields(app, options);
+export async function loadDetailInstallRows(app, options = {}) {
+    if (!app?.metadata) return [];
     const cache = options.cache || new Map();
-    const missing = fields.filter(field => !field.reference && !field.param.module_name && parameterToken.test(field.raw));
-    if (missing.length) {
-        const definitions = await dependencyDefinitions(app, options, cache);
-        for (const field of missing) {
-            const definition = definitions?.get(field.param.name);
-            if (!definition) continue;
-            field.param = { ...field.param, module_name: definition.module_name, hidden: definition.hidden };
-            field.sensitive ||= definition.password || definition.type === 'password';
-        }
-    }
-    return Promise.all(fields.filter(field => !field.param.hidden).map(async field => {
+    const option = workloadOption(app, options.group, options.installOptions);
+    const params = await installDefinitions(app, option, options, cache);
+    const visible = installFields(app, option, params);
+    await Promise.all(visible.map(async field => {
         if (!field.reference && field.param.module_name && parameterToken.test(field.raw)) {
             const values = await dependencyValues(app, field, { ...options, cache });
             field.raw = field.raw.replace(parameterTokens, (token, key) => {
@@ -710,8 +686,8 @@ export async function loadDetailInstallRows(app, options) {
                 return value == null || value === '' ? token : String(value);
             });
         }
-        return displayInstallRow(field, options.separateUnit);
     }));
+    return displayInstallRows(visible, options.separateUnit);
 }
 
 function configurationRepoUrl(repoUrl) {
@@ -736,22 +712,15 @@ function storeModule(modules, module) {
     return schema;
 }
 
-function startupFields(app, chart, params, option, entries, indices, schema, spec, isRoot) {
-    const storeParams = Array.isArray(schema.startParams) ? schema.startParams : [];
-    const definitions = new Map();
-    for (const item of [...params, ...storeParams]) {
-        if (!item?.name) continue;
-        const previous = definitions.get(item.name);
-        definitions.set(item.name, { ...previous, ...item,
-            hidden: previous?.hidden || item.hidden, module_name: previous?.module_name || item.module_name,
-            values_text: storageTemplate(previous || {}, item.name) || item.values_text || previous?.values_text });
-    }
+function startupFields(app, chart, option, entries, indices, schema, spec, isRoot) {
+    const storeParams = schema.startParams ?? [];
+    const definitions = new Map(storeParams.map(param => [param.name, param]));
     const capture = installedModule(schema, spec, option, isRoot, definitions, entries, indices);
     const resourceKeys = Object.values(chart?.resourceConfig?.parameters || {});
     const env = app.spec.template.spec.containers.flatMap(container => container.env || []);
     const fields = [];
-    for (const { name } of storeParams) {
-        const param = definitions.get(name) || {};
+    for (const param of storeParams) {
+        const { name } = param;
         const storage = storageTemplate(param, name);
         if (param.hidden || param.type?.startsWith('resource-') || resourceKeys.includes(name)
             || name.startsWith('W7_RESOURCE_') || name.endsWith('_RELEASE_NAME')
@@ -907,7 +876,7 @@ function moduleConfig({ spec, record, modules }, group, row, chart, quotas, inde
     } else {
         const isRoot = !module || module === root || (!root && spec.installOptions.length === 1);
         const values = isRoot ? chart : chart?.[module];
-        ({ fields, capture } = startupFields(row.app, values || chart, startParams(row.app), option, entries, indices,
+        ({ fields, capture } = startupFields(row.app, values || chart, option, entries, indices,
             schema, spec, isRoot));
     }
     return {
