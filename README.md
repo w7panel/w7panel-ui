@@ -156,13 +156,13 @@ bash compress-ui-test.sh all
 
 安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
-应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU 和内存，每次请求结束 20 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU 或内存配额的浮层时读取该组用量。缺指标显示“—”。实测值仅用于展示，配额校验使用模板声明和已分配量。
+应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存、双向带宽和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。系统盘读取 `ephemeral-storage`，用 Mi/Gi 展示，注明按 PVC 整卷统计、包含共享数据、组内同卷只计一次。带宽需要两次采样。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
 
 应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。Apps 行内配置仍要求有效的 Install。default 的同名安装记录没有分组回执时，必须核对 AppGroup 保存的来源 UID，避免编辑或启停其他应用。
 
 资源概览的全部启动和全部停用使用同一份来源信息，通过 JSON Patch 修改 Install 或 BootstrapInstall 的 `spec.enabled`。操作需要应用编辑权限和相应声明的修改权限。只有确认未关联声明时才直接调整副本数。全部重启继续更新工作负载模板。
 
-概览统一显示一个带宽值，单位为 Mbps。修改组带宽时同步更新 `egress-bandwidth` 和 `ingress-bandwidth`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
+概览中上下行带宽的总额或实测值不同时分行显示，计划任务浮层按受限方向显示。单位统一为 Mbps。修改组带宽时同步更新 `egress-bandwidth` 和 `ingress-bandwidth`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
 
 ## 应用安装脚本命名
 

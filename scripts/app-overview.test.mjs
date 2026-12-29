@@ -1857,6 +1857,23 @@ test('usage bars use actual measurements, separate unequal directions and distin
     assert.ok(Number.isNaN(ctx.usage.at(-2).used));
 });
 
+test('overview compares measured whole-PVC bytes with the disk limit without changing allocations', async () => {
+    const {ctx, group} = await overviewFixture();
+    const key = 'ephemeral-storage';
+    group.spec.scheduling.resourceLimits = {coveredResources:[key], resources:{[key]:'2Gi'}};
+    group.status.scheduling = {resources:{allocated:{[key]:'128Mi'}}};
+    await ctx.load();
+    const disk = () => ctx.usage.find(row => row.key === key);
+    assert.equal(ctx.displayQuota(key, disk().used), '-');
+    ctx.liveUsage = {[key]:'1536Mi'};
+    assert.equal(ctx.displayQuota(key, disk().used), '1.5 Gi');
+    assert.equal(disk().ratio, 0.75);
+    ctx.liveUsage = {[key]:'0'};
+    assert.equal(ctx.displayQuota(key, disk().used), '0 Mi');
+    assert.equal(disk().ratio, 0);
+    assert.equal(group.status.scheduling.resources.allocated[key], '128Mi');
+});
+
 test('Pod resource edits validate quota and patch only changed fields in the workload namespace', async () => {
     const {ctx, patches, workloadPath} = await overviewFixture();
     await ctx.load();
