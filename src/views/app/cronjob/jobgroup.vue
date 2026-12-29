@@ -20,6 +20,7 @@
                   <div v-for="item in quotaRows(group)" :key="item.name">
                     {{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}
                   </div>
+                  <div v-if="group.spec.scheduling.resourceLimits.coveredResources.includes('ephemeral-storage')" class="hint">{{ systemDiskNote }}</div>
                 </template>
               </a-popover>
               <span v-else>未限制</span>
@@ -121,7 +122,7 @@
   import nodeSelect from '@/components/node/node-select.vue';
   import { quotaFields, quantity } from '@/utils/resource-quota.mjs';
   import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
-  import { groupQuotaForm, saveGroupQuotas, observeGroupUsage } from '@/utils/app-overview.mjs';
+  import { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue, systemDiskNote } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
 
@@ -148,7 +149,7 @@
     data() {
       return {
         namespaceActive: '',
-        liveUsage: {}, usageGroup: '', stopUsage: null,
+        liveUsage: {}, usageGroup: '', stopUsage: null, systemDiskNote,
         permission: [],
         editQuota: null,
         showExtra: false,
@@ -179,8 +180,11 @@
         this.stopUsage?.();
         this.liveUsage = {};
         this.usageGroup = visible ? key : '';
-        if (!visible || !group.spec.scheduling.resourceLimits.coveredResources.some(k => k === 'cpu' || k === 'memory')) return;
-        this.stopUsage = observeGroupUsage(panelApi, this.namespaceActive, group.metadata.name, data => { this.liveUsage = data; });
+        if (!visible) return;
+        const keys = group.spec.scheduling.resourceLimits.coveredResources;
+        const repeat = keys.some(key => ['ingress-bandwidth', 'egress-bandwidth', 'ephemeral-storage'].includes(key));
+        if (!repeat && !keys.includes('cpu') && !keys.includes('memory')) return;
+        this.stopUsage = observeGroupUsage(panelApi, this.namespaceActive, group.metadata.name, data => { this.liveUsage = data; }, repeat);
       },
       canEdit(group) {
         return this.permission.includes('app/jobgroups/edit') && isBatchGroup(group) && !isSystemBatchGroup(group);
@@ -233,16 +237,25 @@
       },
       quotaRows(group) {
         const limits = group?.spec?.scheduling?.resourceLimits || {};
-        return (limits.coveredResources || []).map((name) => ({
-          name:
-            name === 'egress-bandwidth' ? '上行带宽' : quotaFields.find((field) => field.key === name)?.label ||
-            (name === 'ingress-bandwidth' ? '下行带宽' : name),
-          limit: limits.resources?.[name] ?? '-',
-          allocated: group?.status?.scheduling?.resources?.allocated?.[name] ?? '0',
-          used: this.usageGroup === (group.metadata.uid || group.metadata.name) ? this.liveUsage[name] ?? '-' : '-',
-          remaining: group?.status?.scheduling?.resources?.remaining?.[name] ?? '-',
-          pending: group?.status?.scheduling?.resources?.pending?.[name] ?? '0',
-        }));
+        const resources = group?.status?.scheduling?.resources;
+        const usage = this.usageGroup === (group.metadata.uid || group.metadata.name) ? this.liveUsage : {};
+        return (limits.coveredResources || []).map((name) => {
+          const bandwidth = name === 'egress-bandwidth' || name === 'ingress-bandwidth';
+          const display = value => {
+            if (value == null) return '-';
+            if (bandwidth || name === 'ephemeral-storage') return formatQuotaValue(name, quantity(value));
+            return value;
+          };
+          return {
+            name: bandwidth ? (name === 'egress-bandwidth' ? '上行带宽' : '下行带宽')
+              : quotaFields.find((field) => field.key === name)?.label || name,
+            limit: display(limits.resources?.[name]),
+            allocated: display(resources?.allocated?.[name] ?? '0'),
+            used: display(usage[name]),
+            remaining: display(resources?.remaining?.[name]),
+            pending: display(resources?.pending?.[name] ?? '0'),
+          };
+        });
       },
       openYaml(group) {
         this.yamlData = { show: true, title: group.metadata.name + ' YAML', data: group };
