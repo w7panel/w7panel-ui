@@ -22,6 +22,7 @@
             :picker-value="timeRange"
             :step="selectedStep"
             :retention-seconds="metricRetentionSeconds"
+            allow-partial-range
             empty-text="暂无 Pod 指标数据"
             @query-change="queryChanged"
         />
@@ -34,7 +35,7 @@ import dayjs from 'dayjs';
 import { panelApi } from '@/utils/api';
 import { getUserInfo } from '@/utils/auth';
 import StatisticsAnalysisCharts from '@/components/statistics-analysis-charts.vue';
-import { METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
+import { clipMetricQueryRange, METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
 
 const METRICS = {
     cpu: 'pod_cpu_usage_seconds_total',
@@ -181,10 +182,11 @@ export default {
                 start = dayjs(this.timeRange[0]).unix();
                 end = dayjs(this.timeRange[1]).unix();
             }
+            const range = clipMetricQueryRange(start, end);
+            if (!range) return null;
             return {
                 query,
-                start,
-                end,
+                ...range,
                 step: this.queryStep || this.selectedStep || this.activeStepOptions[0].value,
                 local: 1,
             };
@@ -199,11 +201,15 @@ export default {
                 this.loading = false;
                 return;
             }
+            const params = this.getTimeParams(this.getQuery(metric, metricNamespace, podNames));
+            if (!params) {
+                this.loading = false;
+                return;
+            }
             this.loading = true;
             try {
-                const query = this.getQuery(metric, metricNamespace, podNames);
                 const response = await panelApi.get('/metrics/query-range', {
-                    params: this.getTimeParams(query),
+                    params,
                 });
                 if (currentRequest != this.requestId) return;
                 const result = response?.data?.data?.result || response?.data?.result || [];

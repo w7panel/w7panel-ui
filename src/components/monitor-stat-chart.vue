@@ -48,6 +48,7 @@ export default {
     showHeader: { type: Boolean, default: true },
     stepOptions: { type: Array, required: true },
     retentionSeconds: { type: Number, required: true },
+    allowPartialRange: { type: Boolean, default: false },
     chartType: { type: String, default: 'line' },
     data: { type: Array, default: () => [] },
     loading: { type: Boolean, default: false },
@@ -76,9 +77,10 @@ export default {
     configurationError() {
       if (!this.stepOptions.some((item) => item.value === this.effectiveStep)) return '时间粒度超出该指标允许范围';
       if (!this.effectiveRange?.length) return '请选择查询时间范围';
-      const start = dayjs(this.effectiveRange[0]); const end = dayjs(this.effectiveRange[1]); const now = dayjs();
+      const start = dayjs(this.effectiveRange[0]); const end = dayjs(this.effectiveRange[1]);
       if (!start.isValid() || !end.isValid() || !start.isBefore(end)) return '查询开始时间必须早于结束时间';
-      if (end.isAfter(now.add(1, 'minute')) || start.isBefore(now.subtract(this.retentionSeconds, 'second').subtract(1, 'minute'))) return '查询时间超出该指标的数据保留范围';
+      const now = dayjs();
+      if (!this.allowPartialRange && (end.isAfter(now.add(1, 'minute')) || start.isBefore(now.subtract(this.retentionSeconds, 'second').subtract(1, 'minute')))) return '查询时间超出该指标的数据保留范围';
       return '';
     },
     shortcuts() {

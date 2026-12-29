@@ -3,6 +3,12 @@ export const DAY_SECONDS = 24 * 60 * 60;
 export const METRIC_RETENTION_SECONDS = DAY_SECONDS;
 export const LOG_RETENTION_SECONDS = 30 * DAY_SECONDS;
 
+export function clipMetricQueryRange(start: number, end: number, now = Math.floor(Date.now() / 1000)) {
+  const clippedStart = Math.max(start, now - METRIC_RETENTION_SECONDS);
+  const clippedEnd = Math.min(end, now);
+  return clippedStart < clippedEnd ? { start: clippedStart, end: clippedEnd } : null;
+}
+
 export const METRIC_30S_STEPS = [
   { label: '30 秒', value: 30 },
   { label: '1 分钟', value: 60 },

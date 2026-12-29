@@ -17,6 +17,7 @@
             :title="showChartTitle ? chart.title : ''"
             :step-options="chart.stepOptions || stepOptions"
             :retention-seconds="chart.retentionSeconds || retentionSeconds"
+            :allow-partial-range="allowPartialRange"
             :fixed-step="step == null ? chart.fixedStep : Number(step)"
             :fixed-time-range="pickerValue || chart.timeRange"
             :default-step="chart.defaultStep || chart.stepOptions?.[0]?.value || stepOptions?.[0]?.value"
@@ -44,6 +45,7 @@ export default {
     groups: { type: Array, default: () => [] },
     showTabs: { type: Boolean, default: true },
     selectorStyle: { type: String, default: 'tabs' },
+    allowPartialRange: { type: Boolean, default: false },
     pickerValue: { type: Array, default: null },
     step: { type: Number, default: null },
     stepOptions: { type: Array, default: () => [] },
