@@ -156,7 +156,7 @@ bash compress-ui-test.sh all
 
 安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
-应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存、双向带宽和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘的实际用量和进度条只读取 `ephemeral-storage`，以 Mi/Gi 展示。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
+应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存、双向带宽和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘的实际用量和进度条只读取 `ephemeral-storage`，以 Mi/Gi 展示。配置了 Sysbox 系统目录时，后端按目录统计，前端不使用 PVC 容量或整卷读数补缺。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
 
 应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。default 的同名安装记录没有分组回执时，必须核对 AppGroup 保存的来源 UID，避免编辑或启停其他应用。
 
