@@ -1,10 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    batchPatch, collectResources, readInstall, loadAppInstallation, detailInstallRows, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
+    batchPatch, collectResources, readInstall, loadAppInstallation, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     observeGroupUsage, quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
+
+const sellerParams = [
+    {name:'PORT', title:'端口', required:true}, {name:'LOCKED', lock:true},
+    {name:'LIMIT', type:'resource-cpu'}, {name:'INTERNAL', hidden:true},
+];
+
+function configSource(startParams) {
+    return {repoUrl:'https://example.test/seller',panel:{async get(path) {
+        if (path !== '/zpk/config') throw new Error(path);
+        return {data:[{identifie:'seller-api',startParams}]};
+    }}};
+}
 
 async function snapshotFor(client, group, panel) {
     const snapshot = await readInstall(client, group);
@@ -16,8 +28,10 @@ async function snapshotFor(client, group, panel) {
         snapshot.modules = snapshot.spec.installOptions.map(option => {
             const entries = option.envkv || option.envKv || [];
             const names = new Set(Array.isArray(entries) ? entries.map(e => e.name) : []);
-            if (option.identifie?.toLowerCase().replaceAll('_', '-') === 'seller-api') names.add('PORT');
-            return { identifie: option.identifie, startParams: [...names].map(name => ({ name })) };
+            const sellerApi = option.identifie?.toLowerCase().replaceAll('_', '-') === 'seller-api';
+            if (sellerApi) names.add('PORT');
+            const startParams = [...names].map(name => (sellerApi && sellerParams.find(p => p.name === name)) || {name});
+            return { identifie: option.identifie, startParams };
         });
     }
     return snapshot;
@@ -211,16 +225,19 @@ test('resource inputs ignore Chart declarations and workload or AppGroup start-p
     const option = record.spec.installOptions[1];
     option.envkv = [{name:'PORT',value:'80'},{name:'LIMIT',value:'10'}];
     group.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{type:'resource-cpu',name:'ROOT_CPU'}]);
+    row.app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{type:'resource-cpu',name:'LIMIT'}]);
+    const {panel} = configSource([{name:'PORT',title:'端口'},{name:'LIMIT'}]);
     const chart = {app:{identify:'seller'},resourceConfig:{parameters:{memory:'ROOT_RAM'}},
         'seller-api':{resourceConfig:{parameters:{memory:'CHILD_RAM'}}}};
-    const config = await loadInstallConfig(client,group,row,chart,[row]);
+    const config = await loadInstallConfig(client,group,row,chart,[row],panel);
     assert.deepEqual(config.fields,[]);
     await saveInstallConfig(client,config);
     assert.equal(calls.length,1);
     row.app.metadata.annotations['w7.cc/start-params'] = 'invalid';
     option.helmValues = {W7_RESOURCE_CPU:'2'};
-    const [item] = await loadInstallConfigs(client,group,[row],chart);
-    assert.match(item.startup.error,/启动参数声明解析失败/);
+    const [item] = await loadInstallConfigs(client,group,[row],chart,panel);
+    assert.equal(item.startup.error,undefined);
+    assert.equal(item.startup.fields[0].title,'端口');
     assert.deepEqual(item.resources.fields.map(f=>[f.param,f.value]),[['W7_RESOURCE_CPU','2']]);
 });
 
@@ -413,12 +430,6 @@ function installFixture() {
     const ref = { resource: 'installs', name: 'store-config', namespace: 'team', uid: 'install-id' };
     group.metadata = { name: 'team.store', labels: { 'w7panel.com/namespace': 'team' }, annotations: { 'w7panel.com/addon-record': JSON.stringify(ref) } };
     app.spec.template.metadata.labels = { 'w7panel.com/identifie': 'seller-api' };
-    app.metadata.annotations['addon.w7panel.com/start-params'] = 'invalid';
-    app.metadata.annotations['w7panel.com/start-params'] = 'invalid';
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
-        {name:'PORT', title:'端口', required:true}, {name:'LOCKED', lock:true},
-        {name:'LIMIT', type:'resource-cpu'}, {name:'INTERNAL', hidden:true},
-    ]);
     app.spec.template.spec.containers[0].env = [
         {name:'PORT', value:'80'}, {name:'KEY',valueFrom:{secretKeyRef:{}}}, {name:'OTHER'},
     ];
@@ -450,7 +461,7 @@ test('workload detail selects the matching Install module and does not mix in st
     ];
     option.helmValues = {PORT:'9090', unrelated:'not-a-param'};
     const {installOptions} = await loadAppInstallation(client, group);
-    const rows = detailInstallRows(row.app, {group, installOptions});
+    const rows = await loadDetailInstallRows(row.app, {group, installOptions, ...configSource(sellerParams)});
     assert.deepEqual(rows.map(f => [f.title,f.value,f.copyValue]), [
         ['端口','9090','9090'], ['KEY','引用值',''], ['PASSWORD','••••••',''], ['COUNT','0','0'], ['EMPTY','',''],
     ]);
@@ -461,21 +472,21 @@ test('workload detail selects the matching Install module and does not mix in st
 
 test('only placeholders fall back to the deployed value and copying uses the resolved result', async () => {
     const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
-        {name:'SITE', module_name:'db', values_text:'db.team.svc.cluster.local'},
+    const config = configSource([
+        {name:'SITE', module_name:'db', values_text:'default.invalid'},
         {name:'URL', module_name:'db', values_text:'mysql://%HOST%:%PORT%'},
         {name:'AUTH', module_name:'db', type:'password', values_text:'%PASSWORD%'},
     ]);
     app.spec.template.spec.containers[0].env = [
-        {name:'URL',value:'mysql://db.team.svc.cluster.local:3306'}, {name:'AUTH',value:'actual-secret'},
+        {name:'SITE',value:'db.team.svc.cluster.local'}, {name:'URL',value:'mysql://db.team.svc.cluster.local:3306'}, {name:'AUTH',value:'actual-secret'},
         {name:'EMPTY',value:'old'}, {name:'SAVED',value:'old'},
     ];
     installOptions[1].envkv = [
         {name:'SITE',value:'%HOST%'}, {name:'URL',value:'mysql://%HOST%:%PORT%'},
         {name:'AUTH',value:'%PASSWORD%'}, {name:'EMPTY'}, {name:'SAVED',value:'current'},
     ];
-    for (const includeDefaults of [true, false]) {
-        const rows = await loadDetailInstallRows(app,{group,installOptions,includeDefaults});
+    for (const separateUnit of [true, false]) {
+        const rows = await loadDetailInstallRows(app,{group,installOptions,...config,separateUnit});
         assert.deepEqual(rows.map(r=>r.value), ['db.team.svc.cluster.local','mysql://db.team.svc.cluster.local:3306','••••••','','current']);
         assert.equal(rows[1].copyValue,rows[1].value);
         assert.equal(rows[2].readSecret(),'actual-secret');
@@ -485,7 +496,6 @@ test('only placeholders fall back to the deployed value and copying uses the res
 
 test('overview and detail recover missing dependency declarations without importing artifact defaults', async () => {
     const { group, row:{app}, record, client } = installFixture();
-    delete app.metadata.annotations['w7.cc/start-params'];
     record.spec.repoUrl = 'https://example.test/seller?version=1';
     const env = [{name:'REDIS_HOST',value:'%HOST%'}, {name:'REDIS_PORT',value:'%PORT%'},
         {name:'AUTH',value:'%PASSWORD%'}, {name:'EMPTY'}, {name:'HIDDEN',value:'%HOST%'}];
@@ -507,7 +517,7 @@ test('overview and detail recover missing dependency declarations without import
     }};
     const options = {...installation, group, panel, cache:new Map()};
     const [overview, detail] = await Promise.all([
-        loadDetailInstallRows(app,{...options,includeDefaults:false,separateUnit:true}),
+        loadDetailInstallRows(app,{...options,separateUnit:true}),
         loadDetailInstallRows(app,options),
     ]);
     for (const rows of [overview, detail]) {
@@ -525,7 +535,41 @@ test('overview and detail recover missing dependency declarations without import
     assert.equal(env[1].value,'%PORT%');
 });
 
-test('schema fallback skips concrete and referenced values and fails closed on missing or ambiguous modules', async () => {
+test('overview and detail use config definitions despite conflicting workload annotations', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    const option = installOptions[1];
+    const calls = [];
+    const panel = {async get(path, {params}) {
+        calls.push([path,params]);
+        return {data:[
+            {identifie:'seller',startParams:[{name:'MODE',title:'其他模块'}]},
+            {identifie:'seller-api',startParams:[
+                {name:'PORT',title:'制品端口'}, {name:'MODE',title:'运行模式',description:'模式说明',value:'dev'},
+                {name:'EMPTY',title:'备注',values_text:'default'}, {name:'KEY',title:'引用密钥'},
+                {name:'AUTH',title:'认证信息',type:'password'}, {name:'HIDDEN',hidden:true}, {name:'EXTRA',value:'default'},
+            ]},
+        ]};
+    }};
+    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'PORT', title:'旧端口', hidden:true}, {name:'MODE',title:'旧标题'}, {name:'EMPTY',value:'旧默认值'},
+    ]);
+    const options = {group,installOptions,panel,repoUrl:'https://example.test/seller',cache:new Map()};
+    option.envkv = [{name:'PORT',value:'8181'}];
+    assert.equal((await loadDetailInstallRows(app,options))[0].title,'制品端口');
+    assert.equal(calls.length,1);
+    option.envkv.push({name:'MODE',value:'prod'},{name:'EMPTY'},{name:'KEY'},{name:'AUTH',value:'private-value'},{name:'HIDDEN',value:'internal'});
+    const results = await Promise.all([loadDetailInstallRows(app,{...options,separateUnit:true}),loadDetailInstallRows(app,options)]);
+    for (const rows of results) {
+        assert.deepEqual(rows.map(r=>[r.title,r.value]),[
+            ['制品端口','8181'],['运行模式','prod'],['备注',''],['引用密钥','引用值'],['认证信息','••••••'],
+        ]);
+        assert.equal(rows[1].description,'模式说明');
+        assert.doesNotMatch(JSON.stringify(rows),/private-value|internal|default/);
+    }
+    assert.deepEqual(calls,[['/zpk/config',{repoUrl:'https://example.test/seller?configuration_only=true',namespace:'team'}]]);
+});
+
+test('schema fallback preserves concrete and referenced values on missing or ambiguous modules', async () => {
     const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
     group.spec.install = {zpkUrl:'https://example.test/seller'};
     const option = installOptions[1];
@@ -540,20 +584,20 @@ test('schema fallback skips concrete and referenced values and fails closed on m
     }};
     const load = () => loadDetailInstallRows(app,{group,installOptions,panel});
     assert.deepEqual((await load()).map(r=>r.value),['db.test','引用值','']);
-    assert.deepEqual(calls,[]);
+    assert.deepEqual(calls,['/zpk/config']);
     option.envkv.push({name:'REDIS_PORT',value:'%PORT%'});
     for (modules of [null, [schema,schema], [{...schema,identifie:'different'}]]) {
         const rows = await load();
         assert.deepEqual(rows.map(r=>r.value),['db.test','引用值','','']);
         assert.equal(rows[3].copyValue,'');
     }
-    assert.deepEqual(calls,Array(3).fill('/zpk/config'));
+    assert.deepEqual(calls,Array(4).fill('/zpk/config'));
 });
 
 test('overview resolves external dependencies once per binding and refreshes without keeping stale values', async () => {
-    const {ctx, app, group, panelApi} = await overviewFixture();
+    const {ctx, setConfig, group, panelApi} = await overviewFixture();
     group.spec.dependencies = [{identifie:'w7-mysql', namespace:'database', name:'database.primary'}];
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+    setConfig([
         {name:'HOSTNAME', values_text:'%HOST%'}, {name:'URL', values_text:'mysql://%HOST%:%PORT%/test'},
         {name:'DB_PASSWORD', values_text:'%PASSWORD%'}, {name:'FLAG',values_text:'%ENABLED%'},
         {name:'MISSING',values_text:'%HOST%:%UNKNOWN%'},
@@ -582,93 +626,105 @@ test('internal module placeholders never borrow another release, hidden fields o
     const source = installOptions[0];
     source.envkv = [{name:'HOST',value:'db.internal'}, {name:'PORT',value:'3306'}];
     installOptions[1].envkv = [{name:'URL',value:'%HOST%:%PORT%'},{name:'KEY',value:'%HOST%'},{name:'PRIVATE',value:'%HOST%'}];
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+    const config = configSource([
         {name:'URL',module_name:'Seller'}, {name:'KEY',module_name:'other'}, {name:'PRIVATE',module_name:'other',hidden:true},
     ]);
-    const fields = () => loadDetailInstallRows(app,{group,installOptions});
+    const fields = () => loadDetailInstallRows(app,{group,installOptions,...config});
     assert.deepEqual((await fields()).map(r=>[r.value,r.copyValue]),[['db.internal:3306','db.internal:3306'],['引用值','']]);
     source.envkv = [];
     group.spec.suffix = 'abc';
     group.status = {runtime:{items:[{kind:'Deployment',name:'seller-abc',namespace:'worker'}]}};
     const calls = [];
     const panel = {async get(path, {params}) {
+        if (path === '/zpk/config') return config.panel.get(path);
         calls.push([path,params]);
         return {data:{installed:true,envs:{HOST:'seller-abc.worker.svc.example',PORT:'5432'}}};
     }};
-    const rows = await loadDetailInstallRows(app,{group,installOptions,panel});
+    const options = {group,installOptions,repoUrl:config.repoUrl,panel};
+    const rows = await loadDetailInstallRows(app,options);
     assert.equal(rows[0].value,'seller-abc.worker.svc.example:5432');
     assert.deepEqual(calls,[['/zpk/last-version/env',{name:'seller-abc',namespace:'worker',groupName:'team.store'}]]);
     installOptions.push({...source});
-    assert.equal((await loadDetailInstallRows(app,{group,installOptions,panel}))[0].value,'');
+    assert.equal((await loadDetailInstallRows(app,options))[0].value,'');
     assert.equal(calls.length,1);
+});
+
+test('bound domains replace both saved URL variants only when a host is available', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    const option = installOptions[1];
+    option.envkv = [{name:'DOMAIN_URL',value:'http://old.test'}, {name:'DOMAIN_SSL_URL',value:'https://old.test'},
+        {name:'PORT',value:'8181'}];
+    option.helmValues = {DOMAIN_URL:'http://override.test'};
+    for (const param of ['default','DOMAIN_URL','DOMAIN_SSL_URL','SITE']) {
+        option.domainGroups = [{param,host:'app.test',autoSSL:true}];
+        for (const separateUnit of [false,true]) {
+            const rows = await loadDetailInstallRows(app,{group,installOptions,separateUnit});
+            assert.deepEqual(rows.map(r=>r.value),['app.test','开启','8181']);
+        }
+    }
+    option.domainGroups = [{param:'SITE',host:''}];
+    assert.deepEqual((await loadDetailInstallRows(app,{group,installOptions})).map(r=>r.value),['http://override.test','https://old.test','8181']);
+});
+
+test('multiple domains use their resolved titles for SSL and omit hidden bindings', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    installOptions[1] = {identifie:'seller-api',domainGroups:[
+        {param:'WEB',host:'web.test',autoSSL:true}, {param:'API',host:'api.test',autoSSL:false},
+        {param:'PRIVATE',host:'private.test',autoSSL:true},
+    ],envkv:[{name:'DOMAIN_URL',value:'http://web.test'}, {name:'DOMAIN_SSL_URL',value:'https://web.test'}]};
+    const panel = {async get() { return {data:[{identifie:'seller-api',startParams:[
+        {name:'WEB',title:'网站域名'}, {name:'API',title:'接口域名'}, {name:'PRIVATE',hidden:true},
+    ]}]}; }};
+    const rows = await loadDetailInstallRows(app,{group,installOptions,panel,repoUrl:'https://example.test/seller'});
+    assert.deepEqual(rows.map(r=>[r.title,r.value]),[
+        ['网站域名','web.test'], ['网站域名 自动 SSL','开启'], ['接口域名','api.test'], ['接口域名 自动 SSL','关闭'],
+    ]);
 });
 
 test('Install without a workload annotation still supplies its saved startup, domain and storage values', async () => {
     const { group, client, row, record } = installFixture();
-    delete row.app.metadata.annotations['w7.cc/start-params'];
     record.spec.installOptions[1] = {identifie:'seller-api',envKv:[{name:'PORT',value:'8181'}],
         domainGroups:[{param:'default',host:'app.example.com',autoSSL:true}],pvcname:'app-data'};
     const {installOptions} = await loadAppInstallation(client, group);
-    assert.deepEqual(detailInstallRows(row.app,{group,installOptions}).map(f=>[f.title,f.value]), [
+    assert.deepEqual((await loadDetailInstallRows(row.app,{group,installOptions})).map(f=>[f.title,f.value]), [
         ['域名','app.example.com'], ['自动 SSL','开启'], ['PORT','8181'], ['存储','app-data'],
     ]);
 });
 
-test('an unavailable, empty or ambiguous Install falls back to w7.cc only, then to empty', async () => {
-    const { group, client, row, record } = installFixture();
-    const app = row.app;
-    const fields = async () => {
-        const installation = await loadAppInstallation(client,group);
-        return detailInstallRows(app,{group,installOptions:installation?.installOptions}).map(f=>[f.title,f.value]);
-    };
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{name:'PORT',title:'端口'}]);
-    const option = record.spec.installOptions[1];
-    for (const options of [[], [record.spec.installOptions[0]], [option,option], [{...option,envkv:[]}], [{...option,envkv:'bad'}]]) {
-        record.spec.installOptions = options;
-        assert.deepEqual(await fields(), [['端口','80']]);
-    }
-    record.spec.installOptions = [option];
-    record.metadata.uid = 'wrong';
-    assert.deepEqual(await fields(), [['端口','80']]);
-    client.get = async () => {throw {response:{status:403}};};
-    assert.deepEqual(await fields(), [['端口','80']]);
-    app.metadata.annotations['addon.w7panel.com/start-params'] = app.metadata.annotations['w7.cc/start-params'];
-    delete app.metadata.annotations['w7.cc/start-params'];
-    assert.deepEqual(await fields(), []);
-});
-
-test('workload detail ignores Helm ownership, other annotation prefixes and Pod template parameters', () => {
-    const { app } = fixture();
-    const params = JSON.stringify([{ name: 'PORT', title: '端口' }]);
-    app.metadata.annotations = {
-        'meta.helm.sh/release-name': 'store', 'meta.helm.sh/release-namespace': 'team',
-        'w7panel.com/start-params': params, 'addon.w7panel.com/start-params': params,
-    };
-    app.spec.template.metadata.annotations['w7.cc/start-params'] = params;
-    assert.deepEqual(detailInstallRows(app), []);
-    app.metadata.annotations['w7.cc/start-params'] = params;
-    assert.equal(detailInstallRows(app)[0].title, '端口');
-    delete app.metadata.annotations['w7.cc/start-params'];
-    assert.deepEqual(detailInstallRows(app), []);
-});
-
-test('workload detail hides missing, malformed, empty or hidden start parameters', () => {
-    const { app } = fixture();
-    for (const raw of [undefined, '', 'invalid', 'null', '{}', '[]', '[null,{},{"name":" "}]', '[{"name":"PORT","hidden":true}]']) {
-        app.metadata.annotations['w7.cc/start-params'] = raw;
-        assert.deepEqual(detailInstallRows(app), []);
-    }
-});
-
-test('workload detail shows only declared environment values and masks secrets', () => {
-    const { row: {app} } = installFixture();
+test('missing config never reads obsolete annotation values, titles or hidden flags', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
     app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+        {name:'PORT',title:'旧端口',hidden:true}, {name:'ONLY_OLD',value:'old'},
+    ]);
+    installOptions[1].envkv = [{name:'PORT',value:'8081'}];
+    const panel = {async get() {throw new Error('unavailable');}};
+    const options = {group, repoUrl:'https://example.test/seller', panel};
+    assert.deepEqual(await loadDetailInstallRows(app,options),[]);
+    const rows = await loadDetailInstallRows(app,{...options,installOptions});
+    assert.deepEqual(rows.map(r=>[r.title,r.value]),[['PORT','8081']]);
+});
+
+test('config-only declarations read workload values without importing defaults or other modules', async () => {
+    const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
+    const config = configSource([{name:'PORT',title:'端口'},{name:'EMPTY',value:'default',values_text:'default'}]);
+    for (const separateUnit of [false,true]) {
+        const rows = await loadDetailInstallRows(app,{group,...config,separateUnit});
+        assert.deepEqual(rows.map(r=>[r.title,r.value]),[['端口','80'],['EMPTY','']]);
+    }
+    for (const options of [[installOptions[0]],[installOptions[1],installOptions[1]]]) {
+        assert.deepEqual(await loadDetailInstallRows(app,{group,installOptions:options,...config}),[]);
+    }
+});
+
+test('workload detail shows only config-declared environment values and masks secrets', async () => {
+    const { group, row: {app} } = installFixture();
+    const config = configSource([
         {name:'PORT',title:'端口'}, {name:'KEY'}, {name:'API_KEY'}, {name:'INTERNAL', hidden:true},
         {name:'AUTH', type:'password'}, {name:'TIMEOUT', title:'超时', unit:'秒'},
     ]);
     app.spec.template.spec.containers[0].env.push({name:'API_KEY',value:'private-value'},
         {name:'AUTH',value:'private-value'}, {name:'TIMEOUT',value:'0'}, {name:'OTHER_ENV',value:'private-value'});
-    const rows = detailInstallRows(app);
+    const rows = await loadDetailInstallRows(app,{group,...config});
     assert.deepEqual(rows.map(({title,value}) => [title,value]), [
         ['端口','80'], ['KEY','引用值'], ['API_KEY','••••••'], ['AUTH','••••••'], ['超时','0 秒'],
     ]);
@@ -687,7 +743,6 @@ function batchFixture() {
     root.id = 'apps/v1/Deployment/team/store';
     root.app.metadata.uid = 'root';
     delete root.app.spec.template.metadata.labels;
-    delete root.app.metadata.annotations['w7.cc/start-params'];
     const [main, child] = record.spec.installOptions;
     main.replicas = child.replicas = 2;
     main.envkv.push({name:'W7_RESOURCE_CPU',value:'2'});
@@ -1090,8 +1145,9 @@ test('Helm child without panel labels edits its own Install option in both tabs'
     row.app.spec.template.metadata.labels = {...row.app.metadata.labels};
     const config = await loadInstallConfig(client, group, row);
     assert.equal(config.module, 'w7-zpkdocument');
-    assert.equal(config.fields[0].value, '8081');
-    config.fields[0].value = '8181';
+    const port = config.fields.find(f=>f.name === 'PORT');
+    assert.equal(port.value, '8081');
+    port.value = '8181';
     await saveInstallConfig(client, config);
     assert.equal(calls.at(-1).body.at(-1).path, '/spec/installOptions/1/envkv/1/value');
     const resources = await loadInstallConfig(client, group, row, null, [row]);
@@ -1174,7 +1230,14 @@ async function overviewFixture(auth = {}) {
             return {data:{...group,spec:{...group.spec,...body.spec}}};
         },
     };
+    let config;
+    function setConfig(params) {
+        config = configSource(params);
+        group.spec.install.zpkUrl = config.repoUrl;
+        app.metadata.labels = {'w7panel.com/identifie':'seller-api'};
+    }
     const panelApi = {async get(path, opts) {
+        if (path === '/zpk/config' && config) return config.panel.get(path);
         if (path.endsWith('/services')) {
             requests.push([path]);
             return {data:[]};
@@ -1203,7 +1266,7 @@ async function overviewFixture(auth = {}) {
         $router:{push:r=>routes.push(r)}, $message:{success(){},error(msg){ctx.error = msg;}}, $emit:(...args)=>events.push(args),
     };
     for (const [name,get] of Object.entries(component.computed)) Object.defineProperty(ctx,name,{get});
-    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi};
+    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig};
 }
 
 test('Install quota edits preserve untouched resources and only clear unchecked limits', async () => {
@@ -1720,11 +1783,10 @@ test('batch rechecks every edited workload even when a replacement has identical
 });
 
 test('overview shares one verified Install read with lifecycle and clears stale values on refresh', async () => {
-    const {ctx, group, app, k8sproxy} = await overviewFixture();
+    const {ctx, group, app, k8sproxy, setConfig} = await overviewFixture();
     const source = installFixture();
     group.metadata.annotations = source.group.metadata.annotations;
-    app.metadata.labels = {'w7panel.com/identifie':'seller-api'};
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([{name:'PORT',title:'端口',unit:'号'}]);
+    setConfig([{name:'PORT',title:'端口',unit:'号'}]);
     app.spec.template.spec.containers[0].env = [{name:'PORT',value:'80'}];
     source.record.spec.installOptions[1].envkv = [{name:'PORT',value:'8081'}];
     const get = k8sproxy.get;
@@ -1741,14 +1803,14 @@ test('overview shares one verified Install read with lifecycle and clears stale 
     source.record.spec.installOptions = [];
     await ctx.load();
     assert.equal(ctx.activeConfig.fields[0].value,'80');
-    delete app.metadata.annotations['w7.cc/start-params'];
+    setConfig([]);
     await ctx.load();
     assert.deepEqual(ctx.activeConfig.fields,[]);
 });
 
 test('overview leaves unconfigured fields blank even when startup parameters declare defaults', async () => {
-    const {ctx, app} = await overviewFixture();
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+    const {ctx, app, setConfig} = await overviewFixture();
+    setConfig([
         {name:'global.REGISTRY_NATIVE_PASSWORD', values_text:'default-password'},
         {name:'global.WEBHOOK_TOKEN', value:'default-token'},
         {name:'NOTE', type:'textarea', values_text:'example'},
@@ -1763,8 +1825,8 @@ test('overview leaves unconfigured fields blank even when startup parameters dec
 });
 
 test('overview configuration is read-only, tabbed by workload, and keeps passwords masked by default', async () => {
-    const {ctx, app} = await overviewFixture();
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+    const {ctx, app, setConfig} = await overviewFixture();
+    setConfig([
         {name:'TIME', title:'超时', unit:'秒', description:'请求超时时间'}, {name:'PASSWORD'}, {name:'KEY'}, {name:'PRIVATE',hidden:true},
         {name:'NOTE',type:'textarea'}, {name:'LINES'},
     ]);
@@ -1802,15 +1864,15 @@ test('configuration controls copy raw values independently of visibility and hid
     };
     const mod = {};
     new Function('require','exports',output.outputText)(id=>deps[id],mod);
-    const {app} = fixture();
-    app.metadata.annotations['w7.cc/start-params'] = JSON.stringify([
+    const {group,row:{app}} = installFixture();
+    const config = configSource([
         {name:'AUTH',type:'password'}, {name:'TOKEN'}, {name:'PASSWORD',values_text:'default'},
         {name:'KEY'}, {name:'COUNT',unit:'秒'},
     ]);
     app.spec.template.spec.containers[0].env = [
         {name:'AUTH',value:'first'}, {name:'TOKEN',value:'second'}, {name:'KEY',valueFrom:{secretKeyRef:{}}}, {name:'COUNT',value:'0'},
     ];
-    const fields = detailInstallRows(app);
+    const fields = await loadDetailInstallRows(app,{group,...config});
     const props = vue.reactive({field:fields[0]});
     const controls = mod.default.setup(props, {expose(){}});
     assert.equal(controls.displayValue.value, '••••••');

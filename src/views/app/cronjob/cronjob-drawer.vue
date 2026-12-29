@@ -63,7 +63,7 @@
 
 <script>
 import { k8sproxy } from '@/utils/api';
-import { START_PARAMS_ANNOTATION, jobMetadataForCreate, isInstallationJob, isBatchGroup, isSystemBatchGroup } from '@/utils/appgroup';
+import { jobMetadataForCreate, isInstallationJob, isBatchGroup, isSystemBatchGroup } from '@/utils/appgroup';
 import { quantity } from '@/utils/app-overview.mjs';
 
 import cronJob from "@/components/cron-job.vue"
@@ -178,7 +178,6 @@ export default {
             if (!v) return;
             this.data = null;
             this.containerEditor.data = null;
-            this.getApps();
             this.getMirror();
             this.getStorage();
             this.getConfigmap();
@@ -361,7 +360,6 @@ export default {
                     command: this.form.ctnData[index]?.command || [],
                 };
                 form.appVolumes = [];
-                form.startParams = [];
                 return
             }
             k8sproxy.get("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/deployments/"+name).then(res=>{
@@ -369,7 +367,6 @@ export default {
                 this.form.ctnData[index] = data?.spec?.template?.spec?.containers?.[0] || {};
                 
                 form.appVolumes = data?.spec?.template?.spec?.volumes || [];
-                form.startParams = this.comStartParams(name, this.form.ctnData[index].env || []);
                 let {mounts, mountsFile, mountsLs, hostPath} = this.extractVolumeMounts(form.appVolumes, this.form.ctnData[index]?.volumeMounts);
                 this.form.container[index] = {
                     ...this.form.container[index],
@@ -442,24 +439,6 @@ export default {
                     this.containerEditor.data = this.data;
                 })
             }
-        },
-        
-        comStartParams(app,env){
-            let sp = this.apps?.find(i=>i.name==app)?.startParams;
-            if(!sp?.length){return [];}
-            
-            let startParams = sp.map(item=>{
-                let value = env.find(v=>v.name==item.name);
-                item.value = value?.value || item?.values_text || '';
-                return item;
-            });
-            return startParams;
-        },
-        inputStartParams(){
-            let env = this.form.ctnData[this.form.ctActive]?.env || [];
-            this.form.container[this.form.ctActive].startParams.map(sp=>{
-                env.find(i=>i.name==sp.name).value = sp.value;
-            })
         },
         
         formTodata(){
@@ -641,32 +620,6 @@ export default {
                 }
             });
         },
-        getApps(){
-            return k8sproxy.get('/apis/apps/v1/namespaces/'+ this.namespaceActive +'/deployments').then(res=>{
-                let list = res?.data?.items || [];
-                list = list.map(i=>{
-                    let startParams = i?.metadata?.annotations?.[START_PARAMS_ANNOTATION];
-                    try{
-                        startParams = JSON.parse(startParams);
-                        if (!Array.isArray(startParams)) startParams = [];
-                    }catch(e){
-                        startParams = [];
-                    }
-                    return {
-                        title: i?.metadata?.annotations?.title || '',
-                        name: i?.metadata?.name || '',
-                        namespace: i?.metadata?.namespace || '',
-                        created_at: window.formatDate(i?.metadata?.creationTimestamp),
-                        replicas: i?.spec?.replicas || 0,
-                        selector: i?.spec?.selector?.matchLabels || {},
-                        template: i?.spec?.template?.metadata?.labels || {},
-                        image: i?.spec?.template?.spec?.containers?.[0]?.image || '',
-                        startParams: startParams,
-                    }
-                });
-                this.apps = list;
-            })
-        },
         scriptRc(key){
             let index = this.form.container.findIndex(v=>v.key==key);
             let form = this.form.container[index];
@@ -688,7 +641,6 @@ export default {
             ctnData.command = ["/bin/sh", "-c", "kubectl get pods --field-selector=status.phase==Failed -o json | jq '.items[].metadata.name' | tr -d '\"' | xargs -I {} kubectl delete pod {}"];
             ctnData.env = [];
             form.commandInput = ctnData.command[2];
-            form.startParams = [];
 
             if(form.editor){
                 let txt = form.editor.state.doc.toString();

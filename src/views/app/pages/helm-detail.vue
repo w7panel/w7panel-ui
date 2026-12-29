@@ -406,7 +406,7 @@ export default {
                 const cache = new Map();
                 await Promise.all(resources.filter(row => row.app).map(async row => {
                     row.configFields = await loadDetailInstallRows(row.app, {
-                        panel: panelApi, cache, group: appGroup, separateUnit: true, includeDefaults: false,
+                        panel: panelApi, cache, group: appGroup, separateUnit: true,
                         installOptions: installation?.installOptions, repoUrl: installation?.repoUrl,
                     });
                 }));
