@@ -594,8 +594,8 @@ test('schema fallback preserves concrete and referenced values on missing or amb
     assert.deepEqual(calls,Array(4).fill('/zpk/config'));
 });
 
-test('overview resolves external dependencies once per binding and refreshes without keeping stale values', async () => {
-    const {ctx, setConfig, group, panelApi} = await overviewFixture();
+test('workload detail resolves external dependencies once per binding and refreshes without keeping stale values', async () => {
+    const {detailFields, setConfig, group, panelApi} = await overviewFixture();
     group.spec.dependencies = [{identifie:'w7-mysql', namespace:'database', name:'database.primary'}];
     setConfig([
         {name:'HOSTNAME', values_text:'%HOST%'}, {name:'URL', values_text:'mysql://%HOST%:%PORT%/test'},
@@ -610,15 +610,14 @@ test('overview resolves external dependencies once per binding and refreshes wit
         if (calls.length > 1) throw new Error('unavailable');
         return {data:{installed:true,envs:{HOST:'mysql.db', PORT:0, PASSWORD:'actual-secret', ENABLED:false}}};
     };
-    await ctx.load();
+    const rows = await detailFields();
     assert.deepEqual(calls,[{identifie:'w7-mysql',namespace:'database',groupName:'database.primary'}]);
-    const rows = ctx.activeConfig.fields;
     assert.deepEqual(rows.map(r=>r.copyValue),['mysql.db','mysql://mysql.db:0/test','','false','']);
     assert.equal(rows[2].readSecret(),'actual-secret');
     assert.doesNotMatch(JSON.stringify(rows),/actual-secret|%HOST%|%UNKNOWN%/);
-    await ctx.load();
+    const next = await detailFields();
     assert.equal(calls.length,2);
-    assert.ok(ctx.activeConfig.fields.every(r=> !r.value && !r.copyValue && !r.readSecret));
+    assert.ok(next.every(r=> !r.value && !r.copyValue && !r.readSecret));
 });
 
 test('internal module placeholders never borrow another release, hidden fields or Secret references', async () => {
@@ -1245,8 +1244,16 @@ async function overviewFixture(auth = {}) {
         requests.push([path,opts.params.namespace]);
         return {data:{manifest:''}};
     }};
+    async function detailFields() {
+        const installation = await loadAppInstallation(k8sproxy, group);
+        return loadDetailInstallRows(app, {
+            group, panel:panelApi, separateUnit:true, repoUrl:installation?.repoUrl, installOptions:installation?.installOptions,
+        });
+    }
     const deps = {
-        vue:{defineAsyncComponent:()=>({})}, '@/utils/appgroup':groupApi, '@/utils/auth':{getK8sinfo:()=>auth},
+        vue:{defineAsyncComponent:()=>({})}, '@/utils/appgroup':groupApi, '@/utils/auth':{
+            getK8sinfo:()=>auth, getPermission:()=>auth.permissions || [], getUserInfo:()=>auth, getWebshell:()=>'', getFileEditor:()=>'',
+        },
         '@/utils/workload-resources.mjs':await import('../src/utils/workload-resources.mjs'),
         '@/utils/app-overview.mjs':overview, '@/utils/api':{k8sproxy,panelApi},
         '@/utils/w7panel-resource':{RESOURCE_GROUP_LABEL:'w7panel.com/group-name'},
@@ -1259,14 +1266,14 @@ async function overviewFixture(auth = {}) {
     new Function('require','exports',output.outputText)(id=>deps[id] || {},mod);
     const component = mod.default;
     const ctx = {
-        ...component.methods, request:0, editable:false, isFounder: auth['w7.cc/role'] === 'founder',
+        ...component.data(), ...component.methods,
         $modal:{confirm(dialog) { ctx.dialog = dialog; }},
         $route:{params:{group:'team.store'}, query:{}},
         groupIdentity: groupApi.appGroupIdentity(group,group.metadata.name),
         $router:{push:r=>routes.push(r)}, $message:{success(){},error(msg){ctx.error = msg;}}, $emit:(...args)=>events.push(args),
     };
     for (const [name,get] of Object.entries(component.computed)) Object.defineProperty(ctx,name,{get});
-    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig};
+    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig, detailFields};
 }
 
 test('Install quota edits preserve untouched resources and only clear unchecked limits', async () => {
@@ -1397,6 +1404,8 @@ test('BootstrapInstall receives quota writes while the summary and editor use Ap
     await ctx.load();
     ctx.openQuota();
     assert.equal(!!ctx.lifecycle?.configurable,false);
+    assert.equal(ctx.canBatch('start'),false);
+    ctx.selectedKeys = [ctx.apps[0].id];
     assert.equal(ctx.canBatch('start'),true);
     assert.equal(ctx.canBatch('stop'),false);
     assert.equal(ctx.canEditQuota,true);
@@ -1570,7 +1579,7 @@ test('overview shows AppGroup runtime status even if workload details are unavai
     await ctx.load();
     assert.equal(ctx.apps[0].status,'运行中');
     assert.equal(ctx.apps[0].app,null);
-    assert.equal(ctx.configApps.length, 0);
+    assert.equal(ctx.filtered[0].disabled, true);
     assert.equal(ctx.groupStatus,'运行中');
     runtime.isZeroReplicas = runtime.items[0].isZeroReplicas = true;
     await ctx.load();
@@ -1648,7 +1657,8 @@ test('overview uses live group membership for Services and MicroApps, including 
     await ctx.load();
     assert.equal(selector, 'w7panel.com/group-name=team.store');
     assert.deepEqual(ctx.resources.map(r => r.namespace + '/' + r.name), ['worker-space/api','team/config','shared/web','team/ui']);
-    assert.equal(ctx.configApps.length, 1);
+    ctx.filter = 'all';
+    assert.deepEqual(ctx.filtered.filter(row => !row.disabled).map(row => row.name), ['api']);
     ctx.apis = {core:{v1:{Service:{resource:'services',scope:'Namespaced'}}}};
     ctx.$message.warning = msg => { ctx.warning = msg; };
     k8sproxy.get = async () => ({data:{metadata:{...web.metadata,uid:'replacement'}}});
@@ -1782,8 +1792,8 @@ test('batch rechecks every edited workload even when a replacement has identical
     assert.equal(patches.length,0);
 });
 
-test('overview shares one verified Install read with lifecycle and clears stale values on refresh', async () => {
-    const {ctx, group, app, k8sproxy, setConfig} = await overviewFixture();
+test('workload detail reads Install once and clears stale values on refresh', async () => {
+    const {detailFields, group, app, k8sproxy, setConfig} = await overviewFixture();
     const source = installFixture();
     group.metadata.annotations = source.group.metadata.annotations;
     setConfig([{name:'PORT',title:'端口',unit:'号'}]);
@@ -1797,19 +1807,17 @@ test('overview shares one verified Install read with lifecycle and clears stale 
         assert.match(path,/namespaces\/team\/installs\//);
         return {data:source.record};
     };
-    await ctx.load();
+    const rows = await detailFields();
     assert.equal(reads,1);
-    assert.deepEqual(ctx.activeConfig.fields.map(f => [f.title,f.value,f.unit]), [['端口','8081','号']]);
+    assert.deepEqual(rows.map(f => [f.title,f.value,f.unit]), [['端口','8081','号']]);
     source.record.spec.installOptions = [];
-    await ctx.load();
-    assert.equal(ctx.activeConfig.fields[0].value,'80');
+    assert.equal((await detailFields())[0].value,'80');
     setConfig([]);
-    await ctx.load();
-    assert.deepEqual(ctx.activeConfig.fields,[]);
+    assert.deepEqual(await detailFields(),[]);
 });
 
-test('overview leaves unconfigured fields blank even when startup parameters declare defaults', async () => {
-    const {ctx, app, setConfig} = await overviewFixture();
+test('workload detail leaves unconfigured fields blank even when startup parameters declare defaults', async () => {
+    const {detailFields, app, setConfig} = await overviewFixture();
     setConfig([
         {name:'global.REGISTRY_NATIVE_PASSWORD', values_text:'default-password'},
         {name:'global.WEBHOOK_TOKEN', value:'default-token'},
@@ -1817,15 +1825,14 @@ test('overview leaves unconfigured fields blank even when startup parameters dec
         {name:'TIMEOUT', unit:'秒', values_text:'30'},
     ]);
     app.spec.template.spec.containers[0].env = [{name:'TIMEOUT', value:'0'}];
-    await ctx.load();
-    assert.deepEqual(ctx.activeConfig.fields.map(f => [f.title, f.value, f.copyValue, f.unit]), [
+    assert.deepEqual((await detailFields()).map(f => [f.title, f.value, f.copyValue, f.unit]), [
         ['global.REGISTRY_NATIVE_PASSWORD','','',''], ['global.WEBHOOK_TOKEN','','',''],
         ['NOTE','','',''], ['TIMEOUT','0','0','秒'],
     ]);
 });
 
-test('overview configuration is read-only, tabbed by workload, and keeps passwords masked by default', async () => {
-    const {ctx, app, setConfig} = await overviewFixture();
+test('workload configuration is read-only and keeps passwords masked by default', async () => {
+    const {detailFields, app, setConfig} = await overviewFixture();
     setConfig([
         {name:'TIME', title:'超时', unit:'秒', description:'请求超时时间'}, {name:'PASSWORD'}, {name:'KEY'}, {name:'PRIVATE',hidden:true},
         {name:'NOTE',type:'textarea'}, {name:'LINES'},
@@ -1834,18 +1841,14 @@ test('overview configuration is read-only, tabbed by workload, and keeps passwor
         {name:'TIME',value:'0'}, {name:'PASSWORD',value:'sensitive'}, {name:'KEY',valueFrom:{secretKeyRef:{}}},
         {name:'NOTE',value:'text'}, {name:'LINES',value:'a\nb'},
     ];
-    await ctx.load();
-    assert.equal(ctx.configure, undefined);
-    assert.equal(ctx.activeConfig.fields[0].description, '请求超时时间');
-    assert.deepEqual(ctx.activeConfig.fields.map(f => [f.title, f.value, f.unit, f.copyValue, f.multiline]), [
+    const rows = await detailFields();
+    assert.equal(rows[0].description, '请求超时时间');
+    assert.deepEqual(rows.map(f => [f.title, f.value, f.unit, f.copyValue, f.multiline]), [
         ['超时','0','秒','0',false], ['PASSWORD','••••••','','',false], ['KEY','引用值','','',false],
         ['NOTE','text','','text',true], ['LINES','a\nb','','a\nb',true],
     ]);
-    assert.equal(ctx.activeConfig.fields[1].readSecret(), 'sensitive');
-    assert.equal(ctx.activeConfig.fields[2].readSecret, undefined);
-    ctx.resources.push({id:'b',isApp:true,name:'b',app:{metadata:{}}});
-    ctx.configId = 'b';
-    assert.deepEqual(ctx.activeConfig.fields, []);
+    assert.equal(rows[1].readSecret(), 'sensitive');
+    assert.equal(rows[2].readSecret, undefined);
 });
 
 test('configuration controls copy raw values independently of visibility and hide passwords on replacement', async () => {
@@ -1963,8 +1966,8 @@ test('Pod resource edits validate quota and patch only changed fields in the wor
 });
 
 for (const kind of ['Install','BootstrapInstall']) {
-    test(kind + ' lifecycle follows enabled and changes only that field, even with suspended or missing workloads', async () => {
-        const {ctx, group, app, k8sproxy, patches} = await overviewFixture();
+    test(kind + ' stops selected workloads but requires every application to start a disabled declaration', async () => {
+        const {ctx, group, app, k8sproxy, patches, workloadPath} = await overviewFixture();
         const bootstrap = kind === 'BootstrapInstall';
         const source = installFixture();
         group.metadata.annotations = source.group.metadata.annotations;
@@ -1972,51 +1975,82 @@ for (const kind of ['Install','BootstrapInstall']) {
         delete record.spec.enabled;
         const path = '/apis/addon.w7panel.com/v1alpha1/' + (bootstrap ? 'bootstrapinstalls/platform-store' : 'namespaces/team/installs/store-config');
         const get = k8sproxy.get;
-        k8sproxy.get = async url => url === path ? {data:record} : get(url);
+        const other = structuredClone(app);
+        Object.assign(other.metadata, {name:'worker',uid:'worker-id'});
+        k8sproxy.get = async url => {
+            if (url === path) return {data:record};
+            if (url === workloadPath.replace('/deployments/api','/deployments/worker')) return {data:other};
+            return get(url);
+        };
         k8sproxy.patch = async (url, body, options) => {
             patches.push({url, body, options});
+            if (url === workloadPath) return {data:app};
             record.spec.enabled = body.at(-1).value;
-            record.metadata.resourceVersion = '99';
             return {data:record};
         };
         await ctx.load();
+        ctx.selectedKeys = [ctx.apps[0].id];
         assert.equal(ctx.canBatch('stop'),false);
         ctx.editable = true;
         await ctx.load();
+        assert.deepEqual(ctx.selectedKeys, []);
+        assert.equal(ctx.canBatch('stop'),false);
+        ctx.selectedKeys = [ctx.apps[0].id];
         assert.equal(ctx.canBatch('start'), false);
         assert.equal(ctx.canBatch('stop'), true);
         assert.equal(ctx.canBatch('restart'), true);
         ctx.confirmBatch('stop');
-        assert.ok(ctx.dialog.content.includes(bootstrap ? 'BootstrapInstall「platform-store」' : 'Install「team/store-config」'));
+        assert.match(ctx.dialog.content, /worker-space\/api/);
         await ctx.dialog.onOk();
         assert.equal(ctx.error, undefined);
+        assert.equal(patches[0].url, workloadPath);
+        assert.equal(patches[0].body.spec.replicas, 0);
+        assert.equal(record.spec.enabled, undefined);
+        assert.deepEqual(ctx.selectedKeys, []);
+
+        record.spec.enabled = false;
+        await ctx.load();
         assert.equal(ctx.groupStatus, '停用中');
-        assert.ok(ctx.lifecycleTimer);
+        ctx.selectedKeys = [ctx.apps[0].id];
         assert.equal(ctx.canBatch('restart'), false);
         assert.equal(ctx.canBatch('stop'), false);
-        assert.equal(ctx.canBatch('start'), true);
+        group.status.runtime.items.push({kind:'Deployment', name:'worker', namespace:'worker-space'});
         app.metadata.annotations['addon.w7panel.com/resume'] = '{"0":2}';
+        other.metadata.annotations['addon.w7panel.com/resume'] = '{"0":2}';
         await ctx.load();
         assert.equal(ctx.groupStatus, '已停用');
+        assert.equal(ctx.apps.length, 2);
         assert.equal(ctx.apps[0].suspended, true);
+        assert.equal(ctx.canBatch('start'), false);
+        ctx.selectedKeys = [ctx.apps[0].id];
+        assert.equal(ctx.canBatch('start'), false);
+        ctx.selectedKeys = ctx.apps.map(row => row.id);
         assert.equal(ctx.canBatch('start'), true);
+        ctx.confirmBatch('start');
+        assert.ok(ctx.dialog.content.includes(bootstrap ? 'BootstrapInstall「platform-store」' : 'Install「team/store-config」'));
+        assert.match(ctx.dialog.content, /整个应用组/);
+        await ctx.dialog.onOk();
+        assert.equal(ctx.groupStatus, '启动中');
+        assert.ok(ctx.lifecycleTimer);
+        assert.deepEqual(ctx.selectedKeys, []);
+        assert.equal(!!ctx.lifecycle?.configurable,!bootstrap);
+        assert.equal(patches.length, 2);
+        assert.equal(patches[1].url, path);
+        assert.equal(patches[1].options.headers['Content-Type'], 'application/json-patch+json');
+        assert.deepEqual(patches[1].body, [
+            {op:'test',path:'/metadata/uid',value:bootstrap ? 'boot-id' : 'install-id'},
+            {op:'test',path:'/metadata/resourceVersion',value:bootstrap ? '33' : '98'},
+            {op:'add',path:'/spec/enabled',value:true},
+        ]);
+
+        record.spec.enabled = false;
         group.status.runtime.items = [];
         await ctx.load();
         assert.equal(ctx.apps.length, 0);
+        assert.equal(ctx.canBatch('start'), false);
+        ctx.dialog = undefined;
         ctx.confirmBatch('start');
-        await ctx.dialog.onOk();
-        assert.equal(ctx.canBatch('stop'), true);
-        assert.equal(!!ctx.lifecycle?.configurable,!bootstrap);
-        assert.equal(patches.length, 2);
-        for (const [i, patch] of patches.entries()) {
-            assert.equal(patch.url, path);
-            assert.equal(patch.options.headers['Content-Type'], 'application/json-patch+json');
-            assert.deepEqual(patch.body, [
-                {op:'test',path:'/metadata/uid',value:bootstrap ? 'boot-id' : 'install-id'},
-                {op:'test',path:'/metadata/resourceVersion',value:i ? '99' : bootstrap ? '33' : '98'},
-                {op:'add',path:'/spec/enabled',value:i === 1},
-            ]);
-        }
+        assert.equal(ctx.dialog, undefined);
     });
 }
 
@@ -2035,7 +2069,7 @@ test('legacy Install is matched by name, while BootstrapInstall never targets a 
 });
 
 test('an Install conflict refreshes the switch without retrying, and restart still uses the workload', async () => {
-    const {ctx, group, k8sproxy, workloadPath} = await overviewFixture();
+    const {ctx, group, app, k8sproxy, workloadPath} = await overviewFixture();
     const source = installFixture();
     group.metadata.annotations = source.group.metadata.annotations;
     const get = k8sproxy.get;
@@ -2043,25 +2077,31 @@ test('an Install conflict refreshes the switch without retrying, and restart sti
     const writes = [];
     k8sproxy.patch = async (path, body) => {
         writes.push({path,body});
-        if (path !== workloadPath) {
-            source.record.spec.enabled = false;
-            throw {response:{status:409}};
-        }
+        if (path === workloadPath) return {data:app};
+        throw {response:{status:409}};
     };
     ctx.editable = true;
     await ctx.load();
+    ctx.selectedKeys = [ctx.apps[0].id];
     ctx.confirmBatch('restart');
     await ctx.dialog.onOk();
     assert.equal(writes[0].path, workloadPath);
     assert.ok(writes[0].body.spec.template.metadata.annotations['kubectl.kubernetes.io/restartedAt']);
-    ctx.confirmBatch('stop');
+    source.record.spec.enabled = false;
+    await ctx.load();
+    ctx.selectedKeys = [ctx.apps[0].id];
+    ctx.confirmBatch('start');
     await ctx.dialog.onOk();
     assert.match(ctx.error, /Install 已变化/);
     assert.equal(writes.length, 2);
+    assert.ok(writes[1].path.endsWith('/installs/store-config'));
+    assert.deepEqual(ctx.selectedKeys, []);
+    ctx.selectedKeys = [ctx.apps[0].id];
     assert.equal(ctx.canBatch('start'), true);
     assert.equal(ctx.canBatch('stop'), false);
     ctx.confirmBatch('start');
     await ctx.load();
+    ctx.selectedKeys = [ctx.apps[0].id];
     await ctx.dialog.onOk();
     assert.equal(writes.length, 2);
 });
@@ -2073,6 +2113,7 @@ test('unmanaged groups use replica start and stop in the workload namespace', as
     await ctx.load();
     assert.equal(ctx.warning, '');
     assert.equal(!!ctx.lifecycle?.configurable, false);
+    ctx.selectedKeys = [ctx.apps[0].id];
     assert.equal(ctx.canBatch('stop'), true);
     ctx.confirmBatch('stop');
     await ctx.dialog.onOk();
@@ -2081,6 +2122,7 @@ test('unmanaged groups use replica start and stop in the workload namespace', as
     app.spec.replicas = 0;
     Object.assign(app.metadata.annotations, patches[0].body.metadata.annotations);
     await ctx.load();
+    ctx.selectedKeys = [ctx.apps[0].id];
     assert.equal(ctx.canBatch('start'), true);
     ctx.confirmBatch('start');
     await ctx.dialog.onOk();
@@ -2107,6 +2149,7 @@ test('a migrated BootstrapInstall can start without founder quota access and wit
     assert.equal(ctx.canEditQuota,false);
     assert.equal(!!ctx.lifecycle?.configurable,false);
     assert.equal(ctx.groupStatus,'已停用');
+    ctx.selectedKeys = [ctx.apps[0].id];
     ctx.confirmBatch('start');
     await ctx.dialog.onOk();
     assert.equal(patches.length,1);
@@ -2118,7 +2161,7 @@ test('a migrated BootstrapInstall can start without founder quota access and wit
 });
 
 test('BootstrapInstall conflicts refresh the switch and permission failures never retry on a workload', async () => {
-    const {ctx,group,k8sproxy,patches,workloadPath} = await overviewFixture();
+    const {ctx,group,app,k8sproxy,patches,workloadPath} = await overviewFixture();
     const record = bootstrapFixture(group);
     record.spec.enabled = true;
     const path = '/apis/addon.w7panel.com/v1alpha1/bootstrapinstalls/platform-store';
@@ -2127,23 +2170,30 @@ test('BootstrapInstall conflicts refresh the switch and permission failures neve
     let status = 403;
     k8sproxy.patch = async url => {
         patches.push(url);
-        if (url === workloadPath) return;
-        if (status === 409) record.spec.enabled = false;
+        if (url === workloadPath) return {data:app};
+        if (status === 409) record.spec.enabled = true;
         throw {response:{status}};
     };
     ctx.editable = true;
     await ctx.load();
+    ctx.selectedKeys = [ctx.apps[0].id];
     ctx.confirmBatch('restart');
     await ctx.dialog.onOk();
-    ctx.confirmBatch('stop');
+    record.spec.enabled = false;
+    await ctx.load();
+    ctx.selectedKeys = [ctx.apps[0].id];
+    ctx.confirmBatch('start');
     await ctx.dialog.onOk();
     assert.match(ctx.error,/没有修改 BootstrapInstall 的权限/);
     status = 409;
-    ctx.confirmBatch('stop');
+    ctx.selectedKeys = [ctx.apps[0].id];
+    ctx.confirmBatch('start');
     await ctx.dialog.onOk();
     assert.match(ctx.error,/BootstrapInstall 已变化/);
-    assert.equal(ctx.canBatch('start'),true);
-    assert.equal(ctx.canBatch('restart'),false);
+    assert.equal(ctx.lifecycle.enabled,true);
+    ctx.selectedKeys = [ctx.apps[0].id];
+    assert.equal(ctx.canBatch('start'),false);
+    assert.equal(ctx.canBatch('restart'),true);
     assert.deepEqual(patches,[workloadPath,path,path]);
 });
 
@@ -2171,6 +2221,7 @@ for (const scenario of ['forbidden', 'missing reference', 'UID mismatch', 'inval
             assert.equal(!!ctx.lifecycle?.configurable,false);
             assert.deepEqual(ctx.quotaSummary,quotaSummary(group));
             assert.equal(ctx.configure, undefined);
+            ctx.selectedKeys = [ctx.apps[0].id];
             for (const action of ['start','stop']) {
                 assert.equal(ctx.canBatch(action),false);
                 ctx.confirmBatch(action);
@@ -2528,4 +2579,222 @@ test('usage refresh runs only for a visible view and ignores late results after 
     stop();
     page.dispatchEvent(new Event('visibilitychange'));
     assert.equal(calls.length, 3);
+});
+
+test('manual groups skip Helm, and the overview never reads parameter schemas or dependencies', async () => {
+    const {ctx, group, panelApi, setConfig} = await overviewFixture();
+    setConfig([{name:'HOSTNAME', module_name:'db'}]);
+    const calls = [];
+    const get = panelApi.get;
+    panelApi.get = async (path, options) => { calls.push(path); return get(path, options); };
+    await ctx.load();
+    assert.equal(ctx.rowSelection, undefined);
+    assert.equal(ctx.apps.length, 1);
+    assert.deepEqual(calls, ['/helm/releases/store', '/namespaces/team/appgroups/team.store/services']);
+    delete group.spec.install;
+    calls.length = 0;
+    await ctx.load();
+    assert.equal(ctx.warning, '');
+    assert.equal(ctx.apps[0].name, 'api');
+    assert.deepEqual(calls, ['/namespaces/team/appgroups/team.store/services']);
+});
+
+async function selectionFixture(permissions, installed = false) {
+    const state = await overviewFixture({permissions});
+    const {group, app, k8sproxy, workloadPath, ctx} = state;
+    group.status.runtime.items.push({kind:'Deployment',name:'api',namespace:'other'});
+    const other = structuredClone(app);
+    Object.assign(other.metadata, {uid:'other-id',namespace:'other'});
+    const otherPath = workloadPath.replace('worker-space','other');
+    const source = installFixture();
+    if (installed) group.metadata.annotations = source.group.metadata.annotations;
+    else {
+        delete group.spec.install;
+        legacyQuotaClient(k8sproxy);
+    }
+    const get = k8sproxy.get;
+    k8sproxy.get = async path => {
+        if (path === otherPath) return {data:other};
+        if (installed && path.endsWith('/installs/store-config')) return {data:source.record};
+        return get(path);
+    };
+    await ctx.load();
+    return {...state, other, otherPath, record:source.record};
+}
+
+for (const installed of [false,true]) {
+    test((installed ? 'installed' : 'manual') + ' groups require a current selection for all batch actions', async () => {
+        const {ctx,patches} = await selectionFixture(['app/apps/add','app/apps/delete','app/apps/edit'],installed);
+        for (const action of ['copy','delete','restart','stop','start']) {
+            assert.equal(ctx.canBatch(action),false);
+            ctx.confirmBatch(action);
+            assert.equal(ctx.dialog,undefined);
+        }
+        for (const action of ['restart','stop']) {
+            ctx.selectedKeys = [ctx.apps[1].id];
+            assert.equal(ctx.canBatch(action),true);
+            ctx.confirmBatch(action);
+            ctx.selectedKeys = [];
+            assert.equal(ctx.canBatch(action),false);
+            await ctx.dialog.onOk();
+            assert.deepEqual(patches,[]);
+        }
+    });
+}
+
+test('selecting all to stop an installed group only scales its workloads', async () => {
+    const {ctx,patches,workloadPath,otherPath} = await selectionFixture(['app/apps/edit'],true);
+    ctx.selectedKeys = ctx.apps.map(row => row.id);
+    ctx.confirmBatch('stop');
+    await ctx.dialog.onOk();
+    clearTimeout(ctx.lifecycleTimer);
+    assert.deepEqual(patches.map(patch => patch.path),[workloadPath,otherPath]);
+    assert.ok(patches.every(patch => patch.body.spec.replicas === 0));
+    assert.equal(ctx.canBatch('stop'),false);
+});
+
+test('starting an Install-suspended group requires every app, even after filtering or changing selection', async () => {
+    const {ctx,app,other,record,k8sproxy,patches} = await selectionFixture(['app/apps/edit'],true);
+    record.spec.enabled = false;
+    for (const item of [app,other]) item.metadata.annotations['addon.w7panel.com/resume'] = '{"0":2}';
+    await ctx.load();
+    const ids = ctx.apps.map(row => row.id);
+    assert.equal(ctx.showStart,true);
+    assert.equal(ctx.canBatch('start'),false);
+    assert.ok(ctx.filtered.every(row => row.suspended && !row.disabled));
+    ctx.selectedKeys = ids.slice(0,1);
+    ctx.confirmBatch('start');
+    assert.equal(ctx.dialog,undefined);
+    ctx.apps[1].name = 'worker';
+    ctx.keyword = 'api';
+    ctx.selectedKeys = ids;
+    assert.equal(ctx.selectedApps.length,1);
+    assert.equal(ctx.canBatch('start'),false);
+    ctx.keyword = '';
+    ctx.confirmBatch('start');
+    assert.match(ctx.dialog.content,/整个应用组.*未显示的资源/);
+    ctx.selectedKeys = ids.slice(1);
+    await ctx.dialog.onOk();
+    assert.deepEqual(patches,[]);
+    k8sproxy.patch = async (path,body) => {
+        patches.push({path,body});
+        record.spec.enabled = true;
+        return {data:record};
+    };
+    ctx.selectedKeys = ids;
+    ctx.confirmBatch('start');
+    await ctx.dialog.onOk();
+    clearTimeout(ctx.lifecycleTimer);
+    assert.equal(patches.length,1);
+    assert.match(patches[0].path,/\/installs\/store-config$/);
+    assert.deepEqual(patches[0].body.at(-1),{op:'add',path:'/spec/enabled',value:true});
+    assert.deepEqual(ctx.selectedKeys,[]);
+});
+
+test('copy uses each selected namespace, regenerates identities, and leaves the original untouched', async () => {
+    const {ctx, app, k8sproxy, other} = await selectionFixture(['app/apps/add']);
+    const creates = [];
+    k8sproxy.post = async (path, data) => {
+        creates.push({path,data});
+        return {data};
+    };
+    assert.equal(ctx.canBatch('copy'),false);
+    ctx.selectedKeys = ctx.apps.map(row => row.id);
+    assert.equal(ctx.canBatch('delete'),false);
+    assert.equal(ctx.canBatch('stop'),false);
+    ctx.confirmBatch('copy');
+    assert.equal(creates.length,0);
+    await ctx.dialog.onOk();
+    clearTimeout(ctx.lifecycleTimer);
+    assert.deepEqual(ctx.selectedKeys,[]);
+    assert.equal(creates.length,2);
+    for (const [index, original] of [app, other].entries()) {
+        const {path, data} = creates[index];
+        assert.equal(path, '/apis/apps/v1/namespaces/' + original.metadata.namespace + '/deployments');
+        assert.equal(data.metadata.namespace, original.metadata.namespace);
+        assert.match(data.metadata.name, /^api-[a-z]{4}$/);
+        assert.equal(data.metadata.labels.parent, 'api');
+        assert.equal(data.metadata.labels['w7panel.com/group-name'], 'team.store');
+        assert.equal(data.spec.selector.matchLabels.app, data.metadata.name);
+        assert.equal(data.spec.template.metadata.labels.app, data.metadata.name);
+        assert.equal(data.metadata.uid, undefined);
+        assert.equal(data.metadata.resourceVersion, undefined);
+        assert.equal(data.status, undefined);
+        assert.equal(original.metadata.name, 'api');
+        assert.equal(original.spec.template.metadata.labels, undefined);
+    }
+});
+
+test('manual delete skips the primary workload and protects against stale selection, replacement and denied resources', async () => {
+    const {ctx, group, k8sproxy, otherPath} = await selectionFixture(['app/apps/delete']);
+    const deletes = [];
+    k8sproxy.delete = async (path, options) => {
+        deletes.push([path, options.data]);
+        group.status.runtime.items.pop();
+        return {data:{}};
+    };
+    const ids = ctx.apps.map(row => row.id);
+    ctx.selectedKeys = [ids[0]];
+    assert.equal(ctx.canBatch('delete'),false);
+    ctx.selectedKeys = ids;
+    ctx.confirmBatch('delete');
+    assert.match(ctx.dialog.content, /other\/api/);
+    assert.doesNotMatch(ctx.dialog.content, /worker-space/);
+    ctx.selectedKeys = [];
+    await ctx.dialog.onOk();
+    assert.equal(deletes.length,0);
+    ctx.selectedKeys = ids;
+    group.status.runtime.items[1].denyDelete = true;
+    assert.equal(ctx.canBatch('delete'), false);
+    group.status.runtime.items[1].denyDelete = false;
+    group.metadata.labels['w7panel.com/deny-delete'] = 'true';
+    assert.equal(ctx.canBatch('delete'), false);
+    delete group.metadata.labels['w7panel.com/deny-delete'];
+    ctx.confirmBatch('delete');
+    await ctx.dialog.onOk();
+    assert.deepEqual(deletes,[[otherPath,{apiVersion:'v1',kind:'DeleteOptions',preconditions:{uid:'other-id'}}]]);
+    assert.equal(ctx.apps.length,1);
+    assert.deepEqual(ctx.selectedKeys,[]);
+});
+
+test('explicit selections restart, stop and restore only the requested workloads without touching Install', async () => {
+    const {ctx, group, other, patches, otherPath} = await selectionFixture(['app/apps/edit'], true);
+    const ids = ctx.apps.map(row => row.id);
+    ctx.keyword = 'api';
+    assert.equal(ctx.canBatch('stop'),false);
+    ctx.selectedKeys = ['stale-id'];
+    assert.equal(ctx.canBatch('stop'),false);
+    ctx.selectedKeys = [ids[1]];
+    ctx.confirmBatch('restart');
+    await ctx.dialog.onOk();
+    assert.ok(patches[0].body.spec.template.metadata.annotations['kubectl.kubernetes.io/restartedAt']);
+    ctx.selectedKeys = [ids[1]];
+    ctx.confirmBatch('stop');
+    assert.doesNotMatch(ctx.dialog.content, /Install|worker-space/);
+    await ctx.dialog.onOk();
+    assert.equal(patches[1].body.spec.replicas,0);
+    assert.equal(patches[1].body.metadata.uid,'other-id');
+    Object.assign(other.metadata.annotations,patches[1].body.metadata.annotations);
+    other.spec.replicas = 0;
+    group.status.runtime.items[1].isZeroReplicas = true;
+    await ctx.load();
+    ctx.selectedKeys = [ids[1]];
+    ctx.confirmBatch('start');
+    await ctx.dialog.onOk();
+    clearTimeout(ctx.lifecycleTimer);
+    assert.equal(patches[2].body.spec.replicas,2);
+    assert.deepEqual(patches.map(patch => patch.path),[otherPath, otherPath, otherPath]);
+});
+
+test('suspended applications cannot be cloned or manually resumed, and an empty response is not a successful copy', async () => {
+    const {ctx, app, k8sproxy} = await selectionFixture(['app/apps/edit','app/apps/add'], true);
+    app.metadata.annotations['addon.w7panel.com/resume'] = 'saved';
+    await ctx.load();
+    ctx.selectedKeys = [ctx.apps[0].id];
+    for (const action of ['copy','restart','stop','start']) assert.equal(ctx.canBatch(action),false);
+    k8sproxy.post = async () => undefined;
+    ctx.selectedKeys = ctx.apps.map(row => row.id);
+    ctx.confirmBatch('copy');
+    await ctx.dialog.onOk();
+    assert.match(ctx.error, /复制失败.*other\/api/);
 });

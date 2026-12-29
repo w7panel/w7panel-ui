@@ -45,7 +45,7 @@ export function formatQuotaValue(key, value) {
 export function collectResources(manifest, group, services, namespace, microApps = []) {
     const rows = new Map();
     const runtime = group?.status?.runtime?.items || [];
-    function add({ apiVersion, kind, metadata }) {
+    function add({ apiVersion, kind, metadata }, member) {
         const name = metadata?.name;
         if (!name || !kind || !apiVersion) return;
         const isApp = apiVersion === 'apps/v1' && Object.hasOwn(workloadKinds, kind);
@@ -56,7 +56,7 @@ export function collectResources(manifest, group, services, namespace, microApps
         const id = [apiVersion, kind, ns, name].join('/');
         const path = isApp ? '/apis/apps/v1/namespaces/' + encodeURIComponent(ns) + '/'
             + kind.toLowerCase() + 's/' + encodeURIComponent(name) : '';
-        rows.set(id, { id, name, namespace: ns, api: apiVersion, kind, isApp, path, uid: metadata.uid });
+        rows.set(id, { id, name, namespace: ns, api: apiVersion, kind, isApp, path, uid: metadata.uid, member });
     }
     // Helm keeps a snapshot. Services and MicroApps must still belong to this group.
     function addManifest(resource) {
@@ -67,7 +67,7 @@ export function collectResources(manifest, group, services, namespace, microApps
     manifest.forEach(addManifest);
     for (const item of runtime) {
         const kind = Object.keys(workloadKinds).find(k => k.toLowerCase() === item.kind?.toLowerCase());
-        if (kind) add({ kind, apiVersion: 'apps/v1', metadata: { name: item.name, namespace: item.namespace || namespace } });
+        if (kind) add({ kind, apiVersion: 'apps/v1', metadata: { name: item.name, namespace: item.namespace || namespace } }, item);
     }
     services.forEach(service => add({ metadata: service.metadata, kind: 'Service', apiVersion: 'v1' }));
     microApps.forEach(item => add({ metadata: item.metadata, kind: 'MicroApp', apiVersion: 'w7panel.com/v1alpha1' }));
@@ -441,6 +441,24 @@ export function batchPatch(row, action) {
     const annotations = { [pausedKey]: action === 'stop' ? String(row.replicas) : null };
     if (row.admission || row.app.metadata.annotations?.[desiredKey] != null) annotations[desiredKey] = String(replicas);
     return { metadata: { annotations }, spec: { replicas } };
+}
+
+export function copyWorkload(client, row, groupName, parentName) {
+    if (row.suspended || row.app.metadata.annotations?.['addon.w7panel.com/resume']) throw new Error('应用处于安装声明停用状态，无法复制');
+    const { labels, annotations } = row.app.metadata;
+    const base = normalizeIdentifie(labels?.['w7panel.com/identifie'] || annotations?.['w7panel.com/identifie']) || row.name;
+    const suffix = Array.from({ length: 4 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join('');
+    const name = base.slice(0, 58).replace(/[-.]+$/, '') + '-' + suffix;
+    const metadata = {
+        name, namespace: row.namespace, annotations,
+        labels: { ...labels, 'w7panel.com/group-name': groupName, parent: parentName, app: name },
+    };
+    const spec = JSON.parse(JSON.stringify(row.app.spec));
+    spec.selector ||= {};
+    spec.selector.matchLabels = { ...spec.selector.matchLabels, app: name };
+    spec.template.metadata ||= {};
+    spec.template.metadata.labels = { ...spec.template.metadata.labels, app: name };
+    return client.post(row.path.slice(0, row.path.lastIndexOf('/')), { apiVersion: row.api, kind: row.kind, metadata, spec });
 }
 
 const normalizeIdentifie = name => String(name || '').trim().toLowerCase().replaceAll('_', '-');
