@@ -1921,7 +1921,7 @@ test('usage bars use actual measurements, separate unequal directions and distin
     assert.ok(Number.isNaN(ctx.usage.at(-2).used));
 });
 
-test('overview compares measured whole-PVC bytes with the disk limit without changing allocations', async () => {
+test('overview compares measured system directory bytes with the disk limit without changing allocations', async () => {
     const {ctx, group} = await overviewFixture();
     const key = 'ephemeral-storage';
     group.spec.scheduling.resourceLimits = {coveredResources:[key], resources:{[key]:'2Gi'}};

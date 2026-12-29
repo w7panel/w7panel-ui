@@ -305,7 +305,7 @@ test('group page loads usage only when the popover opens', async t => {
   assert.equal(cpu.remaining, '500m');
 });
 
-test('system disk alone loads whole-PVC usage and refreshes only while open', async t => {
+test('system disk alone loads system directory usage and refreshes only while open', async t => {
   const { model } = pageModel();
   const disk = 'ephemeral-storage';
   const current = group({ resourceLimits: { coveredResources: [disk], resources: { [disk]: '2Gi' } } });
