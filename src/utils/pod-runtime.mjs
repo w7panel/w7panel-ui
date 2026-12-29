@@ -69,11 +69,12 @@ export function podNetworkRateQuery(podSelector, counter) {
     return `${rate('receive', 'in')} or ${rate('transmit', 'out')}`;
 }
 
-export function formatPodBandwidth(value) {
+export function formatPodMetric(value, key) {
     const sample = Array.isArray(value) ? value.at(-1) : value;
     if (sample == null || !Number.isFinite(Number(sample))) return '—';
-    const bits = Number(sample);
-    if (bits >= 1e6) return `${Number((bits / 1e6).toFixed(2))} Mbps`;
-    if (bits >= 1e3) return `${Number((bits / 1e3).toFixed(2))} Kbps`;
-    return `${Number(bits.toFixed(2))} bps`;
+    const number = Number(sample);
+    if (key !== 'bandwidth') return number.toFixed(2);
+    if (number >= 1e6) return (number / 1e6).toFixed(2) + ' Mbps';
+    if (number >= 1e3) return (number / 1e3).toFixed(2) + ' Kbps';
+    return number.toFixed(2) + ' bps';
 }

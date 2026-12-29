@@ -4,6 +4,7 @@
             <a-radio-group v-if="mode === 'diagnostics'" v-model="activeType" type="button" aria-label="选择指标">
                 <a-radio v-for="metric in diagnosticKeys" :key="metric" :value="metric">{{ definitions[metric].title }}</a-radio>
             </a-radio-group>
+            <h2 v-else class="pod-metrics-title">Pod 监控</h2>
             <div class="pod-metrics-controls">
                 <a-range-picker v-model:model-value="timeRange" show-time :allow-clear="false"
                     :disabled-date="disabledMetricDate" :shortcuts="metricShortcuts" shortcuts-position="right" />
@@ -30,7 +31,7 @@ import { panelApi } from '@/utils/api';
 import { getUserInfo } from '@/utils/auth';
 import StatisticsAnalysisCharts from '@/components/statistics-analysis-charts.vue';
 import { clipMetricQueryRange, METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
-import { formatPodBandwidth, podNetworkRateQuery } from '@/utils/pod-runtime.mjs';
+import { formatPodMetric, podNetworkRateQuery } from '@/utils/pod-runtime.mjs';
 
 const props = defineProps({
     list: { type: Array, required: true },
@@ -45,7 +46,6 @@ const definitions = {
         counter: 'bytes',
         unit: 'bps',
         emptyText: '暂无带宽数据',
-        option: { yAxis: { axisLabel: { formatter: formatPodBandwidth } }, tooltip: { valueFormatter: formatPodBandwidth } },
     },
     packets: { title: '收发包速率', counter: 'packets', unit: '包/s', emptyText: '暂无收发包数据' },
     flow: { title: 'Hubble 流事件', unit: 'flow/s', metric: 'hubble_flows_processed_total' },
@@ -57,7 +57,7 @@ const definitions = {
 const diagnosticKeys = ['flow', 'drop', 'dns', 'tcp', 'http'];
 const activeType = ref('flow');
 const multiplePods = computed(() => props.list.length > 1);
-const chartKeys = computed(() => props.mode === 'overview' ? ['bandwidth', 'packets', 'cpu', 'memory'] : [activeType.value]);
+const chartKeys = computed(() => props.mode === 'overview' ? ['cpu', 'memory', 'bandwidth', 'packets'] : [activeType.value]);
 const timeRange = ref([dayjs().subtract(1, 'hour').toDate(), dayjs().toDate()]);
 const preferredStep = ref(null);
 const stepOptions = computed(() => props.mode === 'diagnostics' ? METRIC_30S_STEPS : METRIC_60S_STEPS);
@@ -73,19 +73,23 @@ const metricShortcuts = [5, 30, 60, 180, 720, 1440]
 const states = ref({});
 const metricGroups = computed(() => [{
     key: props.mode,
-    charts: chartKeys.value.map(key => ({
-        key,
-        ...definitions[key],
-        ...states.value[key],
-        option: {
-            ...definitions[key].option,
-            xAxis: { splitNumber: 4, axisLabel: { hideOverlap: true } },
-            legend: { show: multiplePods.value || props.mode !== 'overview' || Boolean(definitions[key].counter) },
-        },
-        stepOptions: stepOptions.value,
-        emptyText: states.value[key]?.error ? '无法读取指标，请调整时间范围后重试。'
-            : definitions[key].emptyText || (definitions[key].metric ? '暂无观测数据' : '当前时间范围暂无指标数据'),
-    })),
+    charts: chartKeys.value.map(key => {
+        const formatter = value => formatPodMetric(value, key);
+        return {
+            key,
+            ...definitions[key],
+            ...states.value[key],
+            option: {
+                xAxis: { splitNumber: 4, axisLabel: { hideOverlap: true } },
+                yAxis: { axisLabel: { formatter } },
+                tooltip: { valueFormatter: formatter },
+                legend: { show: multiplePods.value || props.mode !== 'overview' || Boolean(definitions[key].counter) },
+            },
+            stepOptions: stepOptions.value,
+            emptyText: states.value[key]?.error ? '无法读取指标，请调整时间范围后重试。'
+                : definitions[key].emptyText || (definitions[key].metric ? '暂无观测数据' : '当前时间范围暂无指标数据'),
+        };
+    }),
 }]);
 const userInfo = getUserInfo() || {};
 const isCkm = userInfo['w7.cc/is-ckm-req'] === 'true' || userInfo['w7.cc/is-cvm-req'] === 'true';
@@ -185,7 +189,8 @@ onBeforeUnmount(() => pending?.abort());
 .pod-metrics{min-width:0;}
 .pod-metrics-toolbar,.pod-metrics-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
 .pod-metrics-toolbar{justify-content:space-between;}
-.pod-metrics-controls{max-width:100%;}
+.pod-metrics-title{margin:0;font-size:16px;font-weight:600;}
+.pod-metrics-controls{max-width:100%;margin-inline-start:auto;justify-content:flex-end;}
 .pod-metrics-controls :deep(.arco-picker){max-width:100%;}
 .pod-metrics-toolbar :deep(.arco-radio-group){flex-wrap:wrap;}
 .pod-metrics--overview{container-type:inline-size;}

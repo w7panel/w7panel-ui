@@ -31,21 +31,14 @@
         <a-alert v-if="podsError" type="warning">{{ podsError }}</a-alert>
 
         <section v-if="podsReady && podNames.length" class="runtime-monitor" aria-label="Pod 监控">
-            <h2>Pod 监控</h2>
-            <a-tabs v-if="monitorState === 'available'" v-model:active-key="monitorTab">
-                <a-tab-pane key="overview" title="资源与网络趋势">
-                    <pods-cilium-charts v-if="monitorTab === 'overview'" :list="podNames"
-                        :namespace="namespace" mode="overview" />
-                </a-tab-pane>
-                <a-tab-pane key="diagnostics" title="高级诊断">
-                    <pods-cilium-charts v-if="monitorTab === 'diagnostics'" :list="podNames"
-                        :namespace="namespace" mode="diagnostics" />
-                </a-tab-pane>
-            </a-tabs>
-            <a-alert v-else :type="monitorState === 'error' ? 'warning' : 'info'">
-                {{ monitorMessage }}
-                <router-link v-if="monitorState === 'unavailable'" :to="installMonitorRoute">安装监控</router-link>
-            </a-alert>
+            <pods-cilium-charts v-if="monitorState === 'available'" :list="podNames" :namespace="namespace" />
+            <template v-else>
+                <h2>Pod 监控</h2>
+                <a-alert :type="monitorState === 'error' ? 'warning' : 'info'">
+                    {{ monitorMessage }}
+                    <router-link v-if="monitorState === 'unavailable'" :to="installMonitorRoute">安装监控</router-link>
+                </a-alert>
+            </template>
         </section>
     </div>
 </template>
@@ -68,7 +61,6 @@ const podsReady = ref(false);
 const podsLoading = ref(false);
 const podsError = ref('');
 const monitorState = ref('loading');
-const monitorTab = ref('overview');
 const runtime = computed(() => workloadRuntime(props.data, pods.value));
 const podNames = computed(() => runtime.value.rows.map(row => row.name));
 const health = computed(() => {
@@ -145,7 +137,6 @@ function refresh() {
 
 watch(podScope, ([nextNamespace, nextUid, selector], previous = []) => {
     if (nextNamespace === previous[0] && nextUid === previous[1] && JSON.stringify(selector) === JSON.stringify(previous[2])) return;
-    monitorTab.value = 'overview';
     pods.value = [];
     podsReady.value = false;
     loadPods();

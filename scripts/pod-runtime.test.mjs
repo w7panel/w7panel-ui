@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatPodBandwidth, podNetworkRateQuery, recentPodEvents, workloadRuntime } from '../src/utils/pod-runtime.mjs';
+import { formatPodMetric, podNetworkRateQuery, recentPodEvents, workloadRuntime } from '../src/utils/pod-runtime.mjs';
 
 function pod(name, { phase = 'Running', ready = true, restarts = 0, waiting, init, deleted } = {}) {
     return {
@@ -63,11 +63,11 @@ test('reads eth0 receive and transmit counters, converts bytes to bits and forma
     assert.match(query, /container_network_receive_bytes_total\{namespace="default",pod="nginx",interface="eth0"\}\[5m\]/);
     assert.match(query, /container_network_transmit_bytes_total\{namespace="default",pod="nginx",interface="eth0"\}\[5m\]/);
     assert.deepEqual(Array.from(query.matchAll(/\* 8, "direction", "(in|out)"/g), match => match[1]), ['in', 'out']);
-    assert.equal(formatPodBandwidth(0), '0 bps');
-    assert.equal(formatPodBandwidth([0, 1600]), '1.6 Kbps');
-    assert.equal(formatPodBandwidth(1250000), '1.25 Mbps');
-    assert.equal(formatPodBandwidth(null), '—');
-    assert.equal(formatPodBandwidth(NaN), '—');
+    assert.equal(formatPodMetric(0, 'bandwidth'), '0.00 bps');
+    assert.equal(formatPodMetric([0, 1600], 'bandwidth'), '1.60 Kbps');
+    assert.equal(formatPodMetric(1250000, 'bandwidth'), '1.25 Mbps');
+    assert.equal(formatPodMetric(null), '—');
+    assert.equal(formatPodMetric(NaN), '—');
 });
 
 test('reads receive and transmit packet rates on eth0 without converting packets to bits', () => {
@@ -76,4 +76,11 @@ test('reads receive and transmit packet rates on eth0 without converting packets
     assert.match(query, /container_network_transmit_packets_total\{namespace="default",pod=~"nginx-1\|nginx-2",interface="eth0"\}\[5m\]/);
     assert.deepEqual(Array.from(query.matchAll(/, "direction", "(in|out)"/g), match => match[1]), ['in', 'out']);
     assert.doesNotMatch(query, /\* 8/);
+});
+
+test('formats CPU, memory and packet rates to two decimal places', () => {
+    assert.equal(formatPodMetric(0.123456, 'cpu'), '0.12');
+    assert.equal(formatPodMetric(156.7, 'memory'), '156.70');
+    assert.equal(formatPodMetric([1798516631, 0.076666], 'packets'), '0.08');
+    assert.equal(formatPodMetric(0, 'packets'), '0.00');
 });
