@@ -151,22 +151,25 @@
                 <a-tabs
                     v-if="!isSiteFilesPage"
                     :active-key="appname"
-                    type="card"
-                    :editable="permission.includes('app/apps/add')"
+                    type="rounded"
                     @tab-click="tabClick"
-                    @add="createApp"
-                    :show-add-button="$route.params.group!=='w7panel'&&permission.includes('app/apps/add')"
                     hide-content
                     class="appdetail-tabs df-s0"
                 >
                     <a-tab-pane v-for="item in applist" :key="item.key" :title="item.title" :closable="false">
                         <template #title>
-                            <div class="df ai-c" style="height:24px;">
-                                <div v-if="!item.isHelm" class="point" :class="{red:item.status==2, green:item.status==1}"></div>
-                                <div>{{item.title}}</div>
+                            <div class="df ai-c">
+                                <span v-if="!item.isHelm" class="point" :class="{red:item.status==2, green:item.status==1}"></span>
+                                <span class="appdetail-tab-title" :title="item.title">{{item.title}}</span>
                             </div>
                         </template>
                     </a-tab-pane>
+                    <template #extra>
+                        <a-button v-if="$route.params.group !== 'w7panel' && permission.includes('app/apps/add')"
+                            class="appdetail-add" type="text" aria-label="添加应用" title="添加应用" @click="createApp">
+                            <template #icon><icon-plus /></template>
+                        </a-button>
+                    </template>
                 </a-tabs>
                 <a-result v-if="groupError" status="error" title="无法读取应用详情" :subtitle="groupError">
                     <template #extra><a-button @click="getData">重试</a-button></template>
@@ -2287,16 +2290,38 @@ export default {
 <style>
 .app-detailmenu{width:100%;}
 .app-detailmenu .arco-tabs-nav{width:100px; padding-top:10px;}
-
-.appdetail-tabs .arco-drawer-body{padding:0;}
-.appdetail-tabs .arco-tabs-tab.arco-tabs-tab-active{
-    background:var(--color-bg-2);
-    /* border-bottom-color: var(--color-neutral-3); */
-}
-/* .appdetail-tabs .arco-tabs-nav::before{display:none;} */
-
 </style>
 <style scoped>
+.appdetail-tabs{
+    align-self:flex-start;
+    width:max-content;
+    max-width:100%;
+    margin-bottom:16px;
+    padding:5px;
+    border-radius:5px;
+    background:var(--color-fill-3);
+}
+.appdetail-tabs :deep(.arco-tabs-nav-tab-list){
+    display:flex;
+    flex-shrink:0;
+    align-items:center;
+    gap:6px;
+}
+.appdetail-tabs :deep(.arco-tabs-tab){
+    height:32px;
+    margin:0;
+    padding:0 16px;
+    border-radius:5px;
+    font-weight:500;
+}
+.appdetail-tabs :deep(.arco-tabs-tab:hover),
+.appdetail-tabs :deep(.arco-tabs-tab-active){
+    color:rgb(var(--primary-6));
+    background:var(--color-bg-2);
+}
+.appdetail-tabs :deep(.arco-tabs-tab:focus-visible){outline:2px solid rgb(var(--primary-6));outline-offset:-2px;}
+.appdetail-tab-title{max-width:min(320px,48vw);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.appdetail-add.arco-btn{color:var(--color-text-1);border-radius:5px;}
 .point{width:8px; height:8px; border-radius:50%; background:#999; margin-right:6px;}
 .point.red{background:#D00805;}
 .point.green{background:#00A870;}
