@@ -20,7 +20,6 @@
                   <div v-for="item in quotaRows(group)" :key="item.name">
                     {{ item.name }}：{{ item.allocated }} / {{ item.used }} / {{ item.limit }} / {{ item.remaining }} / {{ item.pending }}
                   </div>
-                  <div v-if="group.spec.scheduling.resourceLimits.coveredResources.includes('ephemeral-storage')" class="hint">{{ systemDiskNote }}</div>
                 </template>
               </a-popover>
               <span v-else>未限制</span>
@@ -122,7 +121,7 @@
   import nodeSelect from '@/components/node/node-select.vue';
   import { quotaFields, quantity } from '@/utils/resource-quota.mjs';
   import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
-  import { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue, systemDiskNote } from '@/utils/app-overview.mjs';
+  import { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
   import { getPermission } from '@/utils/auth';
 
@@ -149,7 +148,7 @@
     data() {
       return {
         namespaceActive: '',
-        liveUsage: {}, usageGroup: '', stopUsage: null, systemDiskNote,
+        liveUsage: {}, usageGroup: '', stopUsage: null,
         permission: [],
         editQuota: null,
         showExtra: false,

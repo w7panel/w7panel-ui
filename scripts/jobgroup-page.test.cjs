@@ -5,7 +5,7 @@ const groupsApi = require('../src/utils/appgroup.ts');
 const resources = require('../src/utils/w7panel-resource.ts');
 const quotaApi = require('../src/utils/resource-quota.mjs');
 const { quantity } = quotaApi;
-const { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue, systemDiskNote } = require('../src/utils/app-overview.mjs');
+const { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue } = require('../src/utils/app-overview.mjs');
 const panelApi = { post: async () => ({ data: [['ce'], ['shi']] }) };
 const resourcesApi = require('../src/utils/workload-resources.mjs');
 
@@ -21,7 +21,7 @@ const api = {
   put: async (path, group) => { requestPath = path; saved = group; },
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaModal', 'panelApi', 'observeGroupUsage', 'formatQuotaValue', 'systemDiskNote', 'groupQuotaForm', 'saveGroupQuotas', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, panelApi, observeGroupUsage, formatQuotaValue, systemDiskNote, groupQuotaForm, saveGroupQuotas, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaModal', 'panelApi', 'observeGroupUsage', 'formatQuotaValue', 'groupQuotaForm', 'saveGroupQuotas', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, panelApi, observeGroupUsage, formatQuotaValue, groupQuotaForm, saveGroupQuotas, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];
@@ -312,12 +312,11 @@ test('system disk alone loads whole-PVC usage and refreshes only while open', as
   global.document = new EventTarget();
   t.mock.timers.enable({apis: ['setTimeout']});
   t.after(() => { model.stopUsage?.(); delete global.document; delete panelApi.get; });
-  const samples = [{[disk]:'536870912'}, {[disk]:'0'}, {}];
+  const samples = [{[disk]:'536870912'}, {[disk]:'0'}, {'longhorn-actual-size':'256Mi'}];
   let calls = 0;
   panelApi.get = async () => ({data: samples[calls++]});
   const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(model.quotaRows(current)[0].used, '-');
-  assert.match(model.systemDiskNote, /整卷.*共享数据.*只计一次/);
   model.showUsage(current, true);
   await flush();
   assert.deepEqual(model.quotaRows(current)[0], {

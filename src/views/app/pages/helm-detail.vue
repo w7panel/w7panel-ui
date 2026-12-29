@@ -32,7 +32,6 @@
                         </div>
                         <span>{{ !appGroup ? '-' : item.total == null ? '不限制' : '总额 ' + displayQuota(item.key, item.total) }}</span>
                     </div>
-                    <small v-if="liveUsage['ephemeral-storage'] != null" class="muted">{{ systemDiskNote }}</small>
                 </div>
             </section>
             <section class="configuration">
@@ -149,7 +148,7 @@ import { resourceForm } from '@/utils/workload-resources.mjs';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
-import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, systemDiskNote, perPod,
+import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, perPod,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, quotaUsage, workloadLimitsText, podResourcePatch, loadDetailInstallRows,
     loadAppInstallation, loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
@@ -162,7 +161,7 @@ export default {
     },
     data() {
         return {
-            liveUsage: {}, stopUsage: null, systemDiskNote, resources: [], keyword: '', filter: 'apps', workloadKinds,
+            liveUsage: {}, stopUsage: null, resources: [], keyword: '', filter: 'apps', workloadKinds,
             loading: false, batching: false, warning: '', request: 0, apis: {},
             configId: null, appGroup: null, lifecycle: null, editInfo: null, editPod: null, tool: null, yamlData: null,
             failedIcon: '', editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
