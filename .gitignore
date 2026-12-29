@@ -148,3 +148,6 @@ src/api/*
 !src/utils/workload-resources.mjs
 !src/utils/workload-scheduling.mjs
 !scripts/workload-editor.test.mjs
+
+!src/utils/pod-runtime.mjs
+!scripts/pod-runtime.test.mjs
