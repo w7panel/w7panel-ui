@@ -69,12 +69,28 @@ export function podNetworkRateQuery(podSelector, counter) {
     return `${rate('receive', 'in')} or ${rate('transmit', 'out')}`;
 }
 
-export function formatPodMetric(value, key) {
+export function podMetricDisplay(key, series = []) {
+    if (key === 'cpu') return { scale: 1000, unit: 'm核' };
+    if (key === 'packets') {
+        const peak = series.reduce((max, item) => item.data.reduce(
+            (seriesMax, [, value]) => Math.max(seriesMax, value), max,
+        ), 0);
+        if (peak > 0 && peak < 1) return { scale: 60, unit: '包/分钟' };
+    }
+    return { scale: 1 };
+}
+
+function formatMetricNumber(number) {
+    const formatted = number.toFixed(2);
+    return number > 0 && formatted === '0.00' ? '<0.01' : formatted;
+}
+
+export function formatPodMetric(value, key, scale = 1) {
     const sample = Array.isArray(value) ? value.at(-1) : value;
     if (sample == null || !Number.isFinite(Number(sample))) return '—';
-    const number = Number(sample);
-    if (key !== 'bandwidth') return number.toFixed(2);
-    if (number >= 1e6) return (number / 1e6).toFixed(2) + ' Mbps';
-    if (number >= 1e3) return (number / 1e3).toFixed(2) + ' Kbps';
-    return number.toFixed(2) + ' bps';
+    const number = Number(sample) * scale;
+    if (key !== 'bandwidth') return formatMetricNumber(number);
+    if (number >= 1e6) return formatMetricNumber(number / 1e6) + ' Mbps';
+    if (number >= 1e3) return formatMetricNumber(number / 1e3) + ' Kbps';
+    return formatMetricNumber(number) + ' bps';
 }

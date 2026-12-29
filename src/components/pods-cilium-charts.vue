@@ -31,7 +31,7 @@ import { panelApi } from '@/utils/api';
 import { getUserInfo } from '@/utils/auth';
 import StatisticsAnalysisCharts from '@/components/statistics-analysis-charts.vue';
 import { clipMetricQueryRange, METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
-import { formatPodMetric, podNetworkRateQuery } from '@/utils/pod-runtime.mjs';
+import { formatPodMetric, podMetricDisplay, podNetworkRateQuery } from '@/utils/pod-runtime.mjs';
 
 const props = defineProps({
     list: { type: Array, required: true },
@@ -74,15 +74,22 @@ const states = ref({});
 const metricGroups = computed(() => [{
     key: props.mode,
     charts: chartKeys.value.map(key => {
-        const formatter = value => formatPodMetric(value, key);
+        const { scale, unit = definitions[key].unit } = podMetricDisplay(key, states.value[key]?.series);
+        const formatter = value => formatPodMetric(value, key, scale);
         return {
             key,
             ...definitions[key],
             ...states.value[key],
+            unit,
             option: {
                 xAxis: { splitNumber: 4, axisLabel: { hideOverlap: true } },
                 yAxis: { axisLabel: { formatter } },
-                tooltip: { valueFormatter: formatter },
+                tooltip: {
+                    valueFormatter: value => {
+                        const formatted = formatter(value);
+                        return key === 'bandwidth' || formatted === '—' ? formatted : formatted + ' ' + unit;
+                    },
+                },
                 legend: { show: multiplePods.value || props.mode !== 'overview' || Boolean(definitions[key].counter) },
             },
             stepOptions: stepOptions.value,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatPodMetric, podNetworkRateQuery, recentPodEvents, workloadRuntime } from '../src/utils/pod-runtime.mjs';
+import { formatPodMetric, podMetricDisplay, podNetworkRateQuery, recentPodEvents, workloadRuntime } from '../src/utils/pod-runtime.mjs';
 
 function pod(name, { phase = 'Running', ready = true, restarts = 0, waiting, init, deleted } = {}) {
     return {
@@ -78,9 +78,23 @@ test('reads receive and transmit packet rates on eth0 without converting packets
     assert.doesNotMatch(query, /\* 8/);
 });
 
-test('formats CPU, memory and packet rates to two decimal places', () => {
-    assert.equal(formatPodMetric(0.123456, 'cpu'), '0.12');
+test('shows small CPU samples in millicores and retains two decimal places', () => {
+    const { scale, unit } = podMetricDisplay('cpu');
+    assert.equal(unit, 'm核');
+    assert.equal(formatPodMetric(0.004496266666666667, 'cpu', scale), '4.50');
+    assert.equal(formatPodMetric(0.00000081, 'cpu', scale), '<0.01');
+    assert.equal(formatPodMetric(0, 'cpu', scale), '0.00');
     assert.equal(formatPodMetric(156.7, 'memory'), '156.70');
-    assert.equal(formatPodMetric([1798516631, 0.076666], 'packets'), '0.08');
-    assert.equal(formatPodMetric(0, 'packets'), '0.00');
+});
+
+test('uses packets per minute for low packet rates and keeps packets per second for busier charts', () => {
+    const low = podMetricDisplay('packets', [{ data: [[1, 0], [2, 0.0033333333333333335]] }]);
+    assert.deepEqual(low, { scale: 60, unit: '包/分钟' });
+    assert.equal(formatPodMetric([2, 0.0033333333333333335], 'packets', low.scale), '0.20');
+    const mixed = podMetricDisplay('packets', [{ data: [[1, 0.0033333333333333335]] }, { data: [[1, 1.2]] }]);
+    assert.equal(mixed.scale, 1);
+    assert.equal(formatPodMetric(0.0033333333333333335, 'packets', mixed.scale), '<0.01');
+    assert.equal(formatPodMetric(0, 'packets', mixed.scale), '0.00');
+    assert.equal(podMetricDisplay('packets', [{ data: [[1, 0]] }]).scale, 1);
+    assert.equal(podMetricDisplay('packets').scale, 1);
 });
