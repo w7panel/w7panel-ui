@@ -1,8 +1,8 @@
 <template>
     <div class="pod-metrics" :class="{ 'pod-metrics--overview': mode === 'overview' }">
         <div class="pod-metrics-toolbar">
-            <a-radio-group v-if="mode !== 'overview'" v-model="activeType" type="button" aria-label="选择指标">
-                <a-radio v-for="metric in availableMetrics" :key="metric" :value="metric">{{ definitions[metric].title }}</a-radio>
+            <a-radio-group v-if="mode === 'diagnostics'" v-model="activeType" type="button" aria-label="选择指标">
+                <a-radio v-for="metric in diagnosticKeys" :key="metric" :value="metric">{{ definitions[metric].title }}</a-radio>
             </a-radio-group>
             <div class="pod-metrics-controls">
                 <a-range-picker v-model:model-value="timeRange" show-time :allow-clear="false"
@@ -30,36 +30,37 @@ import { panelApi } from '@/utils/api';
 import { getUserInfo } from '@/utils/auth';
 import StatisticsAnalysisCharts from '@/components/statistics-analysis-charts.vue';
 import { clipMetricQueryRange, METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
-import { formatPodBandwidth, podBandwidthQuery } from '@/utils/pod-runtime.mjs';
+import { formatPodBandwidth, podNetworkRateQuery } from '@/utils/pod-runtime.mjs';
 
 const props = defineProps({
     list: { type: Array, required: true },
     namespace: { type: String, default: 'default' },
-    mode: { type: String, default: 'comparison' },
+    mode: { type: String, default: 'overview' },
 });
 const definitions = {
     cpu: { title: 'CPU', unit: '核' },
     memory: { title: '内存', unit: 'MiB' },
     bandwidth: {
         title: '收发带宽',
+        counter: 'bytes',
         unit: 'bps',
         emptyText: '暂无带宽数据',
         option: { yAxis: { axisLabel: { formatter: formatPodBandwidth } }, tooltip: { valueFormatter: formatPodBandwidth } },
     },
+    packets: { title: '收发包速率', counter: 'packets', unit: '包/s', emptyText: '暂无收发包数据' },
     flow: { title: 'Hubble 流事件', unit: 'flow/s', metric: 'hubble_flows_processed_total' },
     drop: { title: 'Cilium 丢弃事件', unit: '次/s', metric: 'hubble_drop_total' },
     dns: { title: 'DNS 查询', unit: '次/s', metric: 'hubble_dns_queries_total' },
     tcp: { title: 'TCP 标志事件', unit: '次/s', metric: 'hubble_tcp_flags_total' },
     http: { title: 'HTTP 请求', unit: '次/s', metric: 'hubble_http_requests_total' },
 };
-const resourceKeys = ['cpu', 'memory', 'bandwidth'];
 const diagnosticKeys = ['flow', 'drop', 'dns', 'tcp', 'http'];
-const availableMetrics = computed(() => props.mode === 'diagnostics' ? diagnosticKeys : [...resourceKeys, ...diagnosticKeys]);
-const activeType = ref(props.mode === 'diagnostics' ? 'flow' : 'cpu');
-const chartKeys = computed(() => props.mode === 'overview' ? ['bandwidth', 'cpu', 'memory'] : [activeType.value]);
+const activeType = ref('flow');
+const multiplePods = computed(() => props.list.length > 1);
+const chartKeys = computed(() => props.mode === 'overview' ? ['bandwidth', 'packets', 'cpu', 'memory'] : [activeType.value]);
 const timeRange = ref([dayjs().subtract(1, 'hour').toDate(), dayjs().toDate()]);
 const preferredStep = ref(null);
-const stepOptions = computed(() => definitions[activeType.value]?.metric ? METRIC_30S_STEPS : METRIC_60S_STEPS);
+const stepOptions = computed(() => props.mode === 'diagnostics' ? METRIC_30S_STEPS : METRIC_60S_STEPS);
 const step = computed({
     get: () => stepOptions.value.find(item => item.value === preferredStep.value)?.value ?? stepOptions.value[0].value,
     set: value => { preferredStep.value = value; },
@@ -79,7 +80,7 @@ const metricGroups = computed(() => [{
         option: {
             ...definitions[key].option,
             xAxis: { splitNumber: 4, axisLabel: { hideOverlap: true } },
-            legend: { show: props.mode !== 'overview' || key === 'bandwidth' },
+            legend: { show: multiplePods.value || props.mode !== 'overview' || Boolean(definitions[key].counter) },
         },
         stepOptions: stepOptions.value,
         emptyText: states.value[key]?.error ? '无法读取指标，请调整时间范围后重试。'
@@ -120,7 +121,7 @@ function getQuery(key, { namespace, names }) {
     const podSelector = `namespace=${JSON.stringify(namespace)},pod=~${JSON.stringify(`^(${podNames})$`)}`;
     if (key === 'cpu') return `sum by (pod) (rate(pod_cpu_usage_seconds_total{${podSelector}}[5m]))`;
     if (key === 'memory') return `sum by (pod) (pod_memory_working_set_bytes{${podSelector}})`;
-    if (key === 'bandwidth') return podBandwidthQuery(podSelector);
+    if (definitions[key].counter) return podNetworkRateQuery(podSelector, definitions[key].counter);
     const match = JSON.stringify(`^${escapeRegex(namespace)}/(${podNames})$`);
     const metric = definitions[key].metric;
     return `sum by (source) (rate(${metric}{source=~${match}}[5m]))`
@@ -134,8 +135,8 @@ function chartSeries(key, rows, names) {
         const podName = names.get(pod || context.slice(context.indexOf('/') + 1));
         if (!podName) return [];
         const label = definitions[key].metric ? (source ? '出站' : '入站')
-            : key === 'bandwidth' ? (direction === 'in' ? '入站' : '出站') : '';
-        const name = props.mode === 'overview' && label ? label : [podName, label].filter(Boolean).join(' / ');
+            : definitions[key].counter ? (direction === 'in' ? '入站' : '出站') : '';
+        const name = props.mode === 'overview' && !multiplePods.value && label ? label : [podName, label].filter(Boolean).join(' / ');
         const data = (row.values || []).flatMap(([seconds, value]) => {
             const number = Number(value);
             if (value == null || !Number.isFinite(number)) return [];
@@ -189,6 +190,6 @@ onBeforeUnmount(() => pending?.abort());
 .pod-metrics-toolbar :deep(.arco-radio-group){flex-wrap:wrap;}
 .pod-metrics--overview{container-type:inline-size;}
 .pod-metrics--overview :deep(.statistics-analysis-chart),.pod-metrics--overview :deep(.monitor-stat-chart){min-height:300px;}
-@container (min-width:840px){.pod-metrics--overview :deep(.statistics-analysis-grid){grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}}
+@container (min-width:840px){.pod-metrics--overview :deep(.statistics-analysis-grid){grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}}
 @media(max-width:640px){.pod-metrics-controls :deep(.arco-picker){width:100%;}.pod-metrics-toolbar{align-items:flex-start;}}
 </style>

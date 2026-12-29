@@ -63,9 +63,10 @@ export function recentPodEvents(items, uid) {
         .slice(0, 10);
 }
 
-export function podBandwidthQuery(podSelector) {
-    const bandwidth = (metric, direction) => `label_replace(max by (pod) (rate(container_network_${metric}_bytes_total{${podSelector},interface="eth0"}[5m])) * 8, "direction", "${direction}", "pod", ".+")`;
-    return `${bandwidth('receive', 'in')} or ${bandwidth('transmit', 'out')}`;
+export function podNetworkRateQuery(podSelector, counter) {
+    const scale = counter === 'bytes' ? ' * 8' : '';
+    const rate = (metric, direction) => `label_replace(max by (pod) (rate(container_network_${metric}_${counter}_total{${podSelector},interface="eth0"}[5m]))${scale}, "direction", "${direction}", "pod", ".+")`;
+    return `${rate('receive', 'in')} or ${rate('transmit', 'out')}`;
 }
 
 export function formatPodBandwidth(value) {

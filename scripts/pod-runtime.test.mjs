@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatPodBandwidth, podBandwidthQuery, recentPodEvents, workloadRuntime } from '../src/utils/pod-runtime.mjs';
+import { formatPodBandwidth, podNetworkRateQuery, recentPodEvents, workloadRuntime } from '../src/utils/pod-runtime.mjs';
 
 function pod(name, { phase = 'Running', ready = true, restarts = 0, waiting, init, deleted } = {}) {
     return {
@@ -59,7 +59,7 @@ test('sorts repeated events by their most recent observation, scoped to one Pod 
 });
 
 test('reads eth0 receive and transmit counters, converts bytes to bits and formats bandwidth', () => {
-    const query = podBandwidthQuery('namespace="default",pod="nginx"');
+    const query = podNetworkRateQuery('namespace="default",pod="nginx"', 'bytes');
     assert.match(query, /container_network_receive_bytes_total\{namespace="default",pod="nginx",interface="eth0"\}\[5m\]/);
     assert.match(query, /container_network_transmit_bytes_total\{namespace="default",pod="nginx",interface="eth0"\}\[5m\]/);
     assert.deepEqual(Array.from(query.matchAll(/\* 8, "direction", "(in|out)"/g), match => match[1]), ['in', 'out']);
@@ -68,4 +68,12 @@ test('reads eth0 receive and transmit counters, converts bytes to bits and forma
     assert.equal(formatPodBandwidth(1250000), '1.25 Mbps');
     assert.equal(formatPodBandwidth(null), '—');
     assert.equal(formatPodBandwidth(NaN), '—');
+});
+
+test('reads receive and transmit packet rates on eth0 without converting packets to bits', () => {
+    const query = podNetworkRateQuery('namespace="default",pod=~"nginx-1|nginx-2"', 'packets');
+    assert.match(query, /container_network_receive_packets_total\{namespace="default",pod=~"nginx-1\|nginx-2",interface="eth0"\}\[5m\]/);
+    assert.match(query, /container_network_transmit_packets_total\{namespace="default",pod=~"nginx-1\|nginx-2",interface="eth0"\}\[5m\]/);
+    assert.deepEqual(Array.from(query.matchAll(/, "direction", "(in|out)"/g), match => match[1]), ['in', 'out']);
+    assert.doesNotMatch(query, /\* 8/);
 });
