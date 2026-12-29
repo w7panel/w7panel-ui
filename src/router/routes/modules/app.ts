@@ -264,7 +264,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                         name: 'group-helm-detail',
                         component: () => import('@/views/app/pages/helm-detail.vue'),
                         meta: {
-                            locale: '详情',
+                            locale: '资源概览',
                             routekey: 'group-helm-detail',
                             hideInMenu: true,
                             requiresAuth: true,

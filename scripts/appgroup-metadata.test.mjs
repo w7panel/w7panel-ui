@@ -145,6 +145,30 @@ test('application getList consumes the filtered group array and clears empty res
     assert.match(requests[0], /groupName=normal&/);
 });
 
+test('application names open the group overview independently of installation and workloads', () => {
+    const source = readFileSync(new URL('../src/views/app/apps/index.vue', import.meta.url), 'utf8');
+    const methods = source.slice(source.indexOf('toDetail(item){'), source.indexOf('async del(item){'));
+    const page = runInNewContext('({' + methods + '})');
+    const routes = [];
+    page.$router = { push: route => routes.push(structuredClone(route)) };
+    const app = {name:'web', kind:'deployments', namespace:'worker'};
+    const manual = {groupName:'tenant.site.v2', childrenApp:[app]};
+    for (const row of [manual, {...manual, isHelm:true}, {...manual, childrenApp:[]},
+        {...manual, deployStatus:'deploying'}, {...manual, deployStatus:'failed'}]) {
+        page.toDetail(row);
+        assert.deepEqual(routes.pop(), {name:'group-helm-detail', params:{group:'tenant.site.v2'}});
+    }
+    page.toDetail({childrenApp:[app]});
+    page.toDetail({...manual, deletionTimestamp:'2026-12-29T00:00:00Z'});
+    assert.equal(routes.length, 0);
+    page.toAppMenu(manual, 'app-detail-files');
+    assert.deepEqual(routes.pop(), {name:'app-detail-files', params:{group:'tenant.site.v2', id:app.name, kind:app.kind},
+        query:{resourceNamespace:'worker'}});
+    const names = source.slice(source.indexOf('<a-table-column title="应用名称"'), source.indexOf('<a-table-column title="创建时间"'));
+    assert.doesNotMatch(names, /completeName/);
+    assert.match(source, /app-store-install.*completeName:record\.groupName.*部署详情/);
+});
+
 test('renaming a group adds the editable title without replacing the rest of info', async () => {
     const source = readFileSync(new URL('../src/views/app/apps/index.vue', import.meta.url), 'utf8');
     const method = source.slice(source.indexOf('        submitEditTitle(){'), source.indexOf('        getZpk(){'));

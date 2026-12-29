@@ -1,57 +1,57 @@
 <template>
-    <div>
-        <a-form :model="form" label-suffix="" auto-label-width class="detail-form ml-10" label-align="left">
-            <div class="overview">
-                <div>
-                    <div class="form-title">基本信息</div>
-                    <a-form-item label="应用名称">
-                        {{ form.title || form.name }}
-                        <span v-if="form.title" class="c-99">（标识：{{ form.name }}）</span>
-                    </a-form-item>
-                    <a-form-item label="内网域名">
-                        <span>{{localDomain}}</span>
-                        <span class="c-blue cursor ml-10 nowrap" @click="onekeyCopy(localDomain)">复制</span>
-                    </a-form-item>
-                    <a-form-item v-if="form.headless" label="无头服务域名">
-                        <div class="df ai-c" style="flex:1;">
-                            <a-select v-model="podValue" style="flex:0;">
-                                <a-option v-for="item in podList" :key="item.name" :label="item.name" :value="item.name"></a-option>
-                            </a-select>
-                            <span>.{{form.name}}-headless.default.svc.cluster.local</span>
-                            <span class="c-blue cursor ml-10 nowrap" @click="onekeyCopy(`${podValue}.${form.name}-headless.default.svc.cluster.local`)">复制</span>
-                        </div>
-                    </a-form-item>
-                </div>
-                <detail-env :data="data" :group="group" :can-edit="canEdit">
-                    <div class="form-title">安装配置</div>
-                </detail-env>
+    <section class="detail-section">
+        <slot name="actions" />
+        <a-form :model="form" label-suffix="" auto-label-width label-align="left" class="overview">
+            <div>
+                <div class="form-title">基本信息</div>
+                <a-form-item label="应用名称">
+                    {{ form.title || form.name }}
+                    <span v-if="form.title" class="c-99">（标识：{{ form.name }}）</span>
+                </a-form-item>
+                <a-form-item label="内网域名">
+                    <span>{{localDomain}}</span>
+                    <span class="c-blue cursor ml-10 nowrap" @click="onekeyCopy(localDomain)">复制</span>
+                </a-form-item>
+                <a-form-item v-if="form.headless" label="无头服务域名">
+                    <div class="df ai-c" style="flex:1;">
+                        <a-select v-model="podValue" style="flex:0;">
+                            <a-option v-for="item in podList" :key="item.name" :label="item.name" :value="item.name"></a-option>
+                        </a-select>
+                        <span>.{{form.name}}-headless.default.svc.cluster.local</span>
+                        <span class="c-blue cursor ml-10 nowrap" @click="onekeyCopy(`${podValue}.${form.name}-headless.default.svc.cluster.local`)">复制</span>
+                    </div>
+                </a-form-item>
             </div>
+            <div>
+                <div class="form-title">全局设置</div>
+                <a-form-item label="资源限制">
+                    <div class="resource-summary">
+                        <span v-for="item in podResources" :key="item.label">{{ item.label }} {{ item.text }}</span>
+                    </div>
+                </a-form-item>
+                <a-form-item v-if="$route.params.kind!='daemonsets'" label="实例副本数">
+                    <span>{{ form.replicas }}</span>
+                    <span v-if="canEdit" class="c-blue cursor ml-10" @click="openChangeReplicas">修改</span>
+                </a-form-item>
+                <a-form-item label="更新方式">
+                    <span>{{form.update.typeText}}</span>
+                    <span v-if="canEdit" class="c-blue cursor ml-10" @click="form.update.openForm=true">修改</span>
+                </a-form-item>
+                <a-form-item label="调度策略">
+                    <span class="scheduling-summary">{{ scheduling }}</span>
+                    <span v-if="canEdit" class="c-blue cursor ml-10" @click="openScheduling">修改</span>
+                </a-form-item>
+            </div>
+        </a-form>
+    </section>
 
-            <div class="form-title">全局设置</div>
-            <a-form-item label="资源限制">
-                <div class="resource-summary">
-                    <span v-for="item in podResources" :key="item.label">{{ item.label }} {{ item.text }}</span>
-                </div>
-            </a-form-item>
-            <a-form-item v-if="$route.params.kind!='daemonsets'" label="实例副本数">
-                <span>{{ form.replicas }}</span>
-                <span v-if="canEdit" class="c-blue cursor ml-10" @click="openChangeReplicas">修改</span>
-            </a-form-item>
-            <a-form-item label="更新方式">
-                <span>{{form.update.typeText}}</span>
-                <span v-if="canEdit" class="c-blue cursor ml-10" @click="form.update.openForm=true">修改</span>
-            </a-form-item>
-            <a-form-item label="调度策略">
-                <span class="scheduling-summary">{{ scheduling }}</span>
-                <span v-if="canEdit" class="c-blue cursor ml-10" @click="openScheduling">修改</span>
-            </a-form-item>
-
+    <detail-env :data="data" :group="group" :can-edit="canEdit" class="detail-section">
+        <a-form :model="form" label-suffix="" auto-label-width label-align="left" class="detail-resources">
             <div class="form-title">数据卷（Volumes）</div>
             <app-form-volumes :data="data" :readonly="true"></app-form-volumes>
 
-
             <div class="form-title mt-20">容器（Containers）</div>
-            <a-tabs :key="data?.metadata?.uid || data?.metadata?.name" auto-switch style="margin-bottom:20px;">
+            <a-tabs :key="data?.metadata?.uid || data?.metadata?.name" auto-switch>
                 <a-tab-pane v-for="(form, index) in ctnForms" :key="index" :title="form.name" style="padding:10px 16px 10px;">
                     <!-- --------pane start-------- -->
 
@@ -266,9 +266,10 @@
                     <!-- ------pane end-------- -->
                 </a-tab-pane>
             </a-tabs>
-            
         </a-form>
+    </detail-env>
 
+    <div>
         <a-drawer v-if="scheduleDraft" visible title="调度策略" width="min(960px, 100vw)"
             :ok-loading="savingSchedule" :mask-closable="false" @ok="saveScheduling" @cancel="scheduleDraft = null">
             <a-form :model="scheduleDraft" auto-label-width label-align="left">
@@ -450,6 +451,7 @@ import appFormVolumes from '@/components/app-form-volumes.vue';
 
 export default {
     props: ['data', 'canEdit', 'group'],
+    emits: ['refresh'],
     data(){
         return {
             accounts: [],
@@ -1213,13 +1215,16 @@ export default {
 </script>
 
 <style scoped>
-.detail-form{width:auto;}
-/* Safari can collapse auto-fit grid tracks inside an inline-size query container. */
-.overview{display:flex;flex-wrap:wrap;column-gap:80px;container-type:inline-size;}
-.overview > *{flex:1 1 310px;min-width:0;overflow-wrap:anywhere;}
+.detail-section{padding:20px;background:var(--color-bg-2);overflow-wrap:anywhere;}
+.detail-section + .detail-section{margin-top:16px;}
+.overview{flex-flow:row wrap;gap:20px 48px;}
+.overview > div{flex:1 1 360px;min-width:0;}
+.overview :deep(.arco-form-item){margin-bottom:12px;}
+.overview :deep(.arco-form-item:last-child){margin-bottom:0;}
+.detail-resources :deep(.arco-form-item-content){overflow-x:auto;}
 .resource-summary{display:flex;flex-wrap:wrap;gap:6px 24px;}
 .scheduling-summary{overflow-wrap:anywhere;min-width:0;}
-.form-title{padding:20px 0; font-size:18px; font-weight:500;}
+.form-title{margin-bottom:16px;font-size:16px;font-weight:500;}
 .back{ height:50px; padding:0 20px; line-height:50px; background:#fff; box-shadow:0 0 10px rgba(0,0,0,0.1); }
 .health-collapse .commend + .commend{margin-top:5px;}
 </style>

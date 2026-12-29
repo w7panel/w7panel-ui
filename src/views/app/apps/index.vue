@@ -76,15 +76,15 @@
                                 <img v-if="record.icon && !record.iconLoadError" :src="record.icon" alt="" class="icon" @error="record.iconLoadError = true" />
                                 <icon-common v-show="!record.icon || record.iconLoadError" class="icon" />
                                 <!-- title -->
-                                <span v-if="record.childrenApp.length<=1" class="cursor lh-1 c-orange" @click="$router.push('/app/store-install?completeName='+record.groupName)">{{record.title || record.name}}</span>
+                                <span v-if="record.childrenApp.length<=1" class="cursor lh-1 c-orange" @click="toDetail(record)">{{record.title || record.name}}</span>
                                 <a-popover v-else position="bottom" :content-style="{ padding: '6px 10px 10px' }">
-                                    <div class="df df-c lh-1 cursor c-orange" style="display:inline-flex;" @click="$router.push('/app/store-install?completeName='+record.groupName)">
+                                    <div class="df df-c lh-1 cursor c-orange" style="display:inline-flex;" @click="toDetail(record)">
                                         <span>{{record.title || record.name}}</span>
                                         <span class="fs-12 mt-4">等{{record.childrenApp.length}}个应用</span>
                                     </div>
                                     <template #content>
                                         <div class="df df-c">
-                                            <span v-for="c in record.childrenApp" :key="c.name" class="cursor c-orange" @click="$router.push('/app/store-install?completeName='+record.groupName)">{{c.title}}</span>
+                                            <span v-for="c in record.childrenApp" :key="c.name" class="cursor c-orange" @click="toDetail(record)">{{c.title}}</span>
                                         </div>
                                     </template>
                                 </a-popover>
@@ -173,6 +173,7 @@
                                     <span class="c-blue cursor operation" @click="toAppMenu(record,'app-detail-domain')">域名管理</span>
                                     <span v-if="fileeditor" class="c-blue cursor operation ml-10" @click="toAppMenu(record,'app-detail-files')">文件管理</span>
                                 </template>
+                                <router-link v-else class="c-blue operation" :to="{name:'app-store-install', query:{completeName:record.groupName}}">部署详情</router-link>
                                 <a-popconfirm
                                     v-if="canDeleteApp(record)"
                                     :popup-visible="deleteConfirm.visible && deletingAppGroup===record.groupName"
@@ -185,8 +186,7 @@
                                         :id="'app-'+record.groupName"
                                         type="text"
                                         size="small"
-                                        class="operation"
-                                        :class="{ 'ml-10': !isDeployingOrFailed(record) }"
+                                        class="operation ml-10"
                                         :loading="deletingAppGroup===record.groupName && !deleteConfirm.visible"
                                         :disabled="Boolean(deletingAppGroup) && deletingAppGroup!==record.groupName"
                                         @click="del(record)"
@@ -429,15 +429,9 @@ export default {
             if(v){ this.getList(); }
         },
         toDetail(item){
-            if(item.deletionTimestamp){return}
-            let app = item?.childrenApp?.[0];
             const group = item.groupName;
-            if(!group){return}
-            if(item.isHelm){
-                this.$router.push({name:'group-helm-detail', params:{group}});
-                return;
-            }
-            this.$router.push({name:'app-detail',params:{group, id:app?.name, kind:app?.kind},query:{resourceNamespace:app?.namespace}});
+            if(!group || item.deletionTimestamp){return}
+            this.$router.push({name:'group-helm-detail', params:{group}});
         },
         toAppMenu(item,pathName){
             let app = item?.childrenApp?.[0];

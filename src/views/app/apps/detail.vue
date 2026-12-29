@@ -66,7 +66,7 @@
                                 <template #icon><icon-launch /></template>
                                 业务管理
                             </a-menu-item>
-                            <template v-if="isHelmPage || ((isMicroPage||isAppDirectPage)&&isHelmApp)">
+                            <template v-if="isHelmPage || ((isMicroPage||isAppDirectPage)&&hasOverview)">
                                 <a-menu-item key="group-helm-detail" class="app-detail-native-menu-item">
                                     <template #icon><icon-apps /></template>
                                     应用详情
@@ -152,7 +152,7 @@
                     v-if="!isSiteFilesPage"
                     :active-key="appname"
                     type="card"
-                    :editable="permission.includes('app/apps/delete')"
+                    :editable="permission.includes('app/apps/add')"
                     @tab-click="tabClick"
                     @add="createApp"
                     :show-add-button="$route.params.group!=='w7panel'&&permission.includes('app/apps/add')"
@@ -161,35 +161,18 @@
                 >
                     <a-tab-pane v-for="item in applist" :key="item.key" :title="item.title" :closable="false">
                         <template #title>
-                            <a-checkbox v-if="operatingApps&&!item.isHelm" v-model="selectedAppKeys" :value="item.key" :disabled="appOperationPending" @click.stop @keydown.stop>{{item.title}}</a-checkbox>
-                            <div v-else class="df ai-c" style="height:24px;">
+                            <div class="df ai-c" style="height:24px;">
                                 <div v-if="!item.isHelm" class="point" :class="{red:item.status==2, green:item.status==1}"></div>
-                                <div v-else class="point" style="width:0;"></div>
                                 <div>{{item.title}}</div>
                             </div>
                         </template>
                     </a-tab-pane>
-                    <template #extra>
-                        <a-space v-if="$route.params.group!=='w7panel'">
-                            <a-button @click="operatingApps = !operatingApps; selectedAppKeys = []" :type="operatingApps?'primary':'outline'" :status="operatingApps?'warning':undefined" :disabled="appOperationPending" size="mini">
-                                {{operatingApps?'取消':'操作'}}
-                            </a-button>
-                            <template v-if="operatingApps">
-                                <a-button @click="toCopy" :disabled="appOperationPending || !selectedApps.length" type="outline" size="mini">
-                                    <template #icon><icon-copy /></template>
-                                    复制
-                                </a-button>
-                                <a-button v-if="canDeleteApps" @click="confirmDeleteApps" :disabled="appOperationPending || !selectedDeletableApps.length" type="outline" status="danger" size="mini">
-                                    删除
-                                </a-button>
-                            </template>
-                        </a-space>
-                    </template>
                 </a-tabs>
                 <a-result v-if="groupError" status="error" title="无法读取应用详情" :subtitle="groupError">
                     <template #extra><a-button @click="getData">重试</a-button></template>
                 </a-result>
-                <div v-else-if="resolvedGroup?.groupName === groupName" :key="groupName" ref="nativeContentScroller" class="bg-white routerviewbox fc">
+                <div v-else-if="resolvedGroup?.groupName === groupName" :key="groupName" ref="nativeContentScroller" class="routerviewbox fc"
+                    :class="['group-helm-detail', 'app-detail-detail'].includes($route.name) ? 'detail-blocks' : 'bg-white'">
                     <router-view v-if="$route.name=='app-detail-micro'" :url="appLocation" :data="data" @refresh="dataDetail" />
                     <router-view v-else-if="nativePageData||isHelmPage" v-bind="isHelmPage || ['app-detail-domain', 'app-detail-detail', 'app-detail-job'].includes($route.name) ? {groupIdentity: resolvedGroup} : isSiteFilesPage ? {compact: true} : {}" :key="nativeWorkloadKey || undefined" :data="nativePageData" :identifie="identifie" :appList="applist" :title="title" @refresh="dataDetail" @group-info-saved="applyGroupInfo" @editApp="openForm()"/>
                 </div>
@@ -200,15 +183,6 @@
         <form-drawer v-if="resolvedGroup" :key="groupName" :show="form.show" :id="form.name" @submitOk="getData" :groupname="resolvedGroup.groupName" :resource-namespace="form.name ? nativePageData?.metadata?.namespace : resolvedGroup.namespace" :afterName="form.suffix" @close="closeForm"></form-drawer>
         <!-- <addapp-drawer ref="addappdrawer" :show="form.show&&!form.id" :tabs="form.tabs" :activeName="form.id" @close="closeForm" /> -->
         
-        <a-modal width="400px" v-model:visible="checkDelete.show" @ok="checkDelete.ok" @cancel="checkDelete.show=false;" :popup-container="$popupContainer">
-            <template #title>删除应用</template>
-            <div>
-                <div class="df ai-c jc-c">
-                    <div class="mb-20">确认要删除{{checkDelete.name}}吗？</div>
-                </div>
-            </div>
-        </a-modal>
-
         <wujie-modals
             v-if="isMicroPage"
             ref="wujieModals"
@@ -220,7 +194,7 @@
 </template>
 
 <script>
-import { getAppGroupTitle, getOverviewTitle, getAppGroupApi, appGroupIdentity } from '@/utils/appgroup';
+import { getOverviewTitle, getAppGroupApi, appGroupIdentity } from '@/utils/appgroup';
 import { namespaceMicroAppBackend } from '@/utils/app-instance';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
@@ -293,7 +267,6 @@ export default {
     data(){
         return {
             isHelmPage: false,
-            isHelmApp: false,
             form: {
                 show: false,
                 id: '',
@@ -313,15 +286,6 @@ export default {
             menukey: "",
             appMenu: [],
             appLocation: '',
-
-            operatingApps: false,
-            selectedAppKeys: [],
-            appOperationPending: false,
-            checkDelete: {
-                show: false,
-                name: '',
-                ok: ()=>{}
-            },
 
             watchInterval: null,
             identifie: '',
@@ -380,7 +344,6 @@ export default {
     watch: {
         '$route.query.namespace'(value, previous){
             if(!this.isMicroEntry || value === previous){ return; }
-            this.resetAppOperations();
             this.namespaceActive = useNamespaceStore().namespace;
             this.getData();
         },
@@ -412,7 +375,6 @@ export default {
         },
         groupName(v,ov){
             if(v===ov){return;}
-            this.resetAppOperations();
             this.resolvedGroup = null;
             this.data = null;
             this.applist = [];
@@ -477,14 +439,8 @@ export default {
         await this.getData();
     },
     computed:{
-        canDeleteApps(){
-            return this.$route.params.group !== 'w7panel' && this.permission.includes('app/apps/delete');
-        },
-        selectedApps(){
-            return this.applist.filter(item => !item.isHelm && this.selectedAppKeys.includes(item.key));
-        },
-        selectedDeletableApps(){
-            return this.selectedApps.filter(item => item !== this.applist[0]);
+        hasOverview(){
+            return this.applist.some(item => item.isHelm);
         },
         applicationManager(){
             if(!this.isMicroEntry)return this.groupManager;
@@ -755,7 +711,7 @@ export default {
         },
         getBreadcrumbAppTarget(){
             const group = this.$route.params.group || '';
-            if(this.isHelmApp || this.applist.some(item=>item?.isHelm)){
+            if(this.hasOverview){
                 return {
                     name: 'group-helm-detail',
                     params: {group},
@@ -1820,7 +1776,7 @@ export default {
         noMicroJump(){
             if(!this.isMicroPage){return}
             if(this.isMicroEntry){return}
-            if(this.isHelmApp){
+            if(this.hasOverview){
                 this.$router.push({path:'/app/appgroup/'+ this.$route.params.group+'/helm/detail'}).then(()=>{
                     this.selectMenu = [this.$route.meta.routekey]
                 });
@@ -1901,86 +1857,17 @@ export default {
 
         //     return parentMenu;
         // },
-        tabClick(v){
-            let applistItem = this.applist.find(i=>i.key==v);
-            this.isHelmPage = applistItem.isHelm;
-            if(this.isHelmPage){
-                this.$router.push({
-                    name: 'group-helm',
-                    params: {
-                        ...this.$route.params,
-                        group: applistItem.groupName,
-                    },
-                }).then(()=>{
-                    this.appname = 'helm-'+this.$route.params.group;
-                    this.selectMenu = [this.$route.meta.routekey]
-                });
-            }else{
-                let item = this.applist.find(i=>i.key==v);
-                this.$router.push({
-                    name: 'app-detail-detail',
-                    query: {resourceNamespace:item.namespace},
-                    params:{
-                        ...this.$route.params,
-                        group: item.groupName,
-                        id: item.name,
-                        kind: item.kind,
-                    },
-                }).then(()=>{
-                    this.getData();
-                    this.selectMenu = [this.$route.meta.routekey];
-                });
-            }
-        },
-        // toMicro(v){
-        //     // console.log(v);
-        //     this.$router.push('/app/appgroup/'+this.$route.params.group+'/'+ this.$route.params.kind +'/'+ this.$route.params.id +'/micro/'+ v);
-        // },
-        resetAppOperations(){
-            this.operatingApps = false;
-            this.selectedAppKeys = [];
-            this.checkDelete.show = false;
-        },
-        confirmDeleteApps(){
-            const apps = this.selectedDeletableApps;
-            if(!this.canDeleteApps || this.appOperationPending || !apps.length){return}
-            this.checkDelete = {
-                show: true,
-                name: apps.map(item => item.title).join('、'),
-                ok: () => {
-                    if(!this.checkDelete.show || !this.canDeleteApps || this.appOperationPending){return}
-                    this.checkDelete.show = false;
-                    return this.deleteApps(apps);
-                },
-            };
-        },
-        async deleteApps(apps){
-            const group = this.groupName;
-            const namespace = this.namespaceActive;
-            this.appOperationPending = true;
-            try{
-                const results = await Promise.allSettled(apps.map(async item => {
-                    const resourceNamespace = item.namespace || namespace;
-                    const res = await k8sproxy.delete("/apis/apps/v1/namespaces/"+ resourceNamespace +"/"+ item.kind +"/"+ item.name);
-                    return Boolean(res?.data);
-                }));
-                const deletedApps = apps.filter((_item, index) => results[index].value === true);
-                if(deletedApps.length === apps.length){
-                    this.$message.success('操作成功');
-                }else{
-                    this.$message.error('部分或全部应用删除失败');
-                }
-                if(this.groupName !== group || this.namespaceActive !== namespace){return}
-                const activeAppDeleted = deletedApps.some(item => item.key === this.routeWorkload?.key);
-                this.resetAppOperations();
-                if(activeAppDeleted){
-                    this.appname = '';
-                    await this.$router.push({query: {}, params: {kind: '', id: ''}});
-                }
-                await this.getData();
-            }finally{
-                this.appOperationPending = false;
-            }
+        tabClick(key){
+            const item = this.applist.find(tab => tab.key === key);
+            if (!item) return;
+            const group = item.groupName;
+            return this.$router.push(item.isHelm
+                ? { name: 'group-helm-detail', params: { group } }
+                : { name: 'app-detail-detail', params: { group, kind: item.kind, id: item.name }, query: { resourceNamespace: item.namespace } }
+            ).then(() => {
+                this.appname = item.key;
+                this.selectMenu = [this.$route.meta.routekey];
+            });
         },
         createApp(){
             this.form.id = '';
@@ -2022,9 +1909,8 @@ export default {
             if (this.resolvedGroup && this.resolvedGroup.groupName === group.metadata?.name) {
                 this.resolvedGroup.resource = group;
             }
-            this.groupTitle = group?.spec?.install?.isHelm ? getOverviewTitle(group) : getAppGroupTitle(group);
+            this.groupTitle = getOverviewTitle(group);
             const { helmTab, list } = this.arrangeList(group);
-            this.isHelmApp = Boolean(helmTab?.length);
             this.applist = helmTab.concat(list);
             this.syncActiveAppTitle();
         },
@@ -2086,7 +1972,7 @@ export default {
             let list = [];
             
             let items = filterAppGroupWorkloadItems(data?.status?.runtime?.items || []);
-            if(data?.spec?.install?.isHelm){
+            if(data?.metadata?.name){
                 helmTab.push({
                     title: getOverviewTitle(data) + ' 资源概览',
                     isHelm: true,
@@ -2136,7 +2022,6 @@ export default {
             this.activeGroup = '';
             this.applist = [];
             this.roles = [];
-            this.isHelmApp = false;
             this.hasThirdpartyCd = false;
             this.microApp = null;
             this.microApps = [];
@@ -2308,67 +2193,6 @@ export default {
                 state: val === 'app-detail-pod-webshell' && this.webshell ? {podTerminalLaunch: performance.timeOrigin} : undefined,
             });
         },
-        async toCopy(){
-            const apps = this.selectedApps;
-            if(this.appOperationPending || !apps.length || this.$route.params.group === 'w7panel'){return}
-            const group = this.groupName;
-            const namespace = this.namespaceActive;
-            this.appOperationPending = true;
-            try{
-                const results = await Promise.allSettled(apps.map(item => this.copyApp(item)));
-                if(results.every(result => result.value?.data)){
-                    this.$message.success('复制成功');
-                }else{
-                    this.$message.error('部分或全部应用复制失败');
-                }
-                if(this.groupName === group && this.namespaceActive === namespace){
-                    this.resetAppOperations();
-                    await this.getData();
-                }
-            }finally{
-                this.appOperationPending = false;
-            }
-        },
-        copyApp(app){
-            const namespace = this.namespaceActive;
-            const parent = this.applist.find(item => !item.isHelm && item.name);
-            return k8sproxy.get("/apis/apps/v1/namespaces/"+ (app.namespace || namespace) +"/"+ app.kind +"/"+ app.name ).then(res=>{
-                if(!res?.data){return}
-                let data = res?.data;
-                data.metadata.labels = data.metadata.labels || {};
-                data.metadata.annotations = data.metadata.annotations || {};
-                data.metadata.labels.parent = parent?.name;
-
-                let baseName = data.metadata?.labels?.['w7panel.com/identifie'] || data.metadata?.annotations?.['w7panel.com/identifie'] || data.metadata.name;
-                let name = baseName + '-' + this.createName(4);
-                data.metadata.name = name;
-                data.metadata.labels.app = name;
-                data?.spec?.selector?.matchLabels && (data.spec.selector.matchLabels.app = name);
-                data?.spec?.template?.metadata?.labels && (data.spec.template.metadata.labels.app = name);
-                
-                delete data.metadata.resourceVersion;
-                delete data.metadata.generation;
-                delete data.metadata.creationTimestamp;
-                delete data.metadata.uid;
-                delete data.status;
-
-                return data
-
-            }).then(data=>{
-                if(!data){return}
-                return k8sproxy.post("/apis/apps/v1/namespaces/"+ namespace +"/"+ app.kind, data);
-            });
-        },
-        createName(length){
-            let len = length || 8;
-            let s = 'abcdefghijklmnopqrstuvwxyz';
-            let p = '';
-            for(var i=0; i<len; i++){
-                p = p + s[parseInt(Math.random()*s.length)]
-            }
-            return p;
-        },
-        
         elementsToSvg(elementsArray, options = {}){
             try {
                 // 校验输入格式（空数组也允许，后续自动创建默认svg）
@@ -2497,6 +2321,7 @@ export default {
 .app-detail-main--site-files .routerviewbox{border:0;}
 .app-detail-content{min-height:0;overflow:hidden;}
 .app-detail-content--native > .routerviewbox{min-height:0;overflow:auto;}
+.app-detail-content--native > .detail-blocks{border:0;}
 .app-detail-content--micro > .routerviewbox{height:100%;overflow:auto;}
 .app-detail-menu-container:not(.app-detail-menu-container--drawer){
     display:flex;

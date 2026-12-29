@@ -158,9 +158,11 @@ bash compress-ui-test.sh all
 
 应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存、双向带宽和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘的实际用量和进度条只读取 `ephemeral-storage`，以 Mi/Gi 展示。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
 
-应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。Apps 行内配置仍要求有效的 Install。default 的同名安装记录没有分组回执时，必须核对 AppGroup 保存的来源 UID，避免编辑或启停其他应用。
+应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。default 的同名安装记录没有分组回执时，必须核对 AppGroup 保存的来源 UID，避免编辑或启停其他应用。
 
-资源概览的全部启动和全部停用使用同一份来源信息，通过 JSON Patch 修改 Install 或 BootstrapInstall 的 `spec.enabled`。操作需要应用编辑权限和相应声明的修改权限。只有确认未关联声明时才直接调整副本数。全部重启继续更新工作负载模板。
+资源概览的复制、删除、重启和停用默认置灰，勾选应用后仅对所选且支持该操作的工作负载生效。刷新或更改筛选条件会清空勾选。复制和删除使用各自的命名空间，手动组的首个工作负载受删除保护。重启更新工作负载模板。停用 Deployment 或 StatefulSet 会记录原副本数并缩容到 0，勾选已停用项后可启动，恢复前重新校验组配额。
+
+全选后停用也只修改支持该操作的工作负载。如果 Install 或 BootstrapInstall 已通过 `spec.enabled` 停用整个应用组，需要勾选组内全部应用，再点击同一个“启动”按钮。确认框会提示启动范围包含列表以外的资源。确认后通过 JSON Patch 启用安装声明，需要相应声明的修改权限。
 
 概览中上下行带宽的总额或实测值不同时分行显示，计划任务浮层按受限方向显示。单位统一为 Mbps。修改组带宽时同步更新 `egress-bandwidth` 和 `ingress-bandwidth`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
 
@@ -254,7 +256,9 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 应用概览中，未停用的 DaemonSet 同时带有顶层注解 `w7panel.com/daemon-admission` 和单个空的必需节点亲和性分支 `nodeSelectorTerms: [{}]` 时显示“等待准入”。用户单独设置空分支、主动停用或获批后均按实际运行状态显示。
 
-应用概览中的“应用配置”读取 Install 的 `spec.installOptions` 和制品库参数定义，工作负载的 `addon.w7panel.com/start-params` 仅补充字段信息。普通工作负载详情的“安装配置”根据这个注解显示可编辑的环境变量。任务组删除检查读取 `w7panel.com/uninstall-crds`。
+从应用列表打开手动创建或安装的 AppGroup，默认进入“资源概览”。概览展示组信息、资源额度和独立的资源列表。手动组跳过 Helm 发布记录查询。
+
+子应用详情将操作、基本信息和全局设置放在上方。下方的“安装配置”按当前工作负载匹配 Install 的 `spec.installOptions` 和制品库参数定义，竖排只读展示，敏感值默认遮罩。可切换到“数据卷与容器”。没有安装配置时直接显示数据卷和容器。任务组删除检查读取 `w7panel.com/uninstall-crds`。
 
 节点驱逐通过 `GET /k8s-proxy/api/v1/pods` 按 `spec.nodeName` 查询目标节点。页面优先读 `app.w7panel.com/deny-delete`，缺失时回退到 `w7.cc/deny-delete`，跳过受保护的 Pod。用户确认后按 UID 和资源版本删除。
 

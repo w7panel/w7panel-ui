@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parse, compileScript } from 'vue/compiler-sfc';
+import ts from 'typescript';
+import * as Vue from 'vue';
+import { Tabs, TabPane } from '@arco-design/web-vue';
 import { applyTemplateAppEdit } from '../src/utils/template-app-edit.mjs';
 import { quantity } from '../src/utils/resource-quota.mjs';
 import {
@@ -152,4 +157,98 @@ test('a GPU runtime does not enable unrelated containers when only the init cont
     assert.equal(gpuForm(undefined, pod).gpuEnabled, false);
     assert.equal(gpuForm(resources, pod).gpuEnabled, true);
     assert.equal(gpuForm(undefined, { runtimeClassName: 'nvidia' }).gpuEnabled, true);
+});
+
+function detailPage(file, imports) {
+    const { descriptor } = parse(readFileSync(new URL('../src/views/app/pages/' + file, import.meta.url), 'utf8'));
+    const { content } = compileScript(descriptor, { id: file, inlineTemplate: true });
+    const code = ts.transpileModule(content, { compilerOptions: {
+        module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
+    } }).outputText;
+    const exports = {};
+    new Function('require', 'exports', code)(name => name === 'vue' ? Vue : imports[name] || {}, exports);
+    return exports.default;
+}
+
+// Mount the actual tab components in memory and exercise their click handlers.
+const node = (text = '') => ({ text, children: [] });
+const renderer = Vue.createRenderer({
+    createElement: () => node(), createText: node, createComment: () => node(),
+    patchProp(el, prop, prev, value) { el[prop] = value; },
+    setText(el, text) { el.text = text; }, setElementText(el, text) { el.text = text; },
+    insert(el, parent, anchor) {
+        el.parent = parent;
+        parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, el);
+    },
+    remove(el) { el.parent.children.splice(el.parent.children.indexOf(el), 1); },
+    parentNode: el => el.parent,
+    nextSibling: el => el.parent.children[el.parent.children.indexOf(el) + 1],
+});
+const textOf = el => el.text + el.children.map(textOf).join('');
+const nodes = el => [el, ...el.children.flatMap(nodes)];
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function mountDetail(loadDetailInstallRows) {
+    const detail = detailPage('detail-env.vue', {
+        '@/utils/app-overview.mjs': { loadAppInstallation: async () => null, loadDetailInstallRows },
+        './config-value.vue': { default: detailPage('config-value.vue', { '@vueuse/core': { useClipboard: () => ({}) } }) },
+    });
+    const data = Vue.shallowRef({ metadata: { name: 'web' } });
+    const root = node();
+    const app = renderer.createApp(() => Vue.h(detail, { data: data.value }, () => 'Volumes + Containers'));
+    app.component('a-tabs', Tabs).component('a-tab-pane', TabPane);
+    for (const tag of ['a-spin', 'a-popover', 'icon-question-circle', 'icon-eye', 'icon-eye-invisible', 'a-button',
+        'a-textarea', 'a-input-password', 'a-input', 'icon-copy']) {
+        app.component(tag, { render: () => Vue.h('button') });
+    }
+    app.mount(root);
+    return { data, app, text: () => textOf(root), click: async title => {
+        const el = nodes(root).find(el => el.onClick && (textOf(el) === title || el['aria-label'] === title));
+        assert.ok(el, 'Missing control: ' + title);
+        el.onClick({});
+        await Vue.nextTick();
+    } };
+}
+
+test('workload configuration opens first, masks secrets on tab changes and leaves volumes accessible', async () => {
+    const { app, text, click } = mountDetail(async () => [
+        { title: '端口', value: '6379' },
+        { title: '密码', value: '••••••', readSecret: () => 'secret' },
+    ]);
+    await flush();
+    assert.match(text(), /安装配置数据卷与容器端口\s*6379密码\s*••••••$/);
+    await click('显示密码 密码');
+    assert.match(text(), /密码\s*secret/);
+    await click('数据卷与容器');
+    assert.equal(text(), '安装配置数据卷与容器Volumes + Containers');
+    await click('安装配置');
+    assert.match(text(), /密码\s*••••••/);
+    app.unmount();
+});
+
+test('refreshing resources keeps the selected tab, switching workloads opens installation settings', async () => {
+    const { app, text, click, data } = mountDetail(async workload => [{ title: '服务名', value: workload.metadata.name }]);
+    await flush();
+    await click('数据卷与容器');
+    data.value = { metadata: { name: 'web', resourceVersion: '2' } };
+    await flush();
+    assert.equal(text(), '安装配置数据卷与容器Volumes + Containers');
+    data.value = { metadata: { name: 'worker' } };
+    await flush();
+    assert.match(text(), /服务名\s*worker$/);
+    app.unmount();
+});
+
+test('missing configuration renders resources directly and ignores stale responses', async () => {
+    let resolve;
+    const previous = new Promise(done => { resolve = done; });
+    const { app, text, data } = mountDetail(async workload => workload.metadata.name === 'web' ? previous : []);
+    await flush();
+    data.value = { metadata: { name: 'other' } };
+    await flush();
+    assert.equal(text(), 'Volumes + Containers');
+    resolve([{ title: '旧参数', value: '旧值' }]);
+    await flush();
+    assert.equal(text(), 'Volumes + Containers');
+    app.unmount();
 });
