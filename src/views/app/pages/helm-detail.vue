@@ -37,7 +37,6 @@
                             :status="item.ratio >= 1 ? 'danger' : item.ratio >= 0.8 ? 'warning' : 'normal'" />
                     </div>
                 </div>
-                <small v-if="liveUsage['ephemeral-storage'] != null" class="muted">{{ systemDiskNote }}</small>
             </section>
         </div>
         <section class="resource-list">
@@ -150,7 +149,7 @@ import { resourceForm } from '@/utils/workload-resources.mjs';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
-import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, systemDiskNote, perPod,
+import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, perPod,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, quotaUsage, workloadLimitsText, podResourcePatch, copyWorkload,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
@@ -164,7 +163,7 @@ export default {
     data() {
         const permissions = getPermission() || [];
         return {
-            liveUsage: {}, stopUsage: null, systemDiskNote, resources: [], keyword: '', filter: 'apps', workloadKinds,
+            liveUsage: {}, stopUsage: null, resources: [], keyword: '', filter: 'apps', workloadKinds,
             loading: false, batching: false, warning: '', request: 0, apis: {},
             selectedKeys: [], appGroup: null, lifecycle: null, editInfo: null, editPod: null, tool: null, yamlData: null,
             failedIcon: '', editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
