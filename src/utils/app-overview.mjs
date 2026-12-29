@@ -36,8 +36,6 @@ export function formatResource(key, value) {
     return text + ' ' + unit;
 }
 
-export const systemDiskNote = '系统盘按 PVC 整卷统计，包含共享数据。同一 PVC 在组内只计一次。';
-
 export function formatQuotaValue(key, value) {
     return formatResource(key, value).replace(/([GM])B$/, '$1i');
 }

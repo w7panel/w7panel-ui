@@ -1915,6 +1915,8 @@ test('usage bars use actual measurements, separate unequal directions and distin
     assert.deepEqual(ctx.usage.map(q => [q.name,q.ratio]), [
         ['CPU',0.125],['内存',0],['上行带宽',1.5],['下行带宽',0.2],['系统盘',null],['并发数',null],
     ]);
+    assert.deepEqual(ctx.usage.slice(1, 4).map(({key, used}) => ctx.displayQuota(key, used)),
+        ['0 Mi', '150 Mbps', '20 Mbps']);
     assert.equal(ctx.usage.at(-1).used, 3);
     assert.ok(Number.isNaN(ctx.usage.at(-2).used));
 });
@@ -1931,6 +1933,12 @@ test('overview compares measured whole-PVC bytes with the disk limit without cha
     assert.equal(ctx.displayQuota(key, disk().used), '1.5 Gi');
     assert.equal(disk().ratio, 0.75);
     ctx.liveUsage = {[key]:'0'};
+    assert.equal(ctx.displayQuota(key, disk().used), '0 Mi');
+    assert.equal(disk().ratio, 0);
+    ctx.liveUsage = {'longhorn-actual-size':'1536Mi'};
+    assert.equal(ctx.displayQuota(key, disk().used), '-');
+    assert.equal(disk().ratio, null);
+    ctx.liveUsage = {'longhorn-actual-size':'1536Mi', [key]:'0'};
     assert.equal(ctx.displayQuota(key, disk().used), '0 Mi');
     assert.equal(disk().ratio, 0);
     assert.equal(group.status.scheduling.resources.allocated[key], '128Mi');
