@@ -5,7 +5,7 @@ const groupsApi = require('../src/utils/appgroup.ts');
 const resources = require('../src/utils/w7panel-resource.ts');
 const quotaApi = require('../src/utils/resource-quota.mjs');
 const { quantity } = quotaApi;
-const { groupQuotaForm, saveGroupQuotas, observeGroupUsage } = require('../src/utils/app-overview.mjs');
+const { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue, systemDiskNote } = require('../src/utils/app-overview.mjs');
 const panelApi = { post: async () => ({ data: [['ce'], ['shi']] }) };
 const resourcesApi = require('../src/utils/workload-resources.mjs');
 
@@ -21,7 +21,7 @@ const api = {
   put: async (path, group) => { requestPath = path; saved = group; },
   delete: async (path, options) => { requestPath = path; deleteOptions = options; },
 };
-const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaModal', 'panelApi', 'observeGroupUsage', 'groupQuotaForm', 'saveGroupQuotas', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, panelApi, observeGroupUsage, groupQuotaForm, saveGroupQuotas, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
+const component = new Function('k8sproxy', 'yamlDrawer', 'nodeSelect', 'ResourceQuotaModal', 'panelApi', 'observeGroupUsage', 'formatQuotaValue', 'systemDiskNote', 'groupQuotaForm', 'saveGroupQuotas', ...Object.keys(quotaApi), 'useNamespaceStore', 'getPermission', ...Object.keys(groupsApi), script)(api, {}, {}, {}, panelApi, observeGroupUsage, formatQuotaValue, systemDiskNote, groupQuotaForm, saveGroupQuotas, ...Object.values(quotaApi), () => ({}), () => [], ...Object.values(groupsApi));
 
 function pageModel(group) {
   const errors = [];
@@ -303,6 +303,77 @@ test('group page loads usage only when the popover opens', async t => {
   assert.equal(cpu.used, '350m');
   assert.equal(cpu.allocated, '500m');
   assert.equal(cpu.remaining, '500m');
+});
+
+test('system disk alone loads whole-PVC usage and refreshes only while open', async t => {
+  const { model } = pageModel();
+  const disk = 'ephemeral-storage';
+  const current = group({ resourceLimits: { coveredResources: [disk], resources: { [disk]: '2Gi' } } });
+  global.document = new EventTarget();
+  t.mock.timers.enable({apis: ['setTimeout']});
+  t.after(() => { model.stopUsage?.(); delete global.document; delete panelApi.get; });
+  const samples = [{[disk]:'536870912'}, {[disk]:'0'}, {}];
+  let calls = 0;
+  panelApi.get = async () => ({data: samples[calls++]});
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(model.quotaRows(current)[0].used, '-');
+  assert.match(model.systemDiskNote, /整卷.*共享数据.*只计一次/);
+  model.showUsage(current, true);
+  await flush();
+  assert.deepEqual(model.quotaRows(current)[0], {
+    name:'系统盘', limit:'2 Gi', allocated:'0 Mi', used:'512 Mi', remaining:'-', pending:'0 Mi',
+  });
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(model.quotaRows(current)[0].used, '0 Mi');
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.equal(model.quotaRows(current)[0].used, '-');
+  model.showUsage(current, false);
+  t.mock.timers.tick(20000);
+  await flush();
+  assert.equal(calls, 3);
+});
+
+test('bandwidth-only popovers refresh Mbps while visible and distinguish zero from missing', async t => {
+  const { model } = pageModel();
+  const down = 'ingress-bandwidth', up = 'egress-bandwidth';
+  const current = group({ resourceLimits: { coveredResources: [down], resources: { [down]: '10M' } } });
+  current.status = { scheduling: { resources: { allocated: { [down]: '2M' }, used: { [down]: '3M' } } } };
+  global.document = new EventTarget();
+  t.mock.timers.enable({apis: ['setTimeout']});
+  t.after(() => { model.stopUsage?.(); delete global.document; delete panelApi.get; });
+  let calls = 0;
+  panelApi.get = async () => ({data: ++calls === 1 ? {cpu:'1m'} : { [down]: '1500k', [up]: '0' }});
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  model.showUsage(current, true);
+  await flush();
+  assert.equal(model.quotaRows(current)[0].used, '-');
+  t.mock.timers.tick(10000);
+  await flush();
+  assert.deepEqual(model.quotaRows(current)[0], {
+    name: '下行带宽', limit: '10 Mbps', allocated: '2 Mbps', used: '1.5 Mbps', remaining: '-', pending: '0 Mbps',
+  });
+  t.mock.timers.tick(9999);
+  await flush();
+  assert.equal(calls, 2);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(calls, 3);
+  model.showUsage(current, false);
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(calls, 3);
+  assert.equal(model.quotaRows(current)[0].used, '-');
+  current.spec.scheduling.resourceLimits.coveredResources = [up];
+  model.showUsage(current, true);
+  await flush();
+  assert.equal(model.quotaRows(current)[0].used, '0 Mbps');
+  model.showUsage(current, false);
+  current.spec.scheduling.resourceLimits.coveredResources = ['pods'];
+  model.showUsage(current, true);
+  await flush();
+  assert.equal(calls, 4);
 });
 
 function vueMethods(path, client, route) {

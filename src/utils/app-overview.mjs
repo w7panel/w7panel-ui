@@ -36,6 +36,12 @@ export function formatResource(key, value) {
     return text + ' ' + unit;
 }
 
+export const systemDiskNote = '系统盘按 PVC 整卷统计，包含共享数据。同一 PVC 在组内只计一次。';
+
+export function formatQuotaValue(key, value) {
+    return formatResource(key, value).replace(/([GM])B$/, '$1i');
+}
+
 export function collectResources(manifest, group, services, namespace, microApps = []) {
     const rows = new Map();
     const runtime = group?.status?.runtime?.items || [];
@@ -156,7 +162,7 @@ export function observeGroupUsage(panel, namespace, name, update, repeat = false
         } catch {
             if (!signal.aborted) update({});
         } finally {
-            if (repeat && !signal.aborted) timer = setTimeout(refresh, 20000);
+            if (repeat && !signal.aborted) timer = setTimeout(refresh, 10000);
         }
     }
     document.addEventListener('visibilitychange', refresh);
