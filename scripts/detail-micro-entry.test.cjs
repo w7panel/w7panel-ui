@@ -31,7 +31,7 @@ function microApp() {
 }
 
 function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
-  resource = microApp(), targets = {}, role = 'founder', panelGet, k8sGet, k8sPost, k8sDelete, reactiveRoute = false, namespace = 'default' } = {}) {
+  resource = microApp(), targets = {}, role = 'founder', panelGet, k8sGet, k8sPost, reactiveRoute = false, namespace = 'default' } = {}) {
   const requests = [], starts = [], destroys = [], navigations = [], events = [], messages = [], licenseScopes = [];
   const auth = { role, token: 'test-panel-token' };
   const appStore = { topApps: [], hideMenu: false, menu: true, topMenu: false, device: 'desktop' };
@@ -57,7 +57,6 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
   };
   const k8sproxy = {
     post: k8sPost,
-    delete: k8sDelete,
     async get(url) {
       requests.push(url);
       if (k8sGet) {
@@ -249,15 +248,30 @@ test('Seller entry loads the actual MicroApp by full group name without reading 
   }
 });
 
-test('overview tab and cached group follow the instance title after editing', () => {
-  const { ctx } = harness({ routeName: 'group-helm-detail' });
-  const group = { metadata: { name: 'team.shop' }, spec: { install: { isHelm: true }, addon: { title: '商城' } } };
+test('manual and installed AppGroups share the first overview tab and breadcrumb, including after a rename', () => {
+  const { ctx, load } = harness({ routeName: 'group-helm-detail', namespace: 'team' });
+  const routes = load(path.join(root, 'src/router/routes/modules/app.ts')).default;
+  const overview = routes.find(route => route.name === 'app').children.find(route => route.name === 'group-helm');
+  ctx.$route.meta = overview.children.find(route => route.name === ctx.$route.name).meta;
+  ctx.$route.params.group = 'team.shop';
   ctx.resolvedGroup = { groupName: 'team.shop', namespace: 'team' };
-  ctx.applyGroupInfo(group);
-  assert.equal(ctx.applist[0].title, '商城 资源概览');
-  ctx.applyGroupInfo({ ...group, spec: { ...group.spec, info: { title: '我的商城' } } });
-  assert.equal(ctx.applist[0].title, '我的商城 资源概览');
-  assert.equal(ctx.resolvedGroup.resource.spec.info.title, '我的商城');
+  for (const spec of [{ info: { name: '商城' } }, { install: { isHelm: true }, addon: { title: '商城' } }]) {
+    const group = { metadata: { name: 'team.shop' }, spec };
+    ctx.applyGroupInfo(group);
+    assert.equal(ctx.applist.length, 1);
+    assert.equal(ctx.applist[0].title, '商城 资源概览');
+    assert.equal(ctx.detailBreadcrumbRoutes.at(-1).label, '资源概览');
+    ctx.applyGroupInfo({
+      ...group, spec: { ...spec, info: { title: '我的商城' } },
+      status: { runtime: { items: [{ kind: 'Deployment', name: 'web' }] } },
+    });
+    assert.equal(ctx.applist[0].title, '我的商城 资源概览');
+    assert.equal(ctx.applist[1].name, 'web');
+    assert.equal(ctx.resolvedGroup.resource.spec.info.title, '我的商城');
+    assert.deepEqual(structuredClone(ctx.detailBreadcrumbRoutes.at(-2)), {
+      name: 'group-helm-detail', params: { group: 'team.shop' }, label: '我的商城',
+    });
+  }
 });
 
 test('cluster Helm detail reads the namespace label and uses the full group name for MicroApp selectors', async () => {
@@ -1769,82 +1783,48 @@ test('runtime passes grouped cloud information and keeps legacy fields at both p
   }
 });
 
-test('native app operations reuse workload copying and confirm only eligible deletions', async () => {
-  const creates = [], deletes = [];
-  const { ctx, messages, navigations } = harness({
-    routeName: 'app-detail-detail',
-    k8sGet: async url => ({ data: { metadata: { name: url.split('/').pop(), resourceVersion: '1' } } }),
-    k8sPost: async (url, data) => { creates.push([url, data]); return { data }; },
-    k8sDelete: async (url, options) => { deletes.push([url, options]); return { data: {} }; },
+test('native tabs navigate between same-name workloads by namespace and link back to the group', async () => {
+  const { ctx, requests, navigations } = harness({
+    routeName: 'app-detail-detail', namespace: 'team', query: { resourceNamespace: 'team' },
+    k8sGet: async url => ({ data: { kind: 'Deployment', metadata: { name: 'web', namespace: url.split('/')[5] } } }),
   });
-  const kind = 'deployments';
-  const apps = ['main', 'child-a', 'child-b'].map((name, index) => ({
-    kind, name, key: name, title: name, namespace: index === 2 ? 'other' : 'default',
-  }));
-  ctx.applist = apps;
-  let refreshes = 0;
-  ctx.getData = async () => { refreshes++; };
-  assert.equal(ctx.operatingApps, false);
-
-  ctx.selectedAppKeys = ['main'];
-  await ctx.toCopy();
-  assert.equal(creates.length, 1);
-  assert.equal(creates[0][0], '/apis/apps/v1/namespaces/default/deployments');
-  assert.match(creates[0][1].metadata.name, /^main-[a-z]{4}$/);
-  assert.equal(creates[0][1].metadata.labels.parent, 'main');
-  assert.equal(creates[0][1].metadata.resourceVersion, undefined);
-  assert.equal(ctx.selectedAppKeys.length, 0);
-
-  ctx.selectedAppKeys = apps.map(item => item.key);
-  ctx.confirmDeleteApps();
-  assert.equal(ctx.checkDelete.show, false);
-  ctx.permission = ['app/apps/delete'];
-  ctx.confirmDeleteApps();
-  assert.equal(ctx.checkDelete.name, 'child-a、child-b');
-  assert.equal(deletes.length, 0);
-  ctx.checkDelete.show = false;
-  await ctx.checkDelete.ok();
-  assert.equal(deletes.length, 0);
-
-  ctx.$route.params = { group: 'w7-php', kind, id: 'child-b' };
-  ctx.$route.query.resourceNamespace = 'other';
-  ctx.confirmDeleteApps();
-  await ctx.checkDelete.ok();
-  assert.deepEqual(deletes.map(([url]) => url).sort(), [
-    '/apis/apps/v1/namespaces/default/deployments/child-a',
-    '/apis/apps/v1/namespaces/other/deployments/child-b',
-  ]);
-  assert.equal(navigations[0].params.id, '');
-  assert.equal(ctx.operatingApps, false);
-  assert.equal(ctx.selectedAppKeys.length, 0);
-  assert.equal(refreshes, 2);
-  assert.deepEqual(messages, ['复制成功', '操作成功']);
+  const params = { group: 'team.shop', kind: 'deployments', id: 'web' };
+  ctx.$route.params = params;
+  ctx.applyGroupInfo({
+    metadata: { name: params.group },
+    status: { runtime: { items: ['team', 'other'].map(namespace => ({ kind: 'Deployment', name: 'web', namespace })) } },
+  });
+  const [overview, local, remote] = ctx.applist;
+  assert.notEqual(local.key, remote.key);
+  ctx.getData = async () => {};
+  for (const tab of [remote, local]) {
+    ctx.tabClick(tab.key);
+    assert.deepEqual(structuredClone(navigations.pop()), {
+      method: 'push', name: 'app-detail-detail', params, query: { resourceNamespace: tab.namespace },
+    });
+    assert.equal(ctx.nativePageData, null);
+    await ctx.dataDetail();
+    assert.equal(requests.pop(), '/apis/apps/v1/namespaces/' + tab.namespace + '/deployments/web');
+    assert.equal(ctx.appname, tab.key);
+    assert.equal(ctx.nativePageData.metadata.namespace, tab.namespace);
+    assert.deepEqual(structuredClone(ctx.getBreadcrumbAppTarget()), {
+      name: 'group-helm-detail', params: { group: params.group },
+    });
+  }
+  await ctx.tabClick(overview.key);
+  assert.equal(ctx.appname, overview.key);
+  assert.deepEqual(structuredClone(navigations[0]), {
+    method: 'push', name: 'group-helm-detail', params: { group: params.group },
+  });
 });
 
-test('deleting the current cross-namespace workload leaves its detail route without a namespace query', async () => {
-  const deleted = [];
-  const { ctx, requests, navigations } = harness({
-    routeName: 'app-detail-detail',
-    k8sGet: async () => ({ data: {} }),
-    k8sDelete: async url => { deleted.push(url); return { data: {} }; },
-  });
-  ctx.$route.params = { group: 'w7-php', kind: 'deployments', id: 'child' };
-  ctx.applist = [
-    { key: 'deploymentsmain', kind: 'deployments', name: 'main', namespace: 'default' },
-    { key: 'other/deploymentschild', kind: 'deployments', name: 'child', namespace: 'other', title: 'child (other)' },
-  ];
-  ctx.permission = ['app/apps/delete'];
-  ctx.getData = async () => {};
-  await ctx.dataDetail();
-  assert.equal(requests[0], '/apis/apps/v1/namespaces/other/deployments/child');
-  ctx.selectedAppKeys = [ctx.appname];
-
-  ctx.confirmDeleteApps();
-  await ctx.checkDelete.ok();
-
-  assert.equal(deleted[0], requests[0]);
-  assert.equal(navigations.length, 1, 'deleting the open workload should leave its detail route');
-  assert.equal(navigations[0].params.id, '');
+test('native app tabs retain creation and navigation without the former batch controls', () => {
+  const template = parseSfc(detailSource).descriptor.template.content;
+  const tabs = elements(template, node => node.tag === 'a-tabs' && node.loc.source.includes('appdetail-tabs'))[0];
+  assert.match(tabs.loc.source, /@add="createApp"/);
+  assert.match(tabs.loc.source, /@tab-click="tabClick"/);
+  assert.doesNotMatch(tabs.loc.source, /<a-checkbox|#extra|<a-button/);
+  assert.doesNotMatch(detailSource, /operatingApps|selectedAppKeys|appOperationPending|checkDelete|confirmDeleteApps|toCopy/);
 });
 
 test('the application form binds new workloads explicitly and syncs ports through the workload', async () => {
