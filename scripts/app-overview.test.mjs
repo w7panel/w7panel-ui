@@ -6,7 +6,7 @@ import {
     loadClusterTotals, podSliderMaxima, savePodResources, quotaUsage,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
-import { resourceForm } from '../src/utils/workload-resources.mjs';
+import { podResourceMinima, resourceForm } from '../src/utils/workload-resources.mjs';
 
 const sellerParams = [
     {name:'PORT', title:'端口', required:true}, {name:'LOCKED', lock:true},
@@ -1662,6 +1662,89 @@ test('per-replica limits collapse only the two unrestricted values', async () =>
     delete limits.cpu;
     assert.equal(ctx.limitsText({app}), '不限制/2Gi * 2 = 不限制/4Gi');
     assert.equal(ctx.limitsText({app:null}), '-');
+    assert.deepEqual(podResourceMinima(app.spec.template.spec), {
+        cpu: 0, cpuRequest: 0, memory: quantity('2Gi'), memoryRequest: quantity('2Gi'),
+    });
+});
+
+test('a single container sets independent Pod request and limit floors even with existing Pod values', () => {
+    const { row, app } = fixture();
+    const spec = app.spec.template.spec;
+    spec.containers = [{ name: 'my-container', resources: {
+        requests: { cpu: '100m', memory: '2Mi' }, limits: { cpu: '100m', memory: '2Mi' },
+    } }];
+    const current = { cpu: '500m', memory: '500Mi' };
+    spec.resources = { requests: current, limits: current };
+    const form = resourceForm(spec.resources, app.spec.template.metadata.annotations);
+    assert.deepEqual(podResourceMinima(spec), {
+        cpu: 0.1, cpuRequest: 0.1, memory: quantity('2Mi'), memoryRequest: quantity('2Mi'),
+    });
+    assert.equal(podResourcePatch(row, form, []), null);
+    form.cpuRequest = '99';
+    assert.throws(() => podResourcePatch(row, form, []), /CPU 预留.*0\.1 核/);
+    form.cpuRequest = '100';
+    form.memoryRequest = '1';
+    assert.throws(() => podResourcePatch(row, form, []), /内存 预留.*2 Mi/);
+    form.memoryRequest = '2';
+    spec.containers[0].resources.limits.memory = '8Mi';
+    form.memory = '7';
+    assert.throws(() => podResourcePatch(row, form, []), /内存 上限.*8 Mi/);
+    form.memory = '8';
+    assert.deepEqual(podResourcePatch(row, form, []).spec.template.spec.resources, {
+        requests: { cpu: '100m', memory: '2Mi' }, limits: { memory: '8Mi' },
+    });
+});
+
+test('overview lists each container once and resolves CPU and memory independently per replica', async () => {
+    const { ctx, app } = await overviewFixture();
+    const spec = app.spec.template.spec;
+    spec.initContainers = [{ name: 'migrate', resources: { limits: { cpu: '250m' } } }];
+    spec.containers.push({ name: 'logs', resources: { requests: { memory: '2Gi' } } });
+    spec.resources = { limits: { cpu: '0m', memory: '0' } };
+    await ctx.load();
+    const row = ctx.apps[0];
+    assert.deepEqual(row.containerLimits, [
+        { name: 'api', text: '0.5C/1Gi' }, { name: 'proxy', text: '0.5C/512Mi' },
+        { name: 'logs', text: '不限制' }, { name: 'migrate', text: '0.25C/不限制' },
+    ]);
+    assert.equal(ctx.limitsText(row), '1.25C/1.5Gi * 2 = 2.5C/3Gi');
+    spec.resources.limits = { cpu: '2' };
+    assert.equal(ctx.limitsText(row), '2C/1.5Gi * 2 = 4C/3Gi');
+    spec.resources.limits = { memory: '4Gi' };
+    assert.equal(ctx.limitsText(row), '1.25C/4Gi * 2 = 2.5C/8Gi');
+    assert.deepEqual(podResourceMinima(spec), {
+        cpu: 1.25, cpuRequest: 1, memory: quantity('1.5Gi'), memoryRequest: quantity('3.5Gi'),
+    });
+});
+
+test('Pod minimum applies to edited limits only, with no implicit writes or replica multiplication', () => {
+    const { app, row } = fixture();
+    const { spec, metadata } = app.spec.template;
+    spec.containers[0].resources.limits.cpu = '100m';
+    spec.containers[0].resources.requests.cpu = '50m';
+    spec.containers[1].resources.limits.cpu = '200m';
+    spec.containers[1].resources.requests = { cpu: '50m' };
+    const form = resourceForm(undefined, metadata.annotations);
+    assert.equal(podResourcePatch(row, form, []), null);
+    form.down = '10';
+    assert.deepEqual(podResourcePatch(row, form, []).spec.template, {
+        metadata: { annotations: { 'kubernetes.io/ingress-bandwidth': '10M' } },
+    });
+    form.cpu = '0.299';
+    assert.throws(() => podResourcePatch(row, form, []), /CPU.*0\.3 核/);
+    form.cpu = '0.3';
+    form.cpuRequest = '0.1';
+    form.memoryDw = 'Mi';
+    form.memory = '1535';
+    assert.throws(() => podResourcePatch(row, form, []), /内存.*1\.5 Gi/);
+    form.memory = '1536';
+    assert.deepEqual(podResourcePatch(row, form, []).spec.template.spec.resources, {
+        requests: { cpu: '0.1' }, limits: { cpu: '0.3', memory: '1536Mi' },
+    });
+    spec.resources = { limits: { cpu: '1' } };
+    const clear = resourceForm(spec.resources, metadata.annotations);
+    clear.cpu = '';
+    assert.deepEqual(podResourcePatch(row, clear, []).spec.template.spec.resources, { limits: { cpu: null } });
 });
 
 test('overview loads and edits the cluster group, keeps the release namespace and opens remote workloads', async () => {
@@ -3047,6 +3130,9 @@ test('the detail resource editor checks siblings and targets only the matching n
     await assert.rejects(savePodResources(k8sproxy, group, other, form), /超出配额/);
     assert.deepEqual(patches, []);
     form.cpu = '0.5';
+    await assert.rejects(savePodResources(k8sproxy, group, other, form), /CPU.*容器限制之和/);
+    assert.deepEqual(patches, []);
+    form.cpu = '1';
     assert.equal(await savePodResources(k8sproxy, group, other, form), true);
     assert.equal(patches[0].path, otherPath);
     assert.equal(patches[0].body.metadata.uid, 'other-id');

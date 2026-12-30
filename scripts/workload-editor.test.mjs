@@ -9,7 +9,7 @@ import * as workloadForm from '../src/utils/workload-form.mjs';
 import { applyTemplateAppEdit } from '../src/utils/template-app-edit.mjs';
 import { quantity } from '../src/utils/resource-quota.mjs';
 import {
-    applyPodResources, containerResources, gpuForm, mergeRow, resourceError,
+    applyPodResources, containerResources, gpuForm, mergeRow, podResourceMinima, resourceError,
     resourceForm, resourceRows, resourceSummary, resourceUnitLabel,
 } from '../src/utils/workload-resources.mjs';
 import { schedulingPatch, schedulingSummary, toleratesCordon } from '../src/utils/workload-scheduling.mjs';
@@ -226,13 +226,17 @@ test('fixed quota units follow the enabled bandwidth directions and concurrency 
     assert.deepEqual(disabled(), [true, false]);
 });
 
-test('only the standalone merged editor synchronizes sliders and inputs without overwriting initial values', async t => {
-    const component = loadComponent('components/workload-resources.vue', {
+async function resourceEditor(userInfo = {}) {
+    return loadComponent('components/workload-resources.vue', {
         './resource-values.vue': { default: loadComponent('components/resource-values.vue') },
         '@/utils/workload-resources.mjs': await import('../src/utils/workload-resources.mjs'),
         '@/utils/resource-quota.mjs': await import('../src/utils/resource-quota.mjs'),
-        '@/utils/auth': { getUserInfo: () => ({}) },
+        '@/utils/auth': { getUserInfo: () => userInfo },
     });
+}
+
+test('only the standalone merged editor synchronizes sliders and inputs without overwriting initial values', async t => {
+    const component = await resourceEditor();
     const form = Vue.reactive(resourceForm({ limits: { cpu: '250m', memory: '512Mi' } }, { [disk]: '32Gi' }));
     const sliderMax = Vue.ref();
     const controls = mountResourceControls(t, component, () => ({ form, sliderMax: sliderMax.value }));
@@ -264,17 +268,90 @@ test('only the standalone merged editor synchronizes sliders and inputs without 
         ['CPU 预留', 'CPU 上限', '内存 预留', '内存 上限', '带宽 上行', '带宽 下行', '系统盘']);
 });
 
+test('multi-container sliders and separate upper limits respect the same minimum across units', async t => {
+    const form = Vue.reactive(resourceForm(undefined, {}));
+    const sliderMax = Vue.reactive({ cpu: 2, memory: quantity('2Gi'), up: 500e6 });
+    const limitMin = { cpu: 0.75, memory: quantity('1536Mi'), cpuRequest: 0.25, memoryRequest: quantity('256Mi') };
+    const controls = mountResourceControls(t, await resourceEditor(), () => ({ form, sliderMax, limitMin }));
+    const sliders = () => controls('a-slider');
+    const inputs = () => controls('a-input');
+    assert.deepEqual(sliders().map(el => [el.min, el['model-value']]), [[0.75, 0.75], [1.5, 1.5], [0, 0]]);
+    assert.equal(sliders()[0].marks[0.75], '0.75');
+    assert.equal(sliders()[1].marks[1.75], '1.75');
+    assert.deepEqual([form.cpu, form.cpuRequest, form.memory, form.memoryRequest], ['', '', '', '']);
+    sliders()[0]['onUpdate:modelValue'](0.5);
+    assert.deepEqual([form.cpu, form.cpuRequest], ['0.75', '0.75']);
+    inputs()[1]['onUpdate:modelValue']('1');
+    inputs()[1].onChange();
+    assert.deepEqual([form.memory, form.memoryRequest], ['1.5', '1.5']);
+
+    controls('a-checkbox')[0].onChange(false);
+    await Vue.nextTick();
+    for (const [index, unit] of ['m', 'Mi'].entries()) {
+        const select = controls('a-select')[index];
+        select['onUpdate:modelValue'](unit);
+        select.onChange(unit);
+    }
+    await Vue.nextTick();
+    assert.deepEqual(inputs().map(el => el['input-attrs'].min), [250, 750, 256, 1536, 0, 0]);
+    for (const [i, value] of ['100', '700', '128', '512'].entries()) {
+        inputs()[i]['onUpdate:modelValue'](value);
+        inputs()[i].onChange();
+    }
+    assert.deepEqual([form.cpuRequest, form.cpu, form.memoryRequest, form.memory], ['250', '750', '256', '1536']);
+    controls('a-checkbox')[0].onChange(true);
+    await Vue.nextTick();
+    assert.deepEqual(sliders().map(el => el.min), [750, 1536, 0]);
+    assert.deepEqual([form.cpuRequest, form.memoryRequest], ['750', '1536']);
+    sliderMax.cpu = limitMin.cpu;
+    sliderMax.memory = quantity('1Gi');
+    await Vue.nextTick();
+    assert.deepEqual(sliders().map(el => el['aria-label']), ['带宽']);
+    assert.deepEqual(inputs().map(el => el['input-attrs'].min), [750, 1536, 0]);
+});
+
+test('a single container shows minima without replacing the current Pod values', async t => {
+    const current = { cpu: '500m', memory: '500Mi' };
+    const form = Vue.reactive(resourceForm({ requests: current, limits: current }, {}));
+    const sliderMax = { cpu: 1, memory: quantity('1Gi'), up: 1e6 };
+    const spec = Vue.reactive({ containers: [{ resources: { limits: { cpu: '100m', memory: '2Mi' } } }] });
+    const controls = mountResourceControls(t, await resourceEditor(), () => ({
+        form, sliderMax, limitMin: podResourceMinima(spec),
+    }));
+    assert.deepEqual(controls('a-slider').map(el => [el.min, el['model-value']]), [[100, 500], [2, 500], [0, 0]]);
+    spec.containers[0].resources.requests = { cpu: '50m', memory: '1Mi' };
+    controls('a-checkbox')[0].onChange(false);
+    await Vue.nextTick();
+    assert.deepEqual(controls('a-input').map(el => el['input-attrs'].min), [50, 100, 1, 2, 0, 0]);
+    assert.deepEqual([form.cpuRequest, form.cpu, form.memoryRequest, form.memory], ['500', '500', '500', '500']);
+    delete spec.containers[0].resources.limits;
+    controls('a-checkbox')[0].onChange(true);
+    await Vue.nextTick();
+    assert.deepEqual(controls('a-slider').map(el => el.min), [50, 1, 0]);
+});
+
+test('correcting a small Pod limit cannot raise it above the user quota', async t => {
+    const component = await resourceEditor({ 'w7.cc/quota-limit': JSON.stringify({ limit: { cpu: '500m' } }) });
+    const form = Vue.reactive(resourceForm(undefined, {}));
+    const controls = mountResourceControls(t, component, () => ({ form, limitMin: { cpu: 1 } }));
+    const input = controls('a-input')[0];
+    input['onUpdate:modelValue']('0.25');
+    input.onChange();
+    assert.deepEqual([form.cpu, form.cpuRequest], ['0.5', '0.5']);
+});
+
 // Exercise the two real editors together, with a single container and no cluster requests.
 const containerEditor = loadComponent('components/app-form-container.vue');
-containerEditor.created = function () { this.fl = [{ keyid: 'web', customName: 'web', name: 'web' }]; };
+containerEditor.created = function () { this.fl = this.data?.entries || [{ keyid: 'web', customName: 'web', name: 'web' }]; };
 containerEditor.components.AFormItem = attrs => Vue.h('div', { label: attrs.label });
 const empty = () => null;
 const editor = loadComponent('components/workload-form.vue', {
+    '@/utils/workload-resources.mjs': await import('../src/utils/workload-resources.mjs'),
     '@/utils/workload-form.mjs': workloadForm,
     './app-form-container.vue': { default: containerEditor },
     './app-form-volumes.vue': { default: () => Vue.h('div', { label: '数据卷' }) },
     './cron-job.vue': { default: () => Vue.h('div', { label: '周期表达式' }) },
-    './workload-resources.vue': { default: empty },
+    './workload-resources.vue': { default: attrs => Vue.h('div', { minima: attrs['limit-min'] }) },
     './node/node-select.vue': { default: empty },
     '@/views/config/sercet/imageform-drawer.vue': { default: empty },
 });
@@ -299,6 +376,7 @@ function mountEditor(t, apiGroup, props = {}) {
     const controls = () => nodes(root).filter(visible);
     return {
         model, radios: controls().filter(el => el.type === 'radio'),
+        minima: () => controls().find(el => el.minima)?.minima,
         fields: () => controls().filter(el => el.label).map(el => el.label),
         async toggle(index) {
             const buttons = controls().filter(el => el.onClick && textOf(el) === '高级设置');
@@ -308,6 +386,20 @@ function mountEditor(t, apiGroup, props = {}) {
         },
     };
 }
+
+test('global app settings follow pending container edits and removal', async t => {
+    const entries = Vue.reactive([{ keyid: 'web', name: 'web', ...resourceForm({ limits: { cpu: '100m' } }) }]);
+    const { minima } = mountEditor(t, 'apps', { commonGlobal: ['resources'], data: { entries } });
+    await Vue.nextTick();
+    assert.equal(minima().cpu, 0.1);
+    entries[0].cpu = '500';
+    entries.push({ keyid: 'init', name: 'init', isInitContainers: true, ...resourceForm({ limits: { cpu: '500m' } }) });
+    await Vue.nextTick();
+    assert.equal(minima().cpu, 1);
+    entries.pop();
+    await Vue.nextTick();
+    assert.equal(minima().cpu, 0.5);
+});
 
 test('application and container advanced settings expand independently', async t => {
     const { radios, fields, toggle } = mountEditor(t, 'apps');

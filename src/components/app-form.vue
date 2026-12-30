@@ -12,6 +12,7 @@ import { clusterGroupName } from '@/utils/appgroup';
 import { useNamespaceStore } from '@/store';
 import WorkloadForm from './workload-form.vue';
 import { podSettings, applyPodSettings, workloadMirrors, workloadReferenceError } from '@/utils/workload-form.mjs';
+import { podMinimumError, podResourceMinima } from '@/utils/workload-resources.mjs';
 import { applyTemplateAppEdit } from '@/utils/template-app-edit.mjs';
 import { updateAppWorkload } from '@/utils/app-workload-save.mjs';
 
@@ -245,7 +246,9 @@ export default {
             return data;
         },
         validateWorkloadReferences(data){
-            const validationError = workloadReferenceError(data.spec, this.data?.spec);
+            const pod = data.spec.template.spec;
+            const validationError = workloadReferenceError(data.spec, this.data?.spec)
+                || podMinimumError(pod.resources, podResourceMinima(pod));
             if(validationError){this.$message.error(validationError);throw new Error(validationError);}
             return data;
         },

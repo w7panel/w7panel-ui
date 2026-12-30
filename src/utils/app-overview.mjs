@@ -1,6 +1,6 @@
 import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity, rootfsDisk } from './resource-quota.mjs';
 import { associatedDiskCapacity } from './overview-disk.mjs';
-import { applyPodResources, resourceError } from './workload-resources.mjs';
+import { applyPodResources, containerTotal, podContainers, podMinimumError, podResourceMinima, resourceError } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { isResourceParam, resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
@@ -86,19 +86,17 @@ export function collectResources(manifest, group, services, namespace, microApps
     return [...rows.values()].sort((a, b) => Number(b.isApp) - Number(a.isApp));
 }
 
-function containerTotal(containers, key) {
-    return containers.reduce((sum, c) => sum + quantity(c.resources?.limits?.[key]), 0);
-}
-
 export function perPod(app, key) {
     const template = app.spec.template;
     if (isBandwidth(key)) return quantity(template.metadata?.annotations?.['kubernetes.io/' + key]);
     if (key === 'pods') return 1;
     if (key === rootfsDisk) return quantity(template.metadata?.annotations?.['sysrunc.io/rootfs-disk-size']);
     // A pod-level CPU or memory limit already covers all of its containers.
-    const shared = template.spec.resources?.limits?.[key];
-    if ((key === 'cpu' || key === 'memory') && shared != null) return quantity(shared);
-    return containerTotal(template.spec.containers, key) + containerTotal(template.spec.initContainers || [], key);
+    if (key === 'cpu' || key === 'memory') {
+        const shared = quantity(template.spec.resources?.limits?.[key]);
+        if (shared !== 0) return shared;
+    }
+    return containerTotal(podContainers(template.spec), key);
 }
 
 export function workloadStatus(row, group, namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL] || 'default') {
@@ -124,7 +122,10 @@ export function workloadRow(row, app, group, namespace) {
     const status = waiting ? '等待准入' : workloadStatus(row, group, namespace);
     const saved = Number(app.metadata.annotations?.[pausedKey]);
     const targetReplicas = stopped && !suspended ? (Number.isInteger(saved) && saved > 0 ? saved : 1) : target;
-    return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended };
+    const containerLimits = podContainers(app.spec.template?.spec).map(({ name, resources }) => ({
+        name, text: computeLimitsText(quantity(resources?.limits?.cpu), quantity(resources?.limits?.memory)),
+    }));
+    return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended, containerLimits };
 }
 
 export function readGroupWorkloads(client, records, appGroup, namespace, groupName, signal) {
@@ -280,10 +281,7 @@ export function quotaUsage(group, summary = quotaSummary(group), measured = {}, 
     });
 }
 
-export function workloadLimitsText({ app, targetReplicas }) {
-    if (!app) return '-';
-    const cpu = perPod(app, 'cpu');
-    const memory = perPod(app, 'memory');
+function computeLimitsText(cpu, memory, replicas) {
     if (!Number.isFinite(cpu) || !Number.isFinite(memory)) return '-';
     if (!cpu && !memory) return '不限制';
     const compact = (value, unit) => Number(value.toPrecision(8)) + unit;
@@ -292,8 +290,12 @@ export function workloadLimitsText({ app, targetReplicas }) {
         const size = bytes >= 1024 * MB ? compact(bytes / (1024 * MB), 'Gi') : compact(bytes / MB, 'Mi');
         return [cpu ? compact(cpu * count, 'C') : '不限制', memory ? size : '不限制'].join('/');
     };
-    const count = targetReplicas ?? app.spec.replicas ?? 1;
-    return pair(1) + ' * ' + count + ' = ' + pair(count);
+    return replicas == null ? pair(1) : pair(1) + ' * ' + replicas + ' = ' + pair(replicas);
+}
+
+export function workloadLimitsText({ app, targetReplicas }) {
+    if (!app) return '-';
+    return computeLimitsText(perPod(app, 'cpu'), perPod(app, 'memory'), targetReplicas ?? app.spec.replicas ?? 1);
 }
 
 // 只更新 Pod 表单中变化的字段。合并补丁用 null 清除原值，保留容器和其他资源声明。
@@ -322,6 +324,9 @@ export function podResourcePatch(row, form, quotas) {
     const annotations = changes(original.metadata?.annotations, next.metadata?.annotations);
     if (Object.keys(annotations).length) template.metadata = { annotations };
     if (!Object.keys(template).length) return null;
+    // 仅校验本次设置的预留和上限。清空后沿用容器合计，不改写无关配置。
+    const minimumError = podMinimumError(template.spec?.resources, podResourceMinima(original.spec));
+    if (minimumError) throw new Error(minimumError);
     for (const quota of quotas) {
         if (quota.total == null) continue;
         const current = perPod(row.app, quota.key);

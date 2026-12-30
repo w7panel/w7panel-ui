@@ -113,6 +113,19 @@
                         <template #cell="{record}">
                             {{ limitsText(record) }}
                             <a-link v-if="editable && appGroup && record.app" class="ml-10" :disabled="loading || batching" @click="openPod(record)">修改</a-link>
+                            <div v-if="record.app && record.containerLimits?.length > 1">
+                                <a-popover position="bottom" :trigger="['hover', 'focus']">
+                                    <span class="container-count" tabindex="0">等{{ record.containerLimits.length }}个容器</span>
+                                    <template #content>
+                                        <div class="container-limits">
+                                            <div v-for="item in record.containerLimits" :key="item.name">
+                                                <span>{{ item.name }}</span>
+                                                <span>{{ item.text }}</span>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </a-popover>
+                            </div>
                         </template>
                     </a-table-column>
                     <a-table-column title="操作" :width="176" fixed="right">
@@ -708,6 +721,9 @@ h4 { font-size: 16px; font-weight: 400; }
 .amount strong { font-size: 16px; color: var(--direction-color, var(--color-text-1)); font-weight: 600; }
 .resource-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .resource-title :deep(.arco-badge) { white-space: nowrap; }
+.container-count { display: inline-block; margin-top: 4px; color: rgb(var(--primary-6)); font-size: 12px; cursor: help; }
+.container-limits { max-width: 80vw; max-height: 50vh; overflow: auto; }
+.container-limits > div { display: flex; justify-content: space-between; gap: 20px; white-space: nowrap; line-height: 24px; }
 .batch { margin-left: auto; }
 .batch .arco-btn-status-danger { color: rgb(var(--danger-6)); background-color: var(--color-danger-light-1); }
 .batch .arco-btn-status-danger:hover { background-color: var(--color-danger-light-2); }
