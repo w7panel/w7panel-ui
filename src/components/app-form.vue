@@ -480,7 +480,7 @@ export default {
             if(!this.id && !this.templateMode){
                 data.metadata.name = this.form.name;
                 data.metadata.labels = data.metadata.labels || {};
-                data.metadata.labels['w7panel.com/group-name'] = this.groupname || clusterGroupName(this.namespaceActive, this.afterName);
+                data.metadata.labels['w7panel.com/group-name'] = this.groupname || clusterGroupName(this.namespaceActive, this.afterName || data.metadata.name);
                 
                 data.metadata.labels.app = this.form.name;
                 data.spec.selector.matchLabels.app = this.form.name;

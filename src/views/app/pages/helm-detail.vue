@@ -449,8 +449,8 @@ export default {
                     const { data } = await k8sproxy.get(row.path, { noAlert: true });
                     const annotations = data.metadata.annotations || {};
                     const ownerNamespace = annotations['meta.helm.sh/release-namespace'];
-                    const owner = data.metadata.labels?.[RESOURCE_GROUP_LABEL]
-                        || getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind);
+                    const owner = getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind)
+                        || data.metadata.labels?.[RESOURCE_GROUP_LABEL];
                     if ((!ownerNamespace || ownerNamespace === namespace) && (!owner || owner === group)) {
                         return workloadRow(row, data, appGroup, namespace);
                     }
