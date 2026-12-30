@@ -219,6 +219,10 @@ bash compress-ui-test.sh all
 
 应用列表与安装页读取 AppGroup 的 `status.network.domains` 和 `status.network.defaultDomain`。修改默认域名时，域名页只更新网络状态里的默认地址，继续同步首个工作负载首容器的 `DOMAIN_URL`。回归使用 `node --test scripts/appgroup-metadata.test.mjs scripts/app-install-addon-status.test.cjs scripts/ingress-domain-policy.test.cjs`。
 
+### 站点配置内嵌页
+
+应用详情向站点工具提供 `getSitePanelUrl(view, target)`。文件、终端和日志按组 UID 和 `status.runtime.items` 核实主应用，在实际空间读取 Deployment 并校验 UID。内嵌文件页直接使用已核实的 Deployment。旧工具只传视图名时，与旧版文件菜单一样按组内唯一工作负载或发布名等信息定位。菜单发现和 Wujie 初始化保持独立。回归使用 `LOCAL_MOCK=true node --test scripts/site-panel*.test.cjs scripts/site-file-menu.test.cjs scripts/detail-micro-entry.test.cjs scripts/file-target-selection.test.cjs scripts/native-site-files-navigation.test.cjs`。
+
 ### 安装任务与部署详情
 
 应用详情的“执行脚本”在所选工作负载的空间查询 Job。列表同时匹配完整应用组名、`w7panel.com/job-source=appgroup` 和 `app` 标签。日志使用同一空间，安装任务只读。用 `node --test scripts/jobgroup-page.test.cjs scripts/native-site-files-navigation.test.cjs` 验证切换子应用和跨空间查询。

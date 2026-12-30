@@ -30,7 +30,7 @@
     </main>
 </template>
 <script>
-import { getAppGroupApi } from '@/utils/appgroup';
+import { getAppGroupApi, logicalGroupName } from '@/utils/appgroup';
 import AppFiles from './files.vue';
 import PodTerminal from '@/components/pod-terminal.vue';
 import PodInstanceSelect from '@/components/pod-instance-select.vue';
@@ -39,7 +39,7 @@ import { getWebshell } from '@/utils/auth';
 import PodLog from '@/components/pod-log.vue';
 import { k8sproxy } from '@/utils/api';
 import { resolveSiteFileTarget } from '@/utils/site-file-menu';
-import { SITE_PANEL_VIEWS, selectTerminalPod, sitePodSelector, sitePanelPods, siteTerminalContainers } from '@/utils/site-panel';
+import { SITE_PANEL_VIEWS, selectTerminalPod, siteDeployment, sitePodSelector, sitePanelPods, siteTerminalContainers } from '@/utils/site-panel';
 
 export default {
     name: 'SitePanelEmbed',
@@ -56,7 +56,8 @@ export default {
         resourceNamespace() { return this.application?.metadata?.namespace || this.namespace; },
         scopeKey() {
             const pod = this.view === 'terminal' ? this.$route.query.pod : undefined;
-            return JSON.stringify([this.view, this.group, this.namespace, pod === undefined ? [] : [pod]]);
+            const { groupUid, workload, workloadUid, resourceNamespace } = this.$route.query;
+            return JSON.stringify([this.view, this.group, this.namespace, pod === undefined ? [] : [pod], groupUid, workload, workloadUid, resourceNamespace]);
         },
         hasLoaded() { return this.loadedScope === this.scopeKey; },
         canResumeTerminal() { return getWebshell() !== 'false'; },
@@ -139,20 +140,25 @@ export default {
                 if (!application) {
                     const appGroup = (await k8sproxy.get(getAppGroupApi(groupName), { noAlert: true })).data;
                     if (requestId !== this.requestId) return;
-                    const deployments = (appGroup.status?.runtime?.items || []).filter(item => item.kind === 'Deployment');
-                    const sameName = deployments.filter(item => item.name === groupName);
-                    const main = deployments.length === 1 ? deployments : sameName.length ? sameName
-                        : deployments.filter(item => item.name === appGroup.spec?.info?.name);
-                    if (main.length !== 1) throw new Error('未找到唯一的站点主应用');
-                    const owner = main[0].namespace || appGroup.metadata?.labels?.['w7panel.com/namespace'] || namespace;
+                    const main = siteDeployment(appGroup, logicalGroupName(appGroup), namespace, this.$route.query);
+                    const ns = encodeURIComponent(main.namespace);
+                    application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main.name)}`, { noAlert: true })).data;
+                    if (requestId !== this.requestId) return;
+                    const meta = application.metadata;
+                    const binding = meta?.annotations?.['w7panel.com/group-name'] || meta?.labels?.['w7panel.com/group-name'];
+                    if (meta?.deletionTimestamp || (binding && binding !== groupName) ||
+                        (this.$route.query.workloadUid && (meta?.uid !== this.$route.query.workloadUid ||
+                            meta.name !== main.name || meta.namespace !== main.namespace)) ||
+                        (main.creationTimestamp && meta?.creationTimestamp !== main.creationTimestamp)) {
+                        throw new Error('站点工作负载已变化，请刷新后重试');
+                    }
                     if (view === 'files') {
                         const target = resolveSiteFileTarget(groupName);
-                        this.fileData = { kind: target.kind, id: main[0].name, namespace: owner, path: decodeURIComponent(target.path) };
+                        this.fileData = { kind: target.kind, id: main.name, namespace: main.namespace,
+                            workload: application, path: decodeURIComponent(target.path) };
                         this.loadedScope = scope;
                         return;
                     }
-                    const ns = encodeURIComponent(owner);
-                    application = (await k8sproxy.get(`/apis/apps/v1/namespaces/${ns}/deployments/${encodeURIComponent(main[0].name)}`, { noAlert: true })).data;
                 }
                 const ns = encodeURIComponent(application.metadata?.namespace || namespace);
                 const { data } = await k8sproxy.get(`/api/v1/namespaces/${ns}/pods`, { params: { labelSelector: sitePodSelector(application) }, noAlert: true });

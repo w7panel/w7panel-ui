@@ -1679,6 +1679,26 @@ test('site files keep the prefixed group route but open the logical Deployment i
   await ctx.dataDetail();
   assert.deepEqual(requests, ['/apis/apps/v1/namespaces/worker/deployments/site']);
 });
+test('legacy site files prefer the published main Deployment over a matching tool menu', async () => {
+  const { ctx, requests } = harness({ routeName: 'group-helm-detail', namespace: 'team' });
+  ctx.$route.params.group = 'team.demo';
+  ctx.fileeditor = true;
+  ctx.getMenu([siteFilesResource()]);
+  ctx.resolvedGroup = { groupName: 'team.demo', namespace: 'team' };
+  ctx.applyGroupInfo({
+    metadata: { name: 'team.demo', labels: { 'w7panel.com/namespace': 'team' } },
+    status: { runtime: { items: [
+      { kind: 'Deployment', name: 'w7-php', namespace: 'team' },
+      { kind: 'Deployment', name: 'demo', namespace: 'worker' },
+    ] } },
+  });
+  let target;
+  ctx.$router.push = async route => { target = new URL(route, 'http://panel.test'); };
+  await ctx.handelMicroMenu('w7-php:' + siteFilesDo);
+  assert.equal(target.pathname, '/app/appgroup/team.demo/deployments/demo/files');
+  assert.equal(target.searchParams.get('resourceNamespace'), 'worker');
+  assert.equal(requests.length, 0);
+});
 test('site file menu leave checks do not navigate after the user has already left', async () => {
   let release;
   const pending = new Promise(resolve => { release = resolve; });

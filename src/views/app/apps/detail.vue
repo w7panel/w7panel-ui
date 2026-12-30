@@ -197,7 +197,7 @@
 </template>
 
 <script>
-import { getOverviewTitle, getAppGroupApi, appGroupIdentity } from '@/utils/appgroup';
+import { getOverviewTitle, getAppGroupApi, appGroupIdentity, logicalGroupName } from '@/utils/appgroup';
 import { namespaceMicroAppBackend } from '@/utils/app-instance';
 import { panelApi } from '@/utils/api';
 import { k8sproxy } from '@/utils/api';
@@ -241,7 +241,7 @@ import AppDirect from '@/views/topapp/app-direct.vue';
 import MicroappMenuItems from '@/components/microapp-menu-items.vue';
 import ApplicationManagerNotice from '@/components/application-manager-notice.vue';
 import { SITE_FILES_MENU_DO, getSiteFilesMenu, nativeFileRoute, resolveSiteFileTarget } from '@/utils/site-file-menu';
-import { sitePanelUrl } from '@/utils/site-panel';
+import { siteDeployment, sitePanelUrl } from '@/utils/site-panel';
 
 const ROLE_NAME = {
     founder: '创始人',
@@ -653,21 +653,22 @@ export default {
                 }
                 if(this.microDisposed || navigationId !== this.microNavigationId || from !== this.$route.fullPath){ return; }
                 const groupName = this.isMicroEntry ? this.microAppGroup || group : group;
-                let deployments = this.applist.filter(item => item.kind === 'deployments' && item.groupName === groupName);
-                if(!deployments.length && this.isMicroEntry){
+                let appGroup = this.resolvedGroup?.groupName === groupName && this.resolvedGroup.resource;
+                if(!appGroup && this.isMicroEntry){
                     const {data} = await k8sproxy.get(getAppGroupApi(groupName));
                     if(this.microDisposed || navigationId !== this.microNavigationId || from !== this.$route.fullPath) return;
-                    deployments = (data.status?.runtime?.items || []).filter(item => item.kind === 'Deployment');
+                    appGroup = data;
                 }
-                const sameName = deployments.filter(item => item.name === groupName);
-                const main = sameName.length ? sameName : deployments.filter(item => item.name === menu.microAppName || item.isMain);
-                const matches = main.length ? main : deployments;
-                if(matches.length > 1){ throw new Error('多个空间或工作负载可用，请从资源列表选择站点'); }
+                const deployments = this.applist.filter(item => item.kind === 'deployments' && item.groupName === groupName);
+                const main = appGroup
+                    ? siteDeployment(appGroup, logicalGroupName(appGroup), this.namespaceActive, {})
+                    : deployments.length === 1 ? deployments[0] : null;
+                if(!main && deployments.length > 1) throw new Error('多个空间或工作负载可用，请从资源列表选择站点');
                 const target = resolveSiteFileTarget(groupName);
                 await this.$router.push(nativeFileRoute({
                     ...target,
-                    appname: matches[0]?.name || menu.microAppName,
-                    resourceNamespace: matches[0]?.namespace,
+                    appname: main?.name || menu.microAppName,
+                    resourceNamespace: main?.namespace,
                     sourceMicroApp: menu.microAppName,
                     sourceMenuDo: menu.do,
                 }));
@@ -1389,10 +1390,10 @@ export default {
                 paneltoken: getToken(),
                 ...this.info,
                 ...(['w7-traditiontool', 'w7-phptool'].includes(this.extra.identifie)
-                    ? { getSitePanelUrl: (view) => {
+                    ? { getSitePanelUrl: (view, target) => {
                         if(this.microDisposed || runtimeGeneration !== this.microRuntimeGeneration
                             || microappName !== this.activeMicroAppName) throw new Error('站点上下文已变化，请刷新后重试');
-                        return sitePanelUrl(window.location.href, activeMicroAppGroup, namespace, view, getToken());
+                        return sitePanelUrl(window.location.href, activeMicroAppGroup, namespace, view, getToken(), target);
                     } } : {}),
                 microappName,
                 registerSiteFileLeaveGuard: (handler) => {

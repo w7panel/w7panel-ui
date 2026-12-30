@@ -742,7 +742,11 @@ export default {
     async created(){
         this.namespaceActive = this.componentData?.namespace || this.data?.metadata?.namespace || useNamespaceStore().namespace;
         try{
-            if((this.$route.name=='dialog-files' || this.is_component) && this.origin!='nodes'){
+            if(this.is_component && this.componentData?.workload && this.origin !== 'nodes'){
+                // 站点内嵌页已核对应用组和 Deployment，复用同一份资源，避免按名称再次查到重建的实例。
+                this.getFileWorkloadTarget(this.componentData.workload);
+                this.appData = this.componentData.workload;
+            }else if((this.$route.name=='dialog-files' || this.is_component) && this.origin!='nodes'){
                 // 单独弹窗需要先获取app data
                 await this.getData();
             }else{
