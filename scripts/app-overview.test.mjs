@@ -2409,90 +2409,44 @@ test('missing or inaccessible PVCs never produce a partial total or fall back to
     assert.deepEqual(paths,[]);
 });
 
-function localPathFixture() {
+test('local-path uses the bound PVC capacity without querying the PV or node metrics', async () => {
     const key = 'rootfs-disk-size';
-    const names = ['data', 'mirror', 'db', 'remote'];
-    const rows = names.map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
-    const pvs = {
-        'pv-data': {hostPath:{path:'/srv/data/app'}},
-        'pv-mirror': {hostPath:{path:'/mirror/cache'}},
-        'pv-db': {local:{path:'/srv/data/db'},nodeAffinity:{required:{nodeSelectorTerms:[
-            {matchExpressions:[{key:'kubernetes.io/hostname',operator:'In',values:['node-b']}]},
-        ]}}},
+    const {app, row} = fixture('Deployment', 1);
+    app.metadata.namespace = 'default';
+    app.spec.template.spec.volumes = [{name:'system-rootfs',persistentVolumeClaim:{claimName:'default-volume'}}];
+    const pvc = {
+        metadata:{annotations:{'volume.kubernetes.io/storage-provisioner':'rancher.io/local-path'}},
+        spec:{storageClassName:'local-path',volumeName:'pv-default',resources:{requests:{storage:'20Gi'}}},
+        status:{phase:'Bound',capacity:{storage:'10Gi'}},
     };
-    const client = {async get(path) {
-        const name = path.split('/').at(-1);
-        if (path.startsWith('/api/v1/persistentvolumes/')) {
-            if (!pvs[name]) throw new Error('forbidden');
-            return {data:{metadata:{name},spec:pvs[name]}};
-        }
-        if (!path.startsWith('/api/v1/namespaces/team/persistentvolumeclaims/')) throw new Error(path);
-        const annotations = ['data','mirror'].includes(name) ? {'volume.kubernetes.io/selected-node':'node-a'} : {};
-        return {data:{metadata:{name,namespace:'team',annotations},
-            spec:{storageClassName:name === 'remote' ? 'longhorn' : 'local-path', volumeName:'pv-' + name},
-            status:{phase:'Bound',capacity:{storage:name === 'remote' ? '2Gi' : '1Gi'}}}};
-    }};
-    const calls = [];
-    const sample = (instance, mountpoint, device, size) => ({
-        metric:{instance,mountpoint,device,fstype:'ext4',job:'default/w7panel-metrics-node-exporter'},
-        values:[[Math.floor(Date.now()/1000), String(quantity(size))]],
-    });
-    const result = [
-        sample('node-a', '/', '/dev/vda', '90Gi'),
-        sample('node-a', '/srv/data', '/dev/vdb', '8Gi'),
-        sample('node-a', '/mirror', '/dev/vdb', '8Gi'),
-        sample('node-b', '/srv', '/dev/vdb', '16Gi'),
-        sample('node-b', '/srv/dat', '/dev/vdc', '99Gi'),
-    ];
-    const panel = {async get(path, options) {
-        calls.push([path, options?.params?.query]);
-        if (path === '/metrics/query-range') return {data:{data:{resultType:'matrix',result}}};
-        throw new Error(path);
-    }};
-    const load = async () => (await loadClusterTotals(panel,client,[{key,total:null}],new AbortController().signal,rows))[key];
-    return {load, calls, pvs, result};
-}
-
-test('local-path uses the longest matching mount per node, counts each device once and adds Longhorn capacity', async () => {
-    const {load, calls} = localPathFixture();
-    assert.equal(await load(), quantity('26Gi'));
-    assert.deepEqual(calls.map(([path]) => path), ['/metrics/query-range', '/metrics/query-range']);
-    for (const node of ['node-a', 'node-b']) {
-        assert.ok(calls.some(([,query]) => query.includes('node_filesystem_size_bytes') && query.includes(`instance="${node}"`)));
-    }
+    const paths = [];
+    const client = {async get(path) {paths.push(path); return {data:pvc};}};
+    const totals = await loadClusterTotals(client,client,[{key,total:null}],undefined,[row]);
+    assert.deepEqual(paths, ['/api/v1/namespaces/default/persistentvolumeclaims/default-volume']);
+    assert.equal(totals[key], quantity('10Gi'));
 });
 
-test('custom local-path classes can be identified from the PVC or PV and share the node root filesystem', async () => {
+test('mixed local-path, custom and Longhorn volumes count each distinct PVC once', async () => {
     const key = 'rootfs-disk-size';
-    const rows = ['one', 'two'].map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    const rows = ['data','data','cache','remote'].map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    const claims = {
+        data:{spec:{storageClassName:'local-path',volumeName:'pv-data'},status:{phase:'Bound',capacity:{storage:'1Gi'}}},
+        cache:{spec:{storageClassName:'custom',volumeName:'pv-cache'},status:{phase:'Bound',capacity:{storage:'512Mi'}}},
+        remote:{spec:{storageClassName:'longhorn',volumeName:'pv-remote'},status:{phase:'Bound',capacity:{storage:'2Gi'}}},
+    };
+    const paths = [];
     const client = {async get(path) {
-        const name = path.split('/').at(-1);
-        if (path.startsWith('/api/v1/persistentvolumes/')) {
-            const annotations = name === 'pv-two' ? {'pv.kubernetes.io/provisioned-by':'rancher.io/local-path'} : {};
-            return {data:{metadata:{annotations},spec:{hostPath:{path:'/opt/local-path-provisioner/' + name}}}};
-        }
-        const annotations = {'volume.kubernetes.io/selected-node':'node-a'};
-        if (name === 'one') annotations['volume.kubernetes.io/storage-provisioner'] = 'rancher.io/local-path';
-        return {data:{metadata:{name,annotations},spec:{storageClassName:'custom',volumeName:'pv-' + name},
-            status:{phase:'Bound',capacity:{storage:'1Gi'}}}};
+        paths.push(path);
+        return {data:claims[path.split('/').at(-1)]};
     }};
-    const root = {metric:{instance:'node-a',mountpoint:'/',device:'/dev/vda'},values:[[1,'1024'],[2,String(quantity('80Gi'))]]};
-    const panel = {async get() {return {data:{data:{result:[root]}}};}};
-    const totals = await loadClusterTotals(panel, client, [{key,total:null}], undefined, rows);
-    assert.equal(totals[key], quantity('80Gi'));
-});
-
-test('unresolved local-path filesystems never substitute PVC capacity, a partial total or cluster disk metrics', async () => {
-    for (const unavailable of ['metrics', 'PV', 'node', 'rebound', 'bad sample']) {
-        const {load, calls, pvs, result} = localPathFixture();
-        if (unavailable === 'metrics') result.length = 0;
-        if (unavailable === 'PV') delete pvs['pv-db'];
-        if (unavailable === 'node') result.splice(3);
-        if (unavailable === 'rebound') pvs['pv-data'].claimRef = {name:'other',namespace:'team'};
-        if (unavailable === 'bad sample') result[1].values[0][1] = 'NaN';
-        assert.equal(await load(), undefined, unavailable);
-        assert.ok(!calls.some(([path]) => path === '/metrics/usage/disk'));
-    }
+    const load = () => loadClusterTotals(client,client,[{key,total:null}],undefined,rows);
+    assert.deepEqual(await load(), {[key]:quantity('3584Mi')});
+    assert.deepEqual(paths.sort(), Object.keys(claims).sort().map(name => '/api/v1/namespaces/team/persistentvolumeclaims/' + name));
+    claims.data.status.phase = 'Pending';
+    assert.deepEqual(await load(), {});
+    claims.data.status.phase = 'Bound';
+    claims.data.metadata = {deletionTimestamp:'2026-12-30T12:00:00Z'};
+    assert.deepEqual(await load(), {});
 });
 
 test('Longhorn uses bound capacity even with a custom storage class and does not require node metrics', async () => {
