@@ -70,14 +70,19 @@ test('terminal container choices exclude injected helpers and retain running dec
     assert.deepEqual(Array.from(exported.siteTerminalContainers(terminalApplication(), null)), []);
 });
 
-function terminalHarness(pod = terminalPod()) {
+function terminalHarness(pod = terminalPod(), group, workloadUid = 'web-uid') {
     const sourceFilename = path.resolve(__dirname, '../src/views/app/pages/site-panel.vue');
     const source = fs.readFileSync(sourceFilename, 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
     const script = ts.transpileModule(source, {
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     }).outputText;
     const application = terminalApplication(), componentExport = {};
+    const requests = [];
     const api = { async get(url) {
+        requests.push(url);
+        if (group && url.endsWith('/appgroups/' + group.metadata.name)) return { data: group };
+        if (group && url.includes('/deployments/')) return { data: { metadata: { name: url.split('/').at(-1), uid: workloadUid, namespace: url.split('/')[5] },
+            spec: { ...application.spec, selector: { matchLabels: { app: 'site' } } } } };
         if (url.endsWith('/appgroups/site')) return { data:{metadata:{name:'site'},status:{runtime:{items:[
             {kind:'Deployment',name:'worker'}, {kind:'Deployment',name:'site'},
         ]}}} };
@@ -95,6 +100,7 @@ function terminalHarness(pod = terminalPod()) {
         if (name === '@/utils/appgroup') return require('../src/utils/appgroup.ts');
         if (name === '@/utils/api') return { k8sproxy: api };
         if (name === '@/utils/site-panel') return exported;
+        if (name === '@/utils/site-file-menu') return require('../src/utils/site-file-menu.ts');
         if (name === '@/utils/pod-terminal') return terminalHelpers;
         return {};
     } }, { filename: sourceFilename });
@@ -103,8 +109,65 @@ function terminalHarness(pod = terminalPod()) {
         $nextTick: async () => {}, $refs: {} };
     for (const [name, method] of Object.entries(component.methods)) ctx[name] = method.bind(ctx);
     for (const [name, getter] of Object.entries(component.computed)) Object.defineProperty(ctx, name, { get: getter.bind(ctx) });
-    return { ctx, pod };
+    return { ctx, pod, requests };
 }
+
+function siteGroup() {
+    return {
+        metadata: { name: 'team.demo', uid: 'group-uid', labels: { 'w7panel.com/namespace': 'team' } },
+        spec: { info: { name: 'php' } },
+        status: { runtime: { items: [
+            { kind: 'Deployment', name: 'demo-w7-traditiontool', namespace: 'team' },
+            { kind: 'Deployment', name: 'demo', namespace: 'team' },
+        ] } },
+    };
+}
+
+test('older site tools locate the release in a non-default group with a gateway', async () => {
+    const { ctx, requests } = terminalHarness(terminalPod(), siteGroup());
+    ctx.$route.params.group = 'team.demo';
+    ctx.$route.query.namespace = 'team';
+    await ctx.load();
+    assert.equal(ctx.error, '');
+    assert.equal(requests[1], '/apis/apps/v1/namespaces/team/deployments/demo');
+});
+
+test('all embedded tools use the selected Deployment and actual namespace, even with duplicates', async () => {
+    for (const view of ['files', 'logs', 'terminal']) {
+        const group = siteGroup();
+        for (const namespace of ['team', 'default']) group.status.runtime.items.push({ kind: 'Deployment', name: 'custom-web', namespace });
+        const { ctx, requests } = terminalHarness(terminalPod(), group);
+        const target = { groupUid: 'group-uid', workloadUid: 'web-uid', workload: 'custom-web', resourceNamespace: 'default' };
+        const url = new URL(sitePanelUrl('https://panel.test', 'team.demo', 'menu', view, 'test-token', target));
+        ctx.$route = { params: { group: 'team.demo', view }, query: Object.fromEntries(url.searchParams) };
+        await ctx.load();
+        assert.equal(ctx.error, '');
+        assert.deepEqual(requests.slice(0, 2), ['/apis/w7panel.com/v1alpha1/appgroups/team.demo', '/apis/apps/v1/namespaces/default/deployments/custom-web']);
+        if (view === 'files') {
+            assert.equal(ctx.fileData.id, 'custom-web');
+            assert.equal(ctx.fileData.namespace, 'default');
+            assert.equal(ctx.fileData.workload.metadata.uid, target.workloadUid);
+        } else assert.equal(requests.at(-1), '/api/v1/namespaces/default/pods');
+    }
+});
+
+test('missing, moved and replaced site targets never fall back to the release or list pods', async () => {
+    for (const change of [{ groupUid: 'old' }, { workloadUid: 'old' }, { workload: 'gone' }, { resourceNamespace: 'other' }, { workloadUid: undefined }]) {
+        const { ctx, requests } = terminalHarness(terminalPod(), siteGroup());
+        ctx.$route.params.group = 'team.demo';
+        ctx.$route.query = { namespace: 'team', groupUid: 'group-uid', workloadUid: 'web-uid', workload: 'demo', resourceNamespace: 'team', ...change };
+        await ctx.load();
+        assert.match(ctx.error, /已变化/);
+        assert.ok(!requests.some(request => request.endsWith('/pods')));
+    }
+});
+
+test('a selected site target requires AppGroup ownership even when the menu has a namespace', () => {
+    const group = siteGroup();
+    delete group.metadata.labels;
+    const target = { groupUid: 'group-uid', workloadUid: 'web-uid', workload: 'demo', resourceNamespace: 'team' };
+    assert.throws(() => exported.siteDeployment(group, 'demo', 'team', target), /已变化/);
+});
 
 test('default site with multiple workloads still selects the exact main Deployment', async () => {
     const {ctx} = terminalHarness();

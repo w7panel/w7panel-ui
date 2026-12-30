@@ -149,23 +149,33 @@
                 </div>
                 <div class="item df jc-s fc">
                     <div class="df df-c ai-c">
-                        <!-- <a-progress type="circle" :percent="info.fsPercent" size="large" status="normal" class="big-a-progress" :animation="true" stroke-width="6" /> -->
-                        <!-- <div class="mt-20">硬盘：（{{info.usedFs}} / {{info.fs}}）G</div> -->
                         <div class="chartbox">
                             <div id="panelchart3" style="width:150px; height:150px;"></div>
-                            <div class="percent c-99 df ai-c jc-c">{{info.fsPercent}}%</div>
+                            <div class="percent c-99 df ai-c jc-c">{{pvcUsage.percent == null ? '—' : pvcUsage.percent + '%'}}</div>
                         </div>
-                        <div class="mt-20">硬盘分配率</div>
+                        <div class="mt-20">{{pvcUsage.covered ? '已采集卷使用率' : '存储卷使用率'}}{{pvcUsage.estimated ? '（估算）' : ''}}</div>
                     </div>
                     <div class="ml-10 df ai-c" style="height:160px;">
                         <table class="chart-table"><tbody>
                             <tr>
-                                <td class="txt-r c-99">已分配</td>
-                                <td>{{info.usedFs}} Gi</td>
+                                <td class="txt-r c-99">
+                                    <a-tooltip v-if="pvcUsage.estimated" :content="pvcUsage.detail">
+                                        <span style="cursor: help">估算用量</span>
+                                    </a-tooltip>
+                                    <template v-else>{{pvcUsage.partial ? '已测用量' : '已使用'}}</template>
+                                </td>
+                                <td>{{pvcUsage.used}}</td>
+                            </tr>
+                            <tr v-if="pvcUsage.covered">
+                                <td class="txt-r c-99">已采集容量</td>
+                                <td>{{pvcUsage.covered}}</td>
                             </tr>
                             <tr>
-                                <td class="txt-r c-99">总量</td>
-                                <td>{{info.fs}} Gi</td>
+                                <td class="txt-r c-99">总容量</td>
+                                <td>{{pvcUsage.total}}</td>
+                            </tr>
+                            <tr v-if="pvcUsage.note">
+                                <td colspan="2" class="c-99 fs-12">{{pvcUsage.note}}</td>
                             </tr>
                         </tbody></table>
                     </div>
@@ -315,7 +325,6 @@ import wildcardAutoSsl from '@/components/wildcard-auto-ssl.vue';
 import { applyWildcardSsl, ensureWildcardResolution, isAutoSslIssuer } from '@/utils/wildcard-ssl';
 import { loadDomainWhiteList } from '@/utils/domain-white-list';
 import { k8sproxy } from '@/utils/api';
-import axios from "axios";
 import {useNamespaceStore,useLoadingStore} from "@/store";
 import olCharts from "./ol-charts.vue";
 import StatisticsAnalysisCharts from '@/components/statistics-analysis-charts.vue';
@@ -326,6 +335,37 @@ import { getToken } from '@/utils/auth';
 import { getWebshell } from '@/utils/auth';
 import dayjs from 'dayjs';
 import { METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
+
+function formatPVCBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return '—';
+    if (bytes === 0) return '0 Gi';
+    const gi = bytes >= 1024 ** 3;
+    const value = bytes / (gi ? 1024 ** 3 : 1024 ** 2);
+    return (value < 0.01 ? '<0.01' : Number(value.toFixed(2))) + (gi ? ' Gi' : ' Mi');
+}
+
+function pvcUsageCard(disk) {
+    // 旧版服务只返回物理磁盘读数，缺少 PVC 统计时不能混用。
+    const count = disk?.claimCount, measured = disk?.measuredCount, estimated = disk?.estimatedCount ?? 0;
+    const valid = value => Number.isFinite(value) && value >= 0;
+    if (![count, measured, estimated].every(n => Number.isInteger(n) && n >= 0) || measured + estimated > count) {
+        return { percent: null, used: '—', total: '—', note: '暂无 PVC 统计' };
+    }
+    const sampled = measured + estimated;
+    const partial = sampled < count;
+    const actual = measured === count ? disk.usage : measured ? disk.measuredUsage : 0;
+    const estimate = estimated ? disk.estimatedUsage : 0;
+    const used = (sampled || !count) && valid(actual) && valid(estimate) ? actual + estimate : null;
+    const total = disk.total;
+    const capacity = partial ? disk.coveredCapacity : total;
+    const canCalculate = valid(used) && valid(total) && valid(capacity) && capacity > 0 && capacity <= total;
+    const percent = canCalculate ? Number((used / capacity * 100).toFixed(2)) : null;
+    const covered = partial && canCalculate ? formatPVCBytes(capacity) : null;
+    let note = count ? '' : '暂无已绑定 PVC';
+    if (disk.refreshing) note = sampled ? '更新中' : '正在采集 PVC 用量';
+    const detail = estimated ? `实测 ${formatPVCBytes(actual)}，Longhorn 估算 ${formatPVCBytes(estimate)}。估算可能包含快照，每个卷只计一次。` : '';
+    return { percent, used: formatPVCBytes(used), total: formatPVCBytes(total), partial, covered, estimated, detail, note };
+}
 
 export default {
     data(){
@@ -345,6 +385,9 @@ export default {
             chartNodeActive: '',
             dark: useDarkStore(),
             chartInstances: {},
+            pvcRequest: null,
+            pvcTimer: null,
+            pvcUsage: { ...pvcUsageCard(), note: '正在采集 PVC 用量' },
 
             info: {
                 cpu: 0,
@@ -353,9 +396,6 @@ export default {
                 usedMemory: 0,
                 cpuPercent: 0,
                 memoryPercent: 0,
-                fs: 0,
-                usedFs: 0,
-                fsPercent: 0,
                 serciceCIDR: '',
                 podCIDR: '',
                 
@@ -488,6 +528,8 @@ export default {
         this.getInfo();
     },
     beforeUnmount(){
+        clearTimeout(this.pvcTimer);
+        this.pvcRequest?.abort();
         Object.values(this.chartInstances).forEach(chart => {
             chart?.dispose();
         });
@@ -970,6 +1012,29 @@ export default {
         //         console.log('获取token失败')
         //     })
         // },
+        async loadPVCUsage() {
+            clearTimeout(this.pvcTimer);
+            this.pvcRequest?.abort();
+            const request = new AbortController();
+            this.pvcRequest = request;
+            const response = await panelApi.get('/metrics/usage/disk', {
+                params: { scope: 'pvc' }, signal: request.signal, noAlert: true,
+            }).catch(() => null);
+            if (request.signal.aborted) return;
+            const disk = response?.data?.disk;
+            const previous = this.pvcUsage?.percent;
+            this.pvcUsage = pvcUsageCard(disk);
+            this.pvcTimer = setTimeout(() => this.loadPVCUsage(), disk?.refreshing ? 2000 : 60000);
+            if (this.chartInstances.panelchart3 && previous === this.pvcUsage.percent) return;
+            const percent = Math.min(100, this.pvcUsage.percent ?? 0);
+            this.createChart({
+                dom: 'panelchart3',
+                list: [
+                    { name: 'pvc', stack: 'stack1', value: percent },
+                    { name: 'pvcBg', stack: 'stack1', value: 100 - percent },
+                ],
+            });
+        },
         getInfo(){
             const safePercent = (value, total) => {
                 if (!value || !total || total === 0) return 0;
@@ -1036,7 +1101,7 @@ export default {
                 this.info.zones = data.length;
             });
 
-            // cpu,memory,硬盘
+            // 节点列表
             k8sproxy.get('/api/v1/nodes',{noAlert:true}).then(async res => {
                 if(!res?.data){return}
                 let data = res.data;
@@ -1045,87 +1110,6 @@ export default {
                 this.chartNodeActive = this.nodelist?.[0]?.name;
             });
                 
-            // if(list.length){
-            //     this.info.podCIDR = list[0].spec.podCIDR;
-            // }
-            // list.map(item=>{
-            //     cpu = cpu + Number(item?.status?.allocatable?.cpu || 0);
-            //     memory = memory + Number(item?.status?.allocatable?.memory.replace(/[a-zA-z]/g,'') || 0);
-            // })
-            // let cpu = 0;
-            // let memory = 0;
-            //     this.info.cpu = cpu;
-            //     this.info.memory = Number((memory / 1024 / 1024).toFixed(2));
-            //     this.info.fs = 0;
-            //     this.info.usedFs = 0;
-            //     this.info.fsPercent = 0;
-            //     let fs = 0;
-            //     let usedFs = 0;
-            //     for(let i=0; i<list.length; i++){
-            //         await axios.get(`/api/v1/nodes/${list[i].metadata.name}/proxy/stats/summary`).then(res=>{
-            //             let d = res?.data?.node?.fs || {};
-            //             fs = fs + Number(d.capacityBytes/1024/1024/1024);
-            //             usedFs = usedFs +Number(d.usedBytes/1024/1024/1024);
-            //         });
-            //     }
-            //     this.info.fs = Number(fs.toFixed(2)) || 0;
-            //     this.info.usedFs = Number(usedFs.toFixed(2)) || 0;
-            //     this.info.fsPercent = Number((this.info.usedFs / this.info.fs * 100).toFixed(2));
-                
-            //     this.createChart({
-            //         dom: 'panelchart3',
-            //         list: [{
-            //             name: 'memory',
-            //             stack: 'stack1',
-            //             value: this.info.fsPercent,
-            //         },{
-            //             name: 'memoryBg',
-            //             stack: 'stack1',
-            //             value: 100 - (this.info.fsPercent),
-            //         }],
-            //     })
-            // }).then(()=>{
-            //     return k8sproxy.get('/apis/metrics.k8s.io/v1beta1/nodes',{noAlert:true})
-            // }).then(res=>{
-            //     let d = res?.data?.items || [];
-            //     let usedCpu = 0;
-            //     let usedMemory = 0;
-            //     d.map(i=>{
-            //         usedCpu = usedCpu + (Number(i.usage.cpu.replace(/[a-zA-z]/g,'')) / 1000 / 1000 / 1000);
-            //         usedMemory = usedMemory + (Number(i.usage.memory.replace(/[a-zA-z]/g,'')) / 1024 / 1024 );
-            //     })
-
-            //     this.info.usedCpu = Number(usedCpu.toFixed(2));
-            //     this.info.usedMemory = Number(usedMemory.toFixed(2));
-            //     this.info.cpuPercent = Number((usedCpu / this.info.cpu * 100).toFixed(2));
-            //     this.info.memoryPercent = Number((usedMemory / this.info.memory * 100).toFixed(2));
-                
-            //     this.createChart({
-            //         dom: 'panelchart1',
-            //         list: [{
-            //             name: 'cpu',
-            //             stack: 'stack1',
-            //             value: this.info.cpuPercent,
-            //         },{
-            //             name: 'cpuBg',
-            //             stack: 'stack1',
-            //             value: 100 - (this.info.cpuPercent),
-            //         }],
-            //     })
-            //     this.createChart({
-            //         dom: 'panelchart2',
-            //         list: [{
-            //             name: 'memory',
-            //             stack: 'stack1',
-            //             value: this.info.memoryPercent,
-            //         },{
-            //             name: 'memoryBg',
-            //             stack: 'stack1',
-            //             value: 100 - (this.info.memoryPercent),
-            //         }],
-            //     })
-            // });
-
             panelApi.get('/metrics/usage/normal').then(res=>{
                 let data = res.data;
 
@@ -1178,33 +1162,7 @@ export default {
                     }],
                 })
             })
-            panelApi.get('/metrics/usage/disk').then(res=>{
-                let data = res?.data;
-
-                let fs = data?.disk?.total || 0;
-                fs = fs / 1024 / 1024 / 1024;
-                fs = Number(fs.toFixed(2));
-
-                let usedFs = data?.disk?.usage || 0;
-                usedFs = usedFs / 1024 / 1024 / 1024;
-                usedFs = Number(usedFs.toFixed(2));
-                
-                this.info.fs = fs;
-                this.info.usedFs = usedFs;
-                this.info.fsPercent = Number((usedFs / fs * 100).toFixed(2));;
-                this.createChart({
-                    dom: 'panelchart3',
-                    list: [{
-                        name: 'memory',
-                        stack: 'stack1',
-                        value: this.info.fsPercent > 100? 100 : this.info.fsPercent,
-                    },{
-                        name: 'memoryBg',
-                        stack: 'stack1',
-                        value: this.info.fsPercent < 100? 100 - (this.info.fsPercent) : 0,
-                    }],
-                })
-            })
+            this.loadPVCUsage();
 
             k8sproxy.get(groupListPath(this.namespaceActive)).then(async res=>{
                 let list = (res?.data?.items || []);

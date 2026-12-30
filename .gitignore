@@ -8,6 +8,8 @@
 !skills/
 !skills/w7panel-microapp-api/
 !skills/w7panel-microapp-api/**
+!skills/w7panel-pod-http-observability/
+!skills/w7panel-pod-http-observability/SKILL.md
 !src/
 src/*
 !src/utils/

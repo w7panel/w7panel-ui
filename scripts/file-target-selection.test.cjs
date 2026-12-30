@@ -68,6 +68,21 @@ function harness({ resource = workload(), pods = [pod()], readError, readResourc
 const podReads = state => state.calls.filter(call => call.url.endsWith('/pods'));
 const pidReads = state => state.calls.filter(call => call.url === '/pid');
 
+test('site files reuse the verified Deployment and still reject an invalid target before querying Pods', async () => {
+  const state = harness({ readError: 'unexpected second workload request' });
+  state.ctx.componentData.workload = workload();
+  await state.start();
+  assert.equal(state.ctx.initializationError, '');
+  assert.equal(state.calls[0].url, '/api/v1/namespaces/tenant/pods');
+  assert.equal(pidReads(state).length, 1);
+  const invalid = harness();
+  invalid.ctx.componentData.workload = workload();
+  invalid.ctx.componentData.workload.metadata.namespace = 'another';
+  await invalid.start();
+  assert.match(invalid.ctx.initializationError, /工作负载/);
+  assert.equal(invalid.calls.length, 0);
+});
+
 test('embedded file initialization stops before querying Pods when the workload read fails', async () => {
   const state = harness({ readError: 'deployment read failed' });
   await state.start();

@@ -22,7 +22,7 @@ import { k8sproxy } from '@/utils/api';
 
 export default {
     components: { StoreInstallDrawer },
-    props: ['chart', 'group', 'apps', 'checkQuotas'],
+    props: ['chart', 'group', 'apps'],
     emits: ['close', 'saved'],
     data() {
         return { items: [], params: {}, draft: { installOptions: [] }, loading: true, saving: false, stale: false, failure: '' };
@@ -76,11 +76,9 @@ export default {
                 const changes = installChanges(capturedConfigs(this.items, spec.installOptions, spec));
                 if (!changes.length) return;
                 const configs = [...new Set(changes.map(change => change.config))];
-                const resources = configs.filter(config => config.resourceRow);
-                if (resources.length) await this.checkQuotas(resources);
                 await saveInstallConfig(k8sproxy, configs);
                 this.$message.success('已提交 ' + this.validation.size + ' 个应用的配置，等待控制器更新');
-                this.$emit('saved', resources.map(config => config.resourceRow));
+                this.$emit('saved');
             } catch (err) {
                 const status = err.response?.status;
                 this.stale = [404, 409, 422].includes(status);

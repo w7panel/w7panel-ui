@@ -3,7 +3,6 @@ import { associatedDiskCapacity } from './overview-disk.mjs';
 import { applyPodResources, containerTotal, podContainers, podMinimumError, podResourceMinima, resourceError,
     resourceForm, resourceUnitFactor, resourceUnitLabel } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
-import { isResourceParam, resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
 import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName, getSchedulingGroup } from './appgroup.ts';
 import { RESOURCE_GROUP_LABEL } from './w7panel-resource.ts';
@@ -563,107 +562,9 @@ export function quotaRows(group, apps) {
     });
 }
 
-// ZPK divides the module's CPU, memory and bandwidth by the installation replica
-// count, independently of subsequent scaling. GPU and DaemonSet limits are per pod.
-const resourceKinds = { cpu: 'cpu', memory: 'memory', [gpu]: 'gpu', [egress]: 'bandwidth' };
-
-function resourceFields(row, quotas, option, entries, indices, storeParams) {
-    const replicas = row.daemon ? 1 : Math.max(1, option.replicas ?? 1);
-    const overrides = option.helmValues || {};
-    const fields = [];
-    for (const quota of quotas) {
-        const { key } = quota;
-        if (!Object.hasOwn(resourceKinds, key)) continue;
-        const kind = resourceKinds[key];
-        const standard = 'W7_RESOURCE_' + kind.toUpperCase();
-        const standardExists = indices.has(standard) || Object.hasOwn(overrides, standard);
-        const definitions = storeParams.filter(p => p.type === 'resource-' + kind);
-        if (standardExists && !definitions.some(p => p.name === standard)) {
-            const legacy = storeParams.find(p => p.name === standard);
-            if (!legacy?.type?.startsWith('resource-')) definitions.unshift(legacy || { name: standard });
-        }
-        for (const definition of definitions) {
-            if (definition.hidden || definition.name.endsWith('_RELEASE_NAME')) continue;
-            const param = definition.name;
-            const index = indices.get(param);
-            // Explicit helmValues take precedence over startup parameters in the installer.
-            const override = Object.hasOwn(overrides, param);
-            const raw = override ? overrides[param] : entries[index]?.value;
-            const divisor = key === gpu ? 1 : replicas;
-            const scale = key === 'cpu' ? 1000 : 1;
-            const base = key === 'memory' ? MB : isBandwidth(key) ? 1e6 : 1;
-            const total = Number(raw || 0) * base * scale;
-            if (!Number.isSafeInteger(Math.round(total)) || total < 0 || Math.abs(total - Math.round(total)) > 1e-6) {
-                throw new Error(quota.name + ' 安装参数格式错误');
-            }
-            const original = Math.floor(Math.round(total) / divisor) / scale;
-            const [unit, factor] = displayUnit(key, original);
-            const value = original ? String(original / factor) : '';
-            const down = key === egress && quotas.find(q => q.key === ingress);
-            fields.push({ definition, ...quota, down, type: 'resource-' + kind, title: definition?.title || quota.name,
-                param, index, override, base, divisor, replicas, unit, factor, value, initial: value });
-        }
-    }
-    return fields;
-}
-
 function admittedReplicas(row) {
     // The scheduler omits admittedReplicas when no replicas have been admitted.
     return row.admission ? (row.admission.admittedReplicas ?? 0) : row.replicas;
-}
-
-function resourceAmount(field) {
-    const amount = Number(field.value) * field.factor;
-    return isBandwidth(field.key) ? Math.round(amount) : amount;
-}
-
-// Remove all edited workloads from both baselines before adding the new limits.
-function projectedUsage(quota, edits) {
-    let { computed, allocated } = quota;
-    let requested = 0;
-    const counted = new Set();
-    for (const { field, row, config } of edits) {
-        if (counted.has(row)) continue;
-        counted.add(row);
-        const limits = config ? config.fields.filter(other => other.key === field.key) : [field];
-        const current = perPod(row.app, quota.key);
-        computed -= current * row.replicas;
-        allocated -= current * admittedReplicas(row);
-        // Pod-level CPU and memory replace container limits. GPU keeps init reservations.
-        const fixed = quota.key === gpu ? containerTotal(row.app.spec.template.spec.initContainers || [], gpu) : 0;
-        requested += limits.reduce((sum, limit) => sum + resourceAmount(limit), fixed) * Math.max(field.replicas, row.targetReplicas);
-    }
-    return Math.max(0, computed, allocated) + requested;
-}
-
-function resourceProjection(edits) {
-    const { field } = edits[0];
-    return {
-        after: projectedUsage(field, edits),
-        down: field.down && projectedUsage(field.down, edits),
-    };
-}
-
-export function previewResource(field, row, projection = resourceProjection([{ field, row }])) {
-    const { key, factor, divisor, base } = field;
-    const { after, down } = projection;
-    // The installer serializes both unlimited resources and empty inputs as ''.
-    const value = resourceParamValue(field, false);
-    if (!value) return { number: 0, after, error: '', installValue: '' };
-    const amount = Number(value) * factor;
-    const number = resourceAmount(field);
-    let error = resourceParamError(field, false);
-    if (!error && key === 'memory' && !Number.isSafeInteger(number)) error = '内存必须能换算成整数字节';
-    if (!error && isBandwidth(key) && (!Number.isSafeInteger(number) || !number || Math.abs(number - amount) > 1e-6)) error = '带宽最多保留六位小数';
-    const total = key === 'cpu' ? Math.round(number * 1000) * divisor / 1000 : number * divisor / base;
-    if (!error && total > 1e9) error = '资源参数超出范围';
-    for (const quota of [field, field.down]) {
-        if (error || quota?.total == null) continue;
-        const usage = quota === field ? after : down;
-        if (!Number.isFinite(usage) || !(quota.total > 0)) error = '配额或应用数据不完整，请刷新';
-        else if (usage > quota.total + 1e-9) error = '超额';
-    }
-    return { number, after, error, installValue: String(total) };
 }
 
 export function supportsBatch(row, action) {
@@ -859,14 +760,13 @@ function displayInstallRow({ param, raw, sensitive, reference }, separateUnit) {
 function displayInstallRows(fields, separateUnit) {
     const rows = [];
     const storage = { title: '存储设备', parts: [] };
-    const resources = { title: '资源配置', parts: [] };
     const storageLabels = { '%STORAGE_CLASS_NAME%': '存储类', '%STORAGE_SIZE%': '容量', '%STORAGE_RW_MODE%': '读写模式' };
     for (const field of fields) {
         const { param } = field;
         const row = displayInstallRow(field, separateUnit);
         if (param.domainSSL != null) row.autoSSL = String(param.domainSSL) === 'true';
         const storageLabel = storageLabels[storageTemplate(param, param.name)];
-        const group = storageLabel ? storage : isResourceParam(param) ? resources : null;
+        const group = storageLabel ? storage : null;
         if (!group) {
             rows.push(row);
             continue;
@@ -994,18 +894,16 @@ function storeModule(modules, module) {
     return schema;
 }
 
-function startupFields(app, chart, option, entries, indices, schema, spec, isRoot) {
+function startupFields(app, option, entries, indices, schema, spec, isRoot) {
     const storeParams = schema.startParams ?? [];
     const definitions = new Map(storeParams.map(param => [param.name, param]));
     const capture = installedModule(schema, spec, option, isRoot, definitions, entries, indices);
-    const resourceKeys = Object.values(chart?.resourceConfig?.parameters || {});
     const env = app.spec.template.spec.containers.flatMap(container => container.env || []);
     const fields = [];
     for (const param of storeParams) {
         const { name } = param;
         const storage = storageTemplate(param, name);
-        if (param.hidden || param.type?.startsWith('resource-') || resourceKeys.includes(name)
-            || name.startsWith('W7_RESOURCE_') || name.endsWith('_RELEASE_NAME')
+        if (param.hidden || name.endsWith('_RELEASE_NAME')
             || env.some(e => e.name === name && e.valueFrom)) continue;
         // A module reference is a read-only value, not a local domain or PVC selector.
         if (!param.module_name && (capture.managed.has(name)
@@ -1133,7 +1031,7 @@ export async function readInstall(client, group) {
     return { spec, record, repoUrl: repoUrl && configurationRepoUrl(repoUrl) };
 }
 
-function moduleConfig({ spec, record, modules }, group, row, chart, quotas, index) {
+function moduleConfig({ spec, record, modules }, group, row, chart, index) {
     const { path, name, namespace, uid, resourceVersion } = record;
     const option = spec.installOptions[index];
     const key = option.envkv == null && option.envKv != null ? 'envKv' : 'envkv';
@@ -1150,28 +1048,17 @@ function moduleConfig({ spec, record, modules }, group, row, chart, quotas, inde
     const groupId = group.spec?.identifie || group.spec?.addon?.name;
     const root = normalizeIdentifie(chart?.app?.identify || groupId);
     const schema = storeModule(modules, module || root);
-    let fields, capture;
-    if (quotas) {
-        // Resource inputs come only from the Install option and its ZPK schema.
-        const storeParams = schema.startParams;
-        fields = resourceFields(row, quotas, option, entries, indices, Array.isArray(storeParams) ? storeParams : []);
-    } else {
-        const isRoot = !module || module === root || (!root && spec.installOptions.length === 1);
-        const values = isRoot ? chart : chart?.[module];
-        ({ fields, capture } = startupFields(row.app, values || chart, option, entries, indices,
-            schema, spec, isRoot));
-    }
+    const isRoot = !module || module === root || (!root && spec.installOptions.length === 1);
+    const { fields, capture } = startupFields(row.app, option, entries, indices, schema, spec, isRoot);
     return {
         path, name, namespace, uid, resourceVersion,
         module: option.identifie, replicas: option.replicas, optionPath, envPath: optionPath + '/' + key,
-        hasEntries: option[key] != null, resourceRow: quotas ? row : null, quotas,
+        hasEntries: option[key] != null,
         fields, capture, schema,
     };
 }
 
 export function matchInstallConfigs(snapshot, group, apps, chart) {
-    // Non-Install workloads still consume group quota even though the drawer omits them.
-    const quotas = quotaRows(group, apps);
     const owners = new Map();
     const items = [];
     for (const row of apps) {
@@ -1188,14 +1075,11 @@ export function matchInstallConfigs(snapshot, group, apps, chart) {
         }
         if (index < 0) continue;
         const item = { row, index };
-        for (const tab of ['startup', 'resources']) {
-            try {
-                item[tab] = moduleConfig(snapshot, group, row, chart, tab === 'resources' ? quotas : null, index);
-            } catch (err) {
-                item[tab] = { error: err.message, fields: [] };
-            }
+        try {
+            item.startup = moduleConfig(snapshot, group, row, chart, index);
+        } catch (err) {
+            item.error = err.message;
         }
-        if (item.startup.error && item.resources.error) item.error = item.startup.error;
         // Several workload rows can point to the same Install option. Keep one draft.
         if (!item.error && (!owners.has(index) || isPrimaryWorkload(row, group))) owners.set(index, row);
         items.push(item);
@@ -1210,11 +1094,9 @@ export function matchInstallConfigs(snapshot, group, apps, chart) {
 }
 
 function captureId(item) {
-    return item.error ? item.row.id : item.startup.module || item.resources.module || item.row.id;
+    return item.error ? item.row.id : item.startup.module || item.row.id;
 }
 
-// Capture works in form units. Keep the Install paths, original values and replica
-// multipliers in the snapshot, outside the editable installation options.
 export function bindInstalledModules(items) {
     const modules = [], installOptions = [];
     for (const item of items) {
@@ -1224,19 +1106,14 @@ export function bindInstalledModules(items) {
             modules.push({ ...base, error: item.error });
             continue;
         }
-        const { capture } = item.startup;
-        const schema = item.startup.schema || item.resources.schema;
-        const fields = [...item.startup.fields, ...item.resources.fields];
+        const { capture, schema, fields } = item.startup;
         const byName = new Map(fields.map(f => [f.param || f.name, f]));
-        // Keep the installer schema and its ordering. Only adapt values that use
-        // different units on the Install, and legacy fields without a declaration.
         const names = new Set([...(schema?.startParams || []).map(p => p.name), ...byName.keys()]);
         const startParams = [];
         for (const name of names) {
             const field = byName.get(name);
             if (!field) continue;
             const param = { ...field.definition, name, title: field.title };
-            if (field.param) Object.assign(param, { type: field.type, unit: field.unit });
             if (field.values_text) param.values_text = field.values_text;
             if (field.password) param.password = true;
             if (field.allowClear && param.allowClear == null) param.allowClear = true;
@@ -1245,10 +1122,9 @@ export function bindInstalledModules(items) {
         modules.push({
             ...schema, ...(capture?.module || { requireDomain: false, requirePvc: false, ingress: [] }),
             ...base, startParams,
-            warning: item.resources.error || item.startup.error,
         });
         installOptions.push({
-            ...capture?.input, identifie, replicas: item.startup.replicas ?? item.resources.replicas,
+            ...capture?.input, identifie, replicas: item.startup.replicas,
             envKv: fields.map(field => ({ name: field.param || field.name, value: field.value })),
         });
     }
@@ -1267,12 +1143,13 @@ export function capturedConfigs(items, options, spec = {}) {
         const option = modules.get(identifie);
         if (!option) return [];
         const values = new Map((option.envKv || option.envkv || []).map(entry => [entry.name, entry.value]));
-        return [item.startup, item.resources].map(config => ({
+        const config = item.startup;
+        return [{
             ...config, identifie,
             fields: config.fields.map(field => ({
                 ...field, value: field.definition?.module_name ? field.initial : String(values.get(field.param || field.name) ?? field.initial),
             })).concat(nativeChanges(config, option, spec)),
-        }));
+        }];
     });
 }
 
@@ -1295,27 +1172,14 @@ export async function setInstallEnabled(client, record, enabled) {
 // The drawer and the final patch use the same validation, including inactive tabs.
 export function installChanges(configs) {
     const changes = [];
-    const resources = new Map();
     for (const config of configs) {
         for (const field of config.fields) {
             if (field.definition?.module_name || field.value === field.initial) continue;
-            const row = config.resourceRow;
-            const change = { config, field, row, name: field.param || field.name, value: field.value, error: '' };
-            if (row) {
-                if (!resources.has(field.key)) resources.set(field.key, []);
-                resources.get(field.key).push(change);
-            } else if (field.values_text === '%STORAGE_SIZE%' && (!/^\d+(\.\d+)?Gi$/.test(field.value) || !(parseFloat(field.value) > 0))) {
+            const change = { config, field, name: field.param || field.name, value: field.value, error: '' };
+            if (field.values_text === '%STORAGE_SIZE%' && (!/^\d+(\.\d+)?Gi$/.test(field.value) || !(parseFloat(field.value) > 0))) {
                 change.error = '请输入有效的存储大小';
             } else if (field.required && !field.value.trim()) change.error = '内容不能为空';
             changes.push(change);
-        }
-    }
-    for (const edits of resources.values()) {
-        const projection = resourceProjection(edits);
-        for (const change of edits) {
-            const result = previewResource(change.field, change.row, projection);
-            change.error = result.error;
-            change.value = result.installValue;
         }
     }
     return changes;
