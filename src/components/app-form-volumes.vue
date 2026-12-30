@@ -231,7 +231,7 @@ import configmapEditor from '@/views/config/configmap/form-drawer.vue'
 import { getToken } from '@/utils/auth';
 
 export default{
-    props: ['fullWidth','id','data','kind','readonly','isPlugin','isTemplate'],
+    props: ['resourceNamespace','fullWidth','id','data','kind','readonly','isPlugin','isTemplate'],
     data(){
         return {
             namespaceActive: 'default',
@@ -271,7 +271,7 @@ export default{
         }else{
             this.token = getToken();
         }
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.resourceNamespace || useNamespaceStore().namespace;
         this.appKind = this.kind;
         this.init();
     },

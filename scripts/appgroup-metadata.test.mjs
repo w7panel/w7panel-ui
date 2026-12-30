@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { applyPodSettings, podSettings } from '../src/utils/workload-form.mjs';
 import { clusterGroupName, getSchedulingGroup, resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupNetworkStatus, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
 
 test('AppGroup metadata reads only migrated keys', () => {
@@ -258,14 +259,13 @@ test('manual scale explicitly cancels queued targets even when actual replicas a
 
 test('new application form writes the full group label only on the workload', () => {
     const source = readFileSync(new URL('../src/components/app-form.vue', import.meta.url), 'utf8');
-    const method = source.slice(source.indexOf('        formTodata(){'), source.indexOf('        validate(){'));
-    const page = runInNewContext('({' + method + '})', {
-        clusterGroupName, applyPodResources() {}, setCordonTolerance() {},
-    });
+    const method = source.match(/^        formTodata\(\)\{[\s\S]*?^        \},/m)[0];
+    const page = runInNewContext('({' + method + '})', { clusterGroupName, applyPodSettings });
     const key = 'w7panel.com/group-name';
     for (const kind of ['deployments', 'statefulsets', 'daemonsets']) {
         const vm = {
             namespaceActive: 'team', form: {name: 'web-abcdefgh', kind},
+            settings: podSettings(null, 'apps'),
             data: {metadata: {}, spec: {selector: {matchLabels: {}}, template: {metadata: {labels: {}}, spec: {}}}},
         };
         const app = page.formTodata.call(vm);

@@ -97,7 +97,7 @@ const getCleanLoginRedirect = (fullPath: string) => {
 axios.interceptors.request.use(
     (config: CustomAxiosRequestConfig) => {
         let token = getToken();
-        if (token) {
+        if (token && config.url !== '/panel-api/v1/auth/ckm-handoff') {
             config.headers = config.headers || {};
             config.headers.Authorization = `Bearer ${token}`;
         }
@@ -194,6 +194,12 @@ axios.interceptors.response.use(
             }
         }
         if (error?.response?.status == 401) {
+
+            // The CKM ticket is a one-shot login attempt. Keep its error on the
+            // callback page instead of refreshing an unrelated old session.
+            if (config?.url === '/panel-api/v1/auth/ckm-handoff') {
+                return Promise.reject(error);
+            }
 
             try{
                 for (let [key, controller] of pendingRequests) {

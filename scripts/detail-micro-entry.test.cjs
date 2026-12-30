@@ -31,7 +31,7 @@ function microApp() {
 }
 
 function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
-  resource = microApp(), targets = {}, role = 'founder', panelGet, k8sGet, k8sPost, reactiveRoute = false, namespace = 'default' } = {}) {
+  resource = microApp(), targets = {}, role = 'founder', panelGet, k8sGet, k8sPost, k8sPut, reactiveRoute = false, namespace = 'default' } = {}) {
   const requests = [], starts = [], destroys = [], navigations = [], events = [], messages = [], licenseScopes = [];
   const auth = { role, token: 'test-panel-token' };
   const appStore = { topApps: [], hideMenu: false, menu: true, topMenu: false, device: 'desktop' };
@@ -57,6 +57,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
   };
   const k8sproxy = {
     post: k8sPost,
+    put: k8sPut,
     async get(url) {
       requests.push(url);
       if (k8sGet) {
@@ -124,8 +125,10 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
       exports,
       require(name) {
         if (imports[name]) return imports[name];
+        if (name === 'vue') return require('vue');
         if (name.endsWith('.vue')) return { __esModule: true, default: { name } };
         const local = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(filename), name);
+        if (name.endsWith('.mjs')) return load(local);
         if (fs.existsSync(`${local}.ts`)) return load(`${local}.ts`);
         if (fs.existsSync(`${local}.js`)) return load(`${local}.js`);
         throw new Error(`Unmocked import: ${name}`);
@@ -1821,35 +1824,89 @@ test('native tabs navigate between same-name workloads by namespace and link bac
 test('native app tabs retain creation and navigation without the former batch controls', () => {
   const template = parseSfc(detailSource).descriptor.template.content;
   const tabs = elements(template, node => node.tag === 'a-tabs' && node.loc.source.includes('appdetail-tabs'))[0];
-  assert.match(tabs.loc.source, /@add="createApp"/);
+  const buttons = elements(tabs.loc.source, node => node.tag === 'a-button');
+  assert.equal(buttons.length, 1);
+  assert.match(buttons[0].loc.source, /@click="createApp"/);
+  const canAdd = (group, permission) => renders(buttons[0], { $route: { params: { group } }, permission });
+  assert.equal(canAdd('team.shop', ['app/apps/add']), true);
+  assert.equal(canAdd('team.shop', ['app/apps/delete']), false);
+  assert.equal(canAdd('w7panel', ['app/apps/add']), false);
   assert.match(tabs.loc.source, /@tab-click="tabClick"/);
-  assert.doesNotMatch(tabs.loc.source, /<a-checkbox|#extra|<a-button/);
+  assert.doesNotMatch(tabs.loc.source, /<a-checkbox/);
   assert.doesNotMatch(detailSource, /operatingApps|selectedAppKeys|appOperationPending|checkDelete|confirmDeleteApps|toCopy/);
 });
 
-test('the application form binds new workloads explicitly and syncs ports through the workload', async () => {
-  const {load, requests} = harness({k8sPost: async (url, data) => {
-    assert.equal(url, '/apis/apps/v1/namespaces/team/deployments');
-    assert.equal(data.metadata.labels['w7panel.com/group-name'], 'shop.v2');
-    return {data:{metadata:{name:'actual-web'}}};
-  }});
-  const form = load(path.join(root, 'src/views/app/pages/form.vue')).default;
-  const ctx = {...form.data(), ...form.methods, namespaceActive:'team', $route:{params:{}}};
-  ctx.data = {
-    metadata:{labels:{}},
-    spec:{selector:{matchLabels:{}},template:{metadata:{labels:{}},spec:{containers:[{}]}}},
+async function applicationPage(load, params, data) {
+  const page = load(path.join(root, 'src/views/app/pages/form.vue')).default;
+  const form = load(path.join(root, 'src/components/app-form.vue')).default;
+  const ctx = { ...page.data(), ...page.methods, data, $route: { params }, $router: { push: route => route }, preview: { show: true } };
+  ctx.editorProps = page.computed.editorProps.call(ctx);
+  const editor = ctx.editor = {
+    ...form.data(), ...form.methods, ...ctx.editorProps,
+    $message: { success() {} }, $nextTick: fn => Promise.resolve().then(fn), $emit() {}, async getMirror() {},
+    $refs: { editor: {
+      validate: async () => true,
+      formToData: () => ({
+        containers: editor.data.spec.template.spec.containers, pluginData: {}, hostPorts: {},
+        volumes: [], initContainers: [], imagePullSecrets: [], volumeClaimTemplates: [],
+      }),
+    } },
   };
-  ctx.form.name = 'web';
-  assert.equal(ctx.formTodata().metadata.labels['w7panel.com/group-name'], 'team.web');
-  ctx.$route.params.group = 'shop.v2';
-  assert.equal(ctx.formTodata().metadata.labels['w7panel.com/group-name'], 'shop.v2');
-  ctx.$message = {success() {}};
-  ctx.$router = {push: route => route};
-  const route = await ctx.submit();
-  assert.equal(route.name, 'app-detail-detail');
-  assert.equal(route.params.group, 'shop.v2');
-  assert.equal(route.query.resourceNamespace, 'team');
-  assert.deepEqual(requests, ['/namespaces/team/workloads/deployments/actual-web/panel-service']);
+  await form.created.call(editor);
+  await new Promise(setImmediate);
+  ctx.yaml = () => page.computed.yamlData.call(ctx);
+  return ctx;
+}
+
+test('standalone and grouped application forms preview the selected group and sync ports using the saved name', async () => {
+  const posts = [];
+  const { load, requests } = harness({ namespace: 'team', k8sPost: async (url, data) => {
+    posts.push([url, data.metadata.name, data.metadata.labels['w7panel.com/group-name']]);
+    return { data: { metadata: { name: 'actual-web' } } };
+  } });
+  for (const group of [undefined, 'shop.v2']) {
+    const ctx = await applicationPage(load, { group });
+    assert.equal(ctx.editor.form.nameAfter, '');
+    Object.assign(ctx.editor.form, { name: 'web', nameBefore: 'web', title: 'Web' });
+    ctx.editor.form.kind = 'statefulsets';
+    const stateful = ctx.yaml();
+    assert.equal(stateful.kind, 'StatefulSet');
+    assert.equal(stateful.spec.serviceName, 'web-headless');
+    assert.equal(stateful.metadata.annotations['w7.cc/create-headless-svc'], undefined);
+    ctx.editor.form.kind = 'daemonsets';
+    assert.equal(ctx.yaml().kind, 'DaemonSet');
+    assert.equal(ctx.yaml().spec.replicas, undefined);
+    ctx.editor.form.kind = 'deployments';
+    assert.equal(ctx.yaml().metadata.labels['w7panel.com/group-name'], group || 'team.web');
+    const route = await ctx.submit();
+    assert.deepEqual(posts.pop(), ['/apis/apps/v1/namespaces/team/deployments', 'web', group || 'team.web']);
+    assert.deepEqual(structuredClone(route), group ? {
+      name: 'app-detail-detail', params: { group, kind: 'deployments', id: 'actual-web' }, query: { resourceNamespace: 'team' },
+    } : { name: 'app-apps' });
+    assert.equal(requests.pop(), '/namespaces/team/workloads/deployments/actual-web/panel-service');
+  }
+});
+
+test('detail form edits and redirects in the workload namespace, preserving other containers', async () => {
+  const params = { group: 'shop.v2', kind: 'statefulsets', id: 'web' };
+  const workload = {
+    kind: 'StatefulSet', metadata: { name: 'web', namespace: 'runtime', labels: { 'w7panel.com/group-name': params.group } },
+    spec: { template: { spec: { containers: [{ name: 'web' }, { name: 'worker' }] } } },
+  };
+  const api = '/apis/apps/v1/namespaces/runtime/statefulsets/web';
+  const { load, requests } = harness({ namespace: 'team', k8sGet: async () => ({ data: workload }), k8sPut: async (url, data) => {
+    assert.equal(url, api);
+    assert.equal(data.metadata.annotations['w7panel.com/title'], 'Edited');
+    assert.deepEqual(structuredClone(data.spec.template.spec.containers), workload.spec.template.spec.containers);
+    return { data };
+  } });
+  const ctx = await applicationPage(load, params, workload);
+  ctx.editor.form.title = 'Edited';
+  assert.equal(ctx.yaml().metadata.annotations['w7panel.com/title'], 'Edited');
+  assert.deepEqual(structuredClone(await ctx.submit()), {
+    name: 'app-detail-detail', params, query: { resourceNamespace: 'runtime' },
+  });
+  assert.deepEqual(requests, [api, api, '/namespaces/runtime/workloads/statefulsets/web/panel-service']);
 });
 
 test('only labeled MicroApps match a full group name, without a same-name GET', async () => {

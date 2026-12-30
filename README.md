@@ -156,7 +156,7 @@ bash compress-ui-test.sh all
 
 安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
-应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存、双向带宽和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘配额和实际用量使用 `rootfs-disk-size`，以 Mi/Gi 展示。应用概览在启动和调整规格前按 `sysrunc.io/rootfs-disk-volume` 合并共享卷，同卷取最大容量，未声明卷名时按副本累加。容器临时存储 `ephemeral-storage` 单独计算。配置了 Sysbox 系统目录时，后端按目录统计，前端不使用 PVC 容量或整卷读数补缺。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
+应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。计划任务浮层中的带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘配额和实际用量使用 `rootfs-disk-size`，以 Mi/Gi 展示。应用概览在启动和调整规格前按 `sysrunc.io/rootfs-disk-volume` 合并共享卷，同卷取最大容量，未声明卷名时按副本累加。容器临时存储 `ephemeral-storage` 单独计算。配置了 Sysbox 系统目录时，后端按目录统计，前端不使用 PVC 容量或整卷读数补缺。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
 
 应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。default 的同名安装记录没有分组回执时，必须核对 AppGroup 保存的来源 UID，避免编辑或启停其他应用。
 
@@ -164,7 +164,9 @@ bash compress-ui-test.sh all
 
 全选后停用也只修改支持该操作的工作负载。如果 Install 或 BootstrapInstall 已通过 `spec.enabled` 停用整个应用组，需要勾选组内全部应用，再点击同一个“启动”按钮。确认框会提示启动范围包含列表以外的资源。确认后通过 JSON Patch 启用安装声明，需要相应声明的修改权限。
 
-概览中上下行带宽的总额或实测值不同时分行显示，计划任务浮层按受限方向显示。单位统一为 Mbps。修改组带宽时同步更新 `egress-bandwidth` 和 `ingress-bandwidth`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
+资源概览中，未设限的 CPU、内存和副本数按节点可分配总量展示，系统盘按集群磁盘总量展示，无法读取时显示 `-`。带宽卡显示手动分配的有效限额，未分配时显示 0 Mbps，进度条上限固定为 2000 Mbps。上下行限额不同时，按“上行 / 下行 / 2000 Mbps”显示数值，在同一条进度条中依次显示蓝色上行和绿色下行。合计超过 2000 Mbps 时，两段按比例缩放至满格，数值保持原样。共用限额只计算一次。实时流量不影响带宽卡。参考总量只用于展示和计算进度。
+
+计划任务配额浮层按受限方向显示带宽，单位为 Mbps。修改组带宽时同步更新 `egress-bandwidth` 和 `ingress-bandwidth`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
 
 ## 应用安装脚本命名
 
@@ -228,6 +230,15 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 网关插件仅在 `addon.w7panel.com/plugin-support-rule` 为 `"true"` 时提供域名规则入口。切换全局状态只更新 `spec.defaultConfigDisable`。主面板和子面板升级时会自动迁移 `higress-system` 中的存量网关插件。
 
+### 创建和修改应用、任务
+
+应用和任务共用 `src/components/workload-form.vue`。入口通过 `api-group` 选择 `apps` 或 `batch`。应用可选无状态、有状态或守护进程，任务可选周期执行或单次执行。新建任务时可修改自动生成的标识。修改周期任务保留原标识，重新执行单次任务会创建新 Job 并保留旧记录。
+
+调用 `app-form` 或 `cronjob-drawer` 时可分别传入 `common-global` 和 `common-container` 数组。数组中的配置始终可见，其余配置通过各自的“高级设置”展开。传空数组可默认全部收起。
+
+- 全局设置支持 `volumes`、`resources`、`nodes` 和 `tolerations`。应用默认展示数据卷，任务还展示资源限制。
+- 应用容器默认展示 `name`、`image`、`imagePullSecrets`、`imagePullPolicy` 和 `volumeMounts`，任务容器默认展示 `name`、`env` 和 `command`。其他可选项见 `app-form-container.vue` 的 `settingGroups`。
+
 ### 计划任务的分组配置
 
 应用列表、网关插件和计划任务通过 `src/utils/appgroup.ts` 读取 `w7panel.com/core-app` 和 `w7panel.com/deny-delete` 标签。旧标签由升级脚本迁移。页面只读取面板标签，扩展数组不参与判断。任务来源读 `w7panel.com/job-source`，自定义脚本读 `addon.w7panel.com/custom-hook`。面板升级时迁移 AppGroup、MicroApp 和 WasmPlugin。系统应用标识与卸载保护独立判断。
@@ -258,7 +269,7 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 从应用列表打开手动创建或安装的 AppGroup，默认进入“资源概览”。概览展示组信息、资源额度和独立的资源列表。手动组跳过 Helm 发布记录查询。
 
-子应用详情将操作、基本信息和全局设置放在上方。下方的“安装配置”按当前工作负载匹配 Install 的 `spec.installOptions` 和制品库参数定义，竖排只读展示，敏感值默认遮罩。可切换到“数据卷与容器”。没有安装配置时直接显示数据卷和容器。任务组删除检查读取 `w7panel.com/uninstall-crds`。
+子应用详情的基本信息单列应用标识。全局设置和概览列表共用 Pod 资源限制弹窗，保存前重新读取工作负载并核对组配额。“安装配置”按当前工作负载匹配 Install 的 `spec.installOptions` 和制品库参数定义，域名与自动 SSL 同行展示，存储设备和资源参数分别合并展示，隐藏依赖安装标识，敏感值默认遮罩。可切换到“容器配置”。没有安装配置时直接显示数据卷和容器。任务组删除检查读取 `w7panel.com/uninstall-crds`。
 
 节点驱逐通过 `GET /k8s-proxy/api/v1/pods` 按 `spec.nodeName` 查询目标节点。页面优先读 `app.w7panel.com/deny-delete`，缺失时回退到 `w7.cc/deny-delete`，跳过受保护的 Pod。用户确认后按 UID 和资源版本删除。
 

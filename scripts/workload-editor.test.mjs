@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parse, compileScript } from 'vue/compiler-sfc';
+import { parse, compileScript, compileTemplate } from 'vue/compiler-sfc';
 import ts from 'typescript';
 import * as Vue from 'vue';
-import { Tabs, TabPane } from '@arco-design/web-vue';
+import { Radio, RadioGroup, Tabs, TabPane } from '@arco-design/web-vue';
+import * as workloadForm from '../src/utils/workload-form.mjs';
 import { applyTemplateAppEdit } from '../src/utils/template-app-edit.mjs';
 import { quantity } from '../src/utils/resource-quota.mjs';
 import {
@@ -159,19 +160,25 @@ test('a GPU runtime does not enable unrelated containers when only the init cont
     assert.equal(gpuForm(undefined, { runtimeClassName: 'nvidia' }).gpuEnabled, true);
 });
 
-function detailPage(file, imports) {
-    const { descriptor } = parse(readFileSync(new URL('../src/views/app/pages/' + file, import.meta.url), 'utf8'));
+function loadComponent(file, imports = {}) {
+    const { descriptor } = parse(readFileSync(new URL('../src/' + file, import.meta.url), 'utf8'));
     const { content } = compileScript(descriptor, { id: file, inlineTemplate: true });
     const code = ts.transpileModule(content, { compilerOptions: {
         module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
     } }).outputText;
     const exports = {};
     new Function('require', 'exports', code)(name => name === 'vue' ? Vue : imports[name] || {}, exports);
+    if (!descriptor.scriptSetup) {
+        const template = compileTemplate({ source: descriptor.template.content, filename: file, id: file,
+            compilerOptions: { mode: 'function' } });
+        assert.deepEqual(template.errors, []);
+        exports.default.render = new Function('Vue', template.code)(Vue);
+    }
     return exports.default;
 }
 
 // Mount the actual tab components in memory and exercise their click handlers.
-const node = (text = '') => ({ text, children: [] });
+const node = (text = '') => ({ text, children: [], style: {} });
 const renderer = Vue.createRenderer({
     createElement: () => node(), createText: node, createComment: () => node(),
     patchProp(el, prop, prev, value) { el[prop] = value; },
@@ -188,10 +195,104 @@ const textOf = el => el.text + el.children.map(textOf).join('');
 const nodes = el => [el, ...el.children.flatMap(nodes)];
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+// Exercise the two real editors together, with a single container and no cluster requests.
+const containerEditor = loadComponent('components/app-form-container.vue');
+containerEditor.created = function () { this.fl = [{ keyid: 'web', customName: 'web', name: 'web' }]; };
+containerEditor.components.AFormItem = attrs => Vue.h('div', { label: attrs.label });
+const empty = () => null;
+const editor = loadComponent('components/workload-form.vue', {
+    '@/utils/workload-form.mjs': workloadForm,
+    './app-form-container.vue': { default: containerEditor },
+    './app-form-volumes.vue': { default: () => Vue.h('div', { label: '数据卷' }) },
+    './cron-job.vue': { default: () => Vue.h('div', { label: '周期表达式' }) },
+    './workload-resources.vue': { default: empty },
+    './node/node-select.vue': { default: empty },
+    '@/views/config/sercet/imageform-drawer.vue': { default: empty },
+});
+
+function mountEditor(t, apiGroup, props = {}) {
+    const model = Vue.reactive({ kind: apiGroup === 'apps' ? 'deployments' : 'cronjobs' });
+    const root = node();
+    const app = renderer.createApp(editor, { apiGroup, model, settings: workloadForm.podSettings({}, apiGroup), ...props });
+    app.config.globalProperties.$popupContainer = 'body';
+    app.component('a-radio', Radio).component('a-radio-group', RadioGroup);
+    app.component('a-form', { methods: { clearValidate() {} }, render() { return Vue.h('form', this.$slots.default()); } });
+    const wrap = (attrs, { slots }) => Vue.h('div', attrs, slots.default?.());
+    app.component('a-tabs', wrap).component('a-tab-pane', wrap).component('a-button', wrap).component('a-form-item', wrap);
+    for (const tag of ['a-input', 'a-modal', 'a-select', 'a-option', 'a-checkbox', 'a-switch', 'a-tooltip',
+        'a-auto-complete', 'a-textarea', 'icon-up', 'icon-down', 'icon-plus', 'icon-close', 'icon-swap',
+        'icon-question-circle-fill', 'build-image-drawer', 'select-container', 'health-probe', 'workload-resources']) {
+        app.component(tag, empty);
+    }
+    app.mount(root);
+    t.after(() => app.unmount());
+    const visible = el => el.style.display !== 'none' && (!el.parent || visible(el.parent));
+    const controls = () => nodes(root).filter(visible);
+    return {
+        model, radios: controls().filter(el => el.type === 'radio'),
+        fields: () => controls().filter(el => el.label).map(el => el.label),
+        async toggle(index) {
+            const buttons = controls().filter(el => el.onClick && textOf(el) === '高级设置');
+            assert.equal(buttons.length, 2);
+            buttons[index].onClick();
+            await Vue.nextTick();
+        },
+    };
+}
+
+test('application and container advanced settings expand independently', async t => {
+    const { radios, fields, toggle } = mountEditor(t, 'apps');
+    const defaults = ['应用名称', '应用标识', '应用类型', '数据卷', '容器名称', '应用镜像', '镜像仓库', '镜像拉取策略', '挂载点'];
+    assert.deepEqual(fields(), defaults);
+    assert.deepEqual(radios.map(el => [el.value, textOf(el.parent)]), [
+        ['deployments', '无状态应用'], ['statefulsets', '有状态应用'], ['daemonsets', '守护进程应用'],
+    ]);
+    await toggle(0);
+    assert.deepEqual(fields(), [...defaults.slice(0, 4), '资源限制', '调度节点', '容忍度', ...defaults.slice(4)]);
+    await toggle(1);
+    assert.equal(fields().filter(label => label === '资源限制').length, 2);
+    await toggle(0);
+    assert.ok(!fields().includes('调度节点') && fields().includes('初始化容器'));
+    await toggle(1);
+    assert.deepEqual(fields(), defaults);
+});
+
+test('tasks keep command and environment visible and show a schedule only for CronJobs', async t => {
+    const { radios, fields, model } = mountEditor(t, 'batch', { commonGlobal: ['volumes', 'resources'] });
+    const defaults = ['任务名称', '任务标识', '执行方式', '周期表达式', '数据卷', '资源限制', '容器名称', '环境变量', '运行命令'];
+    assert.deepEqual(fields(), defaults);
+    assert.deepEqual(radios.map(el => [el.value, textOf(el.parent)]), [['cronjobs', '周期执行'], ['jobs', '单次执行']]);
+    radios[1].onChange({});
+    await Vue.nextTick();
+    assert.equal(model.kind, 'jobs');
+    assert.deepEqual(fields(), defaults.filter(label => label !== '周期表达式'));
+    radios[0].onChange({});
+    await Vue.nextTick();
+    assert.deepEqual(fields(), defaults);
+});
+
+test('caller-selected global and container fields move to the common section without duplicates', async t => {
+    const { fields, toggle } = mountEditor(t, 'apps', { commonGlobal: ['nodes'], commonContainer: ['env', 'command'] });
+    assert.deepEqual(fields(), ['应用名称', '应用标识', '应用类型', '调度节点', '环境变量', '运行命令']);
+    await toggle(0);
+    await toggle(1);
+    for (const label of ['调度节点', '数据卷', '环境变量', '运行命令', '应用镜像']) {
+        assert.equal(fields().filter(item => item === label).length, 1, label);
+    }
+});
+
+test('explicitly empty presets collapse both sections and editing locks the resource kind', async t => {
+    const { fields, radios, toggle } = mountEditor(t, 'batch', { id: 'backup', commonGlobal: [], commonContainer: [] });
+    assert.ok(radios.every(el => el.disabled));
+    assert.deepEqual(fields(), ['任务名称', '任务标识', '执行方式', '周期表达式']);
+    await toggle(1);
+    assert.ok(fields().includes('初始化容器') && !fields().includes('数据卷'));
+});
+
 function mountDetail(loadDetailInstallRows) {
-    const detail = detailPage('detail-env.vue', {
+    const detail = loadComponent('views/app/pages/detail-env.vue', {
         '@/utils/app-overview.mjs': { loadAppInstallation: async () => null, loadDetailInstallRows },
-        './config-value.vue': { default: detailPage('config-value.vue', { '@vueuse/core': { useClipboard: () => ({}) } }) },
+        './config-value.vue': { default: loadComponent('views/app/pages/config-value.vue', { '@vueuse/core': { useClipboard: () => ({}) } }) },
     });
     const data = Vue.shallowRef({ metadata: { name: 'web' } });
     const root = node();
@@ -216,23 +317,37 @@ test('workload configuration opens first, masks secrets on tab changes and leave
         { title: '密码', value: '••••••', readSecret: () => 'secret' },
     ]);
     await flush();
-    assert.match(text(), /安装配置数据卷与容器端口\s*6379密码\s*••••••$/);
+    assert.match(text(), /安装配置容器配置端口\s*6379密码\s*••••••$/);
     await click('显示密码 密码');
     assert.match(text(), /密码\s*secret/);
-    await click('数据卷与容器');
-    assert.equal(text(), '安装配置数据卷与容器Volumes + Containers');
+    await click('容器配置');
+    assert.equal(text(), '安装配置容器配置Volumes + Containers');
     await click('安装配置');
     assert.match(text(), /密码\s*••••••/);
+    app.unmount();
+});
+
+test('installation settings display inline SSL and grouped storage without exposing a secret', async () => {
+    const { app, text } = mountDetail(async () => [
+        {title:'域名',value:'demo.test',autoSSL:false},
+        {title:'接口域名',value:'api.test',autoSSL:true},
+        {title:'存储设备',parts:[{title:'存储类',value:'local'},{title:'容量',value:'20Gi'}]},
+        {title:'资源配置',parts:[{title:'密钥',value:'••••••',readSecret:()=>'secret'}]},
+    ]);
+    await flush();
+    assert.match(text(), /域名demo.test自动 SSL 关闭接口域名api.test自动 SSL 开启/);
+    assert.match(text(), /存储设备存储类local容量20Gi资源配置密钥••••••/);
+    assert.doesNotMatch(text(), /secret/);
     app.unmount();
 });
 
 test('refreshing resources keeps the selected tab, switching workloads opens installation settings', async () => {
     const { app, text, click, data } = mountDetail(async workload => [{ title: '服务名', value: workload.metadata.name }]);
     await flush();
-    await click('数据卷与容器');
+    await click('容器配置');
     data.value = { metadata: { name: 'web', resourceVersion: '2' } };
     await flush();
-    assert.equal(text(), '安装配置数据卷与容器Volumes + Containers');
+    assert.equal(text(), '安装配置容器配置Volumes + Containers');
     data.value = { metadata: { name: 'worker' } };
     await flush();
     assert.match(text(), /服务名\s*worker$/);
@@ -251,4 +366,28 @@ test('missing configuration renders resources directly and ignores stale respons
     await flush();
     assert.equal(text(), 'Volumes + Containers');
     app.unmount();
+});
+
+test('identifiers leave room for the CronJob suffix and reject invalid names', () => {
+    const { validIdentifier } = workloadForm;
+    assert.equal(validIdentifier('a'.repeat(52), 'cronjobs'), true);
+    assert.equal(validIdentifier('a'.repeat(53), 'cronjobs'), false);
+    for (const kind of ['jobs', 'deployments', 'daemonsets', 'statefulsets']) {
+        assert.equal(validIdentifier('a'.repeat(63), kind), true);
+        assert.equal(validIdentifier('a'.repeat(64), kind), false);
+        for (const bad of ['', 'root-', '01', '中文', 'A_', 'a:b']) assert.equal(validIdentifier(bad, kind), false);
+    }
+});
+
+test('shared validation checks ordinary containers, init mounts and persistent volume templates', () => {
+    const { workloadReferenceError } = workloadForm;
+    const spec = { containers: [], initContainers: [{ name: 'setup', volumeMounts: [{ name: 'cache' }] }] };
+    const workload = { template: { spec } };
+    assert.match(workloadReferenceError(workload), /普通容器/);
+    spec.containers.push({ name: 'web' });
+    assert.match(workloadReferenceError(workload), /setup.*cache/);
+    workload.volumeClaimTemplates = [{ metadata: { name: 'cache' } }];
+    assert.equal(workloadReferenceError(workload), '');
+    spec.containers[0].name = 'setup';
+    assert.match(workloadReferenceError(workload), /容器名称重复/);
 });

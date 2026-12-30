@@ -135,6 +135,7 @@ src/api/*
 !src/utils/installed-module.mjs
 !src/utils/app-install-params.ts
 !src/views/app/pages/workload-config.vue
+!src/views/app/pages/pod-resource-modal.vue
 !src/views/app/pages/config-value.vue
 !scripts/app-overview.test.mjs
 !scripts/store-install-capture.test.cjs
@@ -148,3 +149,9 @@ src/api/*
 !src/utils/workload-resources.mjs
 !src/utils/workload-scheduling.mjs
 !scripts/workload-editor.test.mjs
+
+!src/utils/pod-runtime.mjs
+!scripts/pod-runtime.test.mjs
+
+!src/components/workload-form.vue
+!src/utils/workload-form.mjs

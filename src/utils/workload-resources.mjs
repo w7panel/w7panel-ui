@@ -14,7 +14,9 @@ const storage = { key: 'disk', label: '系统盘', placeholder: '系统盘大小
 
 export function resourceRows(form) {
     if (!form.pod) return compute;
-    return form.hasDisk ? [...compute, bandwidth, storage] : [...compute, bandwidth];
+    const rows = form.customBandwidth ? [...compute] : [...compute, bandwidth];
+    if (form.hasDisk) rows.push(storage);
+    return rows;
 }
 
 export function resourceUnitLabel(unit) {
@@ -48,10 +50,12 @@ function readRow(form, row, raw) {
     if (present.length === 2 && quantity(present[0]) !== quantity(present[1])) form.merged = false;
 }
 
-export function resourceForm(resources, annotations) {
+export function resourceForm(resources, annotations, customBandwidth = false) {
     const form = { merged: true, pod: annotations !== undefined, hasDisk: !!annotations?.[disk] };
     for (const row of compute) readRow(form, row, [resources?.requests?.[row.key], resources?.limits?.[row.key]]);
-    if (form.pod) readRow(form, bandwidth, [annotations[upload], annotations[download]]);
+    // 任务按分组配额单独编辑带宽，隐藏的方向不参与合并与回写。
+    if (customBandwidth) form.customBandwidth = true;
+    if (form.pod && !customBandwidth) readRow(form, bandwidth, [annotations[upload], annotations[download]]);
     if (form.hasDisk) readRow(form, storage, [annotations[disk]]);
     return form;
 }
@@ -113,8 +117,10 @@ export function applyPodResources(template, form) {
         const target = template.spec.resources?.[kind];
         if (!target) continue;
         for (const { key } of compute) {
-            if (key in resources[kind]) target[key] = resources[kind][key];
-            else delete target[key];
+            // 回显混用不同单位的请求和上限时，保留未修改的原始数量字符串。
+            const value = resources[kind][key];
+            if (value === undefined) delete target[key];
+            else if (target[key] == null || quantity(target[key]) !== quantity(value)) target[key] = value;
         }
     }
     if (form.up || form.down) {

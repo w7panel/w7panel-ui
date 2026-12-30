@@ -13,13 +13,23 @@
                             </a-popover>
                         </dt>
                         <dd>
-                            <config-value v-if="row.readSecret" :field="row" inline />
-                            <template v-else>{{ row.value || '-' }}</template>
+                            <div v-for="(part, i) in row.parts || [row]" :key="i" class="install-value">
+                                <template v-if="row.parts">
+                                    <span class="part-label">{{ part.title }}</span>
+                                    <a-popover v-if="part.description">
+                                        <icon-question-circle class="help-icon cursor c-66" />
+                                        <template #content>{{ part.description }}</template>
+                                    </a-popover>
+                                </template>
+                                <config-value v-if="part.readSecret" :field="part" inline />
+                                <span v-else>{{ part.value || '-' }}</span>
+                            </div>
+                            <span v-if="row.autoSSL != null" class="ssl-status">自动 SSL {{ row.autoSSL ? '开启' : '关闭' }}</span>
                         </dd>
                     </template>
                 </dl>
             </a-tab-pane>
-            <a-tab-pane key="resources" title="数据卷与容器">
+            <a-tab-pane key="resources" title="容器配置">
                 <slot />
             </a-tab-pane>
         </a-tabs>
@@ -74,5 +84,8 @@ watch([() => props.data, () => props.group], async ([app, group], [previous], on
 }
 .install-info dt { display: flex; align-items: center; gap: 4px; color: var(--color-text-2); }
 .help-icon { flex: none; }
-.install-info dd { margin: 0; white-space: pre-wrap; }
+.install-info dd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin: 0; }
+.install-value { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: pre-wrap; }
+.part-label, .ssl-status { color: var(--color-text-2); }
+.ssl-status { white-space: nowrap; }
 </style>

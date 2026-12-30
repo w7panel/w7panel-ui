@@ -15,6 +15,27 @@ const route = useRoute();
 const router = useRouter();
 
 onMounted(async () => {
+  const ckmHandoff = route.path === '/login/ckm/callback';
+  if (ckmHandoff) {
+    const ticket = new URLSearchParams(window.location.hash.slice(1)).get('ticket') || '';
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+    if (!ticket) {
+      loginError.value = '登录凭据缺失，请从 CKM 的“登录面板”入口重试';
+      return;
+    }
+    try {
+      const response = await panelApi.post('/auth/ckm-handoff', { ticket }, { noTokenRequired: true });
+      const data = response.data?.data || response.data || {};
+      if (!data.token) throw new Error('子面板未返回登录凭据');
+      setToken(data.token);
+      if (data.refreshToken) setRefreshToken(data.refreshToken);
+      const { data: k3kInfo = {} } = await useK3kinfo().catch(() => ({ data: {} }));
+      await router.replace({ path: k3kInfo?.['w7.cc/role'] === 'normal' ? '/appgroup/w7panel-ckm-root/micro' : '/cluster/panel' });
+    } catch (err: any) {
+      loginError.value = err?.response?.data?.error || err?.message || '登录失败，请从 CKM 重试';
+    }
+    return;
+  }
   const error = String(route.query.error || '');
   const errorDescription = String(route.query.error_description || error);
   if (error) {

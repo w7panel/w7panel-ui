@@ -4,10 +4,8 @@
         <a-form :model="form" label-suffix="" auto-label-width label-align="left" class="overview">
             <div>
                 <div class="form-title">基本信息</div>
-                <a-form-item label="应用名称">
-                    {{ form.title || form.name }}
-                    <span v-if="form.title" class="c-99">（标识：{{ form.name }}）</span>
-                </a-form-item>
+                <a-form-item label="应用名称">{{ form.title || form.name }}</a-form-item>
+                <a-form-item label="应用标识">{{ form.name }}</a-form-item>
                 <a-form-item label="内网域名">
                     <span>{{localDomain}}</span>
                     <span class="c-blue cursor ml-10 nowrap" @click="onekeyCopy(localDomain)">复制</span>
@@ -25,8 +23,12 @@
             <div>
                 <div class="form-title">全局设置</div>
                 <a-form-item label="资源限制">
-                    <div class="resource-summary">
-                        <span v-for="item in podResources" :key="item.label">{{ item.label }} {{ item.text }}</span>
+                    <div class="resource-summary pod-summary">
+                        <span v-for="(item, index) in podResources" :key="item.label">
+                            {{ item.label }} {{ item.text }}
+                            <a-link v-if="index === podResources.length-1 && canEdit && group && data" class="ml-10"
+                                aria-label="修改资源限制" @click="editPod=data">修改</a-link>
+                        </span>
                     </div>
                 </a-form-item>
                 <a-form-item v-if="$route.params.kind!='daemonsets'" label="实例副本数">
@@ -44,6 +46,9 @@
             </div>
         </a-form>
     </section>
+
+    <pod-resource-modal v-if="editPod && canEdit && group" :app="editPod" :group="group"
+        @close="editPod=null" @saved="$emit('refresh')" />
 
     <detail-env :data="data" :group="group" :can-edit="canEdit" class="detail-section">
         <a-form :model="form" label-suffix="" auto-label-width label-align="left" class="detail-resources">
@@ -438,6 +443,7 @@
 <script>
 import { k8sproxy } from '@/utils/api';
 import DetailEnv from './detail-env.vue';
+import PodResourceModal from './pod-resource-modal.vue';
 import NodeSelect from '@/components/node/node-select.vue';
 import { schedulingSummary, schedulingPatch, toleratesCordon } from '@/utils/workload-scheduling.mjs';
 import { gpuForm, resourceForm, resourceSummary } from '@/utils/workload-resources.mjs';
@@ -458,6 +464,7 @@ export default {
             // data: {},
             configmap: [],
             scheduleDraft: null,
+            editPod: null,
             savingSchedule: false,
             form: {
                 update: {},
@@ -524,11 +531,13 @@ export default {
     },
     components: {
         DetailEnv,
+        PodResourceModal,
         NodeSelect,
         appFormVolumes,
     },
     watch:{
         data(v,ov){
+            this.editPod = null;
             this.getData();
             this.getPodList();
         },
@@ -1222,7 +1231,8 @@ export default {
 .overview :deep(.arco-form-item){margin-bottom:12px;}
 .overview :deep(.arco-form-item:last-child){margin-bottom:0;}
 .detail-resources :deep(.arco-form-item-content){overflow-x:auto;}
-.resource-summary{display:flex;flex-wrap:wrap;gap:6px 24px;}
+.resource-summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 24px;}
+.pod-summary{column-gap:16px;}
 .scheduling-summary{overflow-wrap:anywhere;min-width:0;}
 .form-title{margin-bottom:16px;font-size:16px;font-weight:500;}
 .back{ height:50px; padding:0 20px; line-height:50px; background:#fff; box-shadow:0 0 10px rgba(0,0,0,0.1); }

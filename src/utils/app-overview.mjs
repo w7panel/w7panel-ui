@@ -1,9 +1,10 @@
 import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity, rootfsDisk } from './resource-quota.mjs';
 import { applyPodResources, resourceError } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
-import { resourceParamError, resourceParamValue } from './app-install-resources.ts';
+import { isResourceParam, resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
-import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName } from './appgroup.ts';
+import { GROUP_NAMESPACE_LABEL, appGroupRuntimeStatus, getAppGroupApi, clusterGroupName, getSchedulingGroup } from './appgroup.ts';
+import { RESOURCE_GROUP_LABEL } from './w7panel-resource.ts';
 
 export { quantity };
 
@@ -14,6 +15,7 @@ const gpu = 'nvidia.com/gpu';
 const ingress = 'ingress-bandwidth';
 const egress = 'egress-bandwidth';
 const diskVolume = app => app.spec.template.metadata?.annotations?.['sysrunc.io/rootfs-disk-volume'];
+const bandwidthScale = 2000e6; // 资源概览以 2000 Mbps 为满刻度，Kubernetes 带宽单位为 bit/s。
 const names = { cpu: 'CPU', memory: '内存', [gpu]: 'GPU', [ingress]: '带宽',
     [egress]: '带宽', pods: '副本', [rootfsDisk]: '系统盘' };
 const desiredKey = 'w7panel.com/desired-replicas';
@@ -37,8 +39,18 @@ export function formatResource(key, value) {
     return text + ' ' + unit;
 }
 
+const withBinaryUnits = text => text.replace(/([GM])B$/, '$1i');
+
 export function formatQuotaValue(key, value) {
-    return formatResource(key, value).replace(/([GM])B$/, '$1i');
+    return withBinaryUnits(formatResource(key, value));
+}
+
+const overviewNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false });
+
+export function formatOverviewQuota(key, value) {
+    if (!Number.isFinite(value)) return '-';
+    const [unit, factor] = displayUnit(key, value);
+    return overviewNumber.format(value / factor) + ' ' + withBinaryUnits(unit);
 }
 
 export function collectResources(manifest, group, services, namespace, microApps = []) {
@@ -114,6 +126,22 @@ export function workloadRow(row, app, group, namespace) {
     return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended };
 }
 
+export function readGroupWorkloads(client, records, appGroup, namespace, groupName, signal) {
+    return Promise.all(records.map(async row => {
+        if (!row.isApp) return row;
+        try {
+            const { data } = await client.get(row.path, { noAlert: true, signal });
+            const ownerNamespace = data.metadata.annotations?.['meta.helm.sh/release-namespace'];
+            const owner = getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind)
+                || data.metadata.labels?.[RESOURCE_GROUP_LABEL];
+            if ((!ownerNamespace || ownerNamespace === namespace) && (!owner || owner === groupName)) {
+                return workloadRow(row, data, appGroup, namespace);
+            }
+        } catch { /* Keep unreadable workloads visible, but unavailable for editing. */ }
+        return { ...row, app: null, status: workloadStatus(row, appGroup, namespace) };
+    }));
+}
+
 // AppGroup is authoritative for effective quotas, including while Install changes are pending.
 function configuredLimits(group) {
     const limits = group?.spec?.scheduling?.resourceLimits;
@@ -172,19 +200,63 @@ export function observeGroupUsage(panel, namespace, name, update, repeat = false
     };
 }
 
-// 实际用量与准入校验使用的分配量分开，未上报时不将分配量当作实测值。
-export function quotaUsage(group, summary = quotaSummary(group), measured = {}) {
+// 仅为未设限的卡片读取集群容量，不将参考值写入应用组或用于准入校验。
+export async function loadClusterTotals(panel, client, summary, signal) {
+    const needed = key => summary.some(row => row.key === key && row.total == null);
+    const totals = {};
+    const get = async (api, path) => {
+        try { return (await api.get(path, { noAlert: true, signal }))?.data; }
+        catch { return null; }
+    };
+    const assign = (key, value) => {
+        if (needed(key) && Number.isFinite(value) && value > 0) totals[key] = value;
+    };
+    async function compute() {
+        if (['cpu', 'memory', 'pods'].some(needed)) {
+            const nodes = (await get(client, '/api/v1/nodes'))?.items;
+            for (const key of ['cpu', 'memory', 'pods']) {
+                const values = nodes?.map(node => node.status?.allocatable?.[key]);
+                if (values?.length && values.every(value => value != null)) {
+                    assign(key, values.reduce((sum, value) => sum + quantity(value), 0));
+                }
+            }
+        }
+        if (!signal?.aborted && ['cpu', 'memory'].some(key => needed(key) && !totals[key])) {
+            const metrics = await get(panel, '/metrics/usage/normal');
+            assign('cpu', metrics?.cpu?.total / 1000);
+            assign('memory', Number(metrics?.memory?.total));
+        }
+    }
+    async function disk() {
+        if (needed(rootfsDisk)) assign(rootfsDisk, Number((await get(panel, '/metrics/usage/disk'))?.disk?.total));
+    }
+    await Promise.all([compute(), disk()]);
+    return totals;
+}
+
+// 带宽展示手动分配的额度，其他资源沿用实测用量。
+export function quotaUsage(group, summary = quotaSummary(group), measured = {}, cluster = {}) {
     const resources = group?.status?.scheduling?.resources;
-    const used = key => measured[key] ?? (key === 'pods' ? resources?.allocated?.pods : undefined);
-    const split = !summary.some(row => row.key === ingress) && (quantity(used(egress)) !== quantity(used(ingress))
-        || (used(egress) == null) !== (used(ingress) == null));
-    const rows = summary.flatMap(row => split && row.key === egress
-        ? [{ ...row, name: '上行带宽' }, { ...row, key: ingress, name: '下行带宽' }] : [row]);
-    return rows.map(row => {
-        const value = used(row.key);
-        const amount = value == null ? NaN : quantity(value);
-        const ratio = row.total > 0 && Number.isFinite(amount) ? amount / row.total : null;
-        return { ...row, used: amount, ratio };
+    const down = summary.find(row => row.key === ingress);
+    function measuredAmount(key) {
+        const value = measured[key] ?? (key === 'pods' ? resources?.allocated?.pods : undefined);
+        return value == null ? NaN : quantity(value);
+    }
+    function reading(row) {
+        const bandwidth = isBandwidth(row.key);
+        const total = bandwidth ? bandwidthScale : row.total ?? cluster[row.key] ?? null;
+        const amount = bandwidth ? row.total ?? (group ? 0 : NaN) : measuredAmount(row.key);
+        const ratio = total > 0 && Number.isFinite(amount) ? amount / total : null;
+        const [number, unit] = formatOverviewQuota(row.key, amount).split(' ');
+        return { ...row, used: amount, total, ratio, number, unit };
+    }
+    return summary.filter(row => row.key !== ingress).map(row => {
+        if (row.key === egress && down) {
+            const directions = [reading(row), reading(down)];
+            const used = directions.reduce((sum, line) => sum + (line.ratio > 0 ? line.used : 0), 0);
+            return { key: egress, name: '带宽', total: bandwidthScale, used, ratio: used / bandwidthScale, directions };
+        }
+        return reading(row);
     });
 }
 
@@ -246,6 +318,29 @@ export function podResourcePatch(row, form, quotas) {
         if (after > quota.total + 1e-9) throw new Error(quota.name + '将超出配额');
     }
     return { spec: { template } };
+}
+
+// 详情页没有概览的工作负载快照，保存时按当前组的成员重新核对配额和目标身份。
+export async function savePodResources(client, group, app, form, apps, signal) {
+    const stale = new Error('应用组配额或工作负载已变化，请刷新后重试');
+    const { name, uid } = group.metadata;
+    const { data } = await client.get(getAppGroupApi(name), { noAlert: true, signal });
+    const namespace = groupNamespace(group);
+    if (!uid || data?.metadata?.uid !== uid || data.metadata.deletionTimestamp || groupNamespace(data) !== namespace) throw stale;
+    const members = collectResources([], data, [], namespace);
+    // 概览还可能包含 Helm 清单中尚未同步到 runtime 的应用。
+    const records = new Map((apps || []).filter(row => !row.member).map(row => [row.id, row]));
+    for (const member of members) records.set(member.id, member);
+    const latest = await readGroupWorkloads(client, [...records.values()], data, namespace, name, signal);
+    const row = latest.find(item => item.kind === app.kind && item.name === app.metadata.name
+        && item.namespace === app.metadata.namespace);
+    const current = row?.app?.metadata;
+    if (!current || current.uid !== app.metadata.uid || current.generation !== app.metadata.generation || current.deletionTimestamp) throw stale;
+    const patch = podResourcePatch(row, form, quotaRows(data, latest));
+    if (!patch || signal?.aborted) return false;
+    const response = await patchWorkload(client, { ...row, app }, patch);
+    if (!response?.data) throw new Error('未收到资源限制保存结果，请刷新后核对');
+    return true;
 }
 
 export function groupQuotaForm(group, kind) {
@@ -580,18 +675,23 @@ function installedParams(option, params) {
     }
     const fields = [];
     const domains = Array.isArray(option.domainGroups) ? option.domainGroups.filter(binding => binding?.host && binding.param) : [];
+    const domainKeys = ['DOMAIN_HOST', 'DOMAIN_URL', 'DOMAIN_SSL_URL'];
+    const domainParams = params.filter(p => !p.module_name && /^%DOMAIN_(HOST|URL|SSL_URL)%$/.test(p.values_text));
     if (domains.length) {
-        // The installer can also save both URL variants for the same domain.
-        values.delete('DOMAIN_URL');
-        values.delete('DOMAIN_SSL_URL');
+        // The installer may save both the binding and its derived host/URL parameters.
+        for (const key of domainKeys) {
+            if (!definitions.get(key)?.module_name) values.delete(key);
+        }
+        for (const param of domainParams) values.delete(param.name);
     }
     for (const binding of domains) {
         const key = binding.param === 'default' ? 'DOMAIN_URL' : binding.param;
-        const definition = definitions.get(key);
-        const title = definition?.title || (binding.param === 'default' ? '域名' : key);
-        values.delete(key);
-        fields.push({ ...definition, name: key, title, value: binding.host,
-            domainSSL: binding.autoSSL, multipleDomains: domains.length > 1 });
+        const definition = definitions.get(binding.param) || definitions.get(key)
+            || (binding.param === 'default' ? domainParams[0] : undefined);
+        const label = definition?.title || key;
+        const title = label === 'default' || domainKeys.includes(label) ? '域名' : label;
+        values.delete(binding.param);
+        fields.push({ ...definition, name: definition?.name || key, title, value: binding.host, domainSSL: binding.autoSSL });
     }
     if (option.ingressHost && !domains.length && !values.has('DOMAIN_URL')) {
         values.set('DOMAIN_URL', option.ingressHost);
@@ -617,7 +717,7 @@ function installFields(app, option, params = []) {
     const installed = installedParams(option, params);
     const env = app.spec?.template?.spec?.containers?.[0]?.env || [];
     const fields = installed.length ? installed : params;
-    return fields.filter(param => !param.hidden).map(param => {
+    return fields.filter(param => !param.hidden && !param.name.endsWith('_RELEASE_NAME')).map(param => {
         const { name } = param;
         const source = env.find(item => item.name === name);
         const sensitive = param.password || param.type === 'password' || secretName.test(name);
@@ -651,13 +751,25 @@ function displayInstallRow({ param, raw, sensitive, reference }, separateUnit) {
 }
 
 function displayInstallRows(fields, separateUnit) {
-    return fields.flatMap(field => {
+    const rows = [];
+    const storage = { title: '存储设备', parts: [] };
+    const resources = { title: '资源配置', parts: [] };
+    const storageLabels = { '%STORAGE_CLASS_NAME%': '存储类', '%STORAGE_SIZE%': '容量', '%STORAGE_RW_MODE%': '读写模式' };
+    for (const field of fields) {
+        const { param } = field;
         const row = displayInstallRow(field, separateUnit);
-        const { domainSSL, multipleDomains } = field.param;
-        if (domainSSL == null) return [row];
-        const title = multipleDomains ? row.title + ' 自动 SSL' : '自动 SSL';
-        return [row, displayInstallRow({ param: { title }, raw: domainSSL ? '开启' : '关闭' }, separateUnit)];
-    });
+        if (param.domainSSL != null) row.autoSSL = String(param.domainSSL) === 'true';
+        const storageLabel = storageLabels[storageTemplate(param, param.name)];
+        const group = storageLabel ? storage : isResourceParam(param) ? resources : null;
+        if (!group) {
+            rows.push(row);
+            continue;
+        }
+        if (storageLabel && row.title === param.name) row.title = storageLabel;
+        if (!group.parts.length) rows.push(group);
+        group.parts.push(row);
+    }
+    return rows;
 }
 
 // Share lookups within this page load only. A different release can bind the same module elsewhere.

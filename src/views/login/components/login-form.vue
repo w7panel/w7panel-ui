@@ -108,7 +108,7 @@ const canInitUser = reactive({
     configLoaded: false, // 配置是否已加载
 });
 const redirectPanelLogin = () => {
-    if(panelLogin && canInitUser.oidcEnabled && (!getToken() || invalidToken)) oidcLogin();
+    if(panelLogin) errorMessage.value = '请从 CKM 的“登录面板”入口打开子面板';
 };
 if(getToken()){
     panelApi.get('/k3k/info',{noAlert:true, timeout: LOGIN_REQUEST_TIMEOUT}).then(res=>{

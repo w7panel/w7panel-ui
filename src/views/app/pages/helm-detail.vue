@@ -28,12 +28,31 @@
                 </header>
                 <div class="quota-grid">
                     <div class="quota-item" v-for="item in usage" :key="item.key">
-                        <span>{{ item.key === 'pods' ? '副本数' : item.name }}</span>
-                        <div class="amount">
-                            <strong>{{ displayQuota(item.key, item.used) }}</strong>
-                            / {{ !appGroup ? '-' : item.total == null ? '不限制' : displayQuota(item.key, item.total) }}
+                        <div class="quota-title">
+                            <span>{{ item.key === 'pods' ? '副本数' : item.name }}</span>
+                            <div v-if="item.directions" class="legend">
+                                <span v-for="line in item.directions" :key="line.key" :class="line.key">
+                                    {{ line.key === 'egress-bandwidth' ? '上行' : '下行' }}
+                                </span>
+                            </div>
                         </div>
-                        <a-progress :show-text="false" :percent="Math.min(1, Math.max(0, item.ratio || 0))"
+                        <div class="amount">
+                            <template v-if="item.directions">
+                                <strong class="egress-bandwidth">{{ item.directions[0].number }}</strong>
+                                <span>/</span>
+                                <strong class="ingress-bandwidth">{{ item.directions[1].number }}</strong>
+                            </template>
+                            <span v-else class="used"><strong>{{ item.number }}</strong> {{ item.key === 'egress-bandwidth' ? '' : item.unit }}</span>
+                            <span class="total">/ {{ displayQuota(item.key, item.total) }}</span>
+                        </div>
+                        <div v-if="item.directions" class="bandwidth-meter" role="progressbar" :aria-label="item.name"
+                            :aria-valuenow="Math.min(100, item.ratio * 100)"
+                            :aria-valuetext="`上行 ${item.directions[0].number} Mbps，下行 ${item.directions[1].number} Mbps，满刻度 ${displayQuota(item.key, item.total)}`">
+                            <span v-for="line in item.directions" :key="line.key" :class="line.key"
+                                :style="{ width: Math.max(0, line.ratio || 0) * 100 + '%' }"></span>
+                        </div>
+                        <a-progress v-else :aria-label="item.name" :show-text="false"
+                            :percent="Math.min(1, Math.max(0, item.ratio || 0))"
                             :status="item.ratio >= 1 ? 'danger' : item.ratio >= 0.8 ? 'warning' : 'normal'" />
                     </div>
                 </div>
@@ -53,7 +72,7 @@
                     <span v-if="editable && lifecycle?.enabled === false && selectedApps.length < apps.length" class="muted">需勾选组内全部应用才能启动</span>
                     <span v-else-if="selectedKeys.length" class="muted">已选 {{ selectedKeys.length }} 项</span>
                     <a-button v-if="canCopy" :disabled="!canBatch('copy')" @click="confirmBatch('copy')"><template #icon><icon-copy /></template>复制</a-button>
-                    <a-button v-if="canDelete" status="danger" :disabled="!canBatch('delete')" @click="confirmBatch('delete')"><template #icon><icon-delete /></template>删除</a-button>
+                    <a-button v-if="canDelete" :status="deleteEnabled ? 'danger' : 'normal'" :disabled="!deleteEnabled" @click="confirmBatch('delete')"><template #icon><icon-delete /></template>删除</a-button>
                     <template v-if="editable">
                         <a-button :type="canBatch('restart') ? 'primary' : 'secondary'" :disabled="!canBatch('restart')"
                             title="重启所选应用" @click="confirmBatch('restart')">
@@ -75,15 +94,12 @@
                 <template #columns>
                     <a-table-column title="资源名称">
                         <template #cell="{record}">
-                            <button v-if="record.isApp" class="resource-name" @click="navigate(record,'detail')">{{ record.name }}</button>
+                            <div v-if="record.isApp" class="resource-title">
+                                <button class="resource-name" @click="navigate(record,'detail')">{{ record.name }}</button>
+                                <a-badge :status="statusColor(record.status)" :text="record.status || '未知'" />
+                            </div>
                             <span v-else>{{ record.name }}</span>
                             <small>{{ workloadKinds[record.kind] || record.kind }}{{record.namespace !== namespace ? ' · ' + record.namespace : ''}}</small>
-                        </template>
-                    </a-table-column>
-                    <a-table-column title="状态" :width="108">
-                        <template #cell="{record}">
-                            <a-badge v-if="record.isApp" :status="statusColor(record.status)" :text="record.status || '未知'" />
-                            <span v-else>—</span>
                         </template>
                     </a-table-column>
                     <a-table-column title="就绪" :width="84">
@@ -115,15 +131,8 @@
             </a-table>
         </section>
         <resource-quota-modal v-if="editQuota && canEditQuota" :edit="editQuota" :save="saveQuota" @cancel="editQuota=null" />
-        <a-modal v-if="editPod" visible :title="editPod.row.name + ' · Pod 资源限制'" width="min(680px, 96vw)"
-            :mask-closable="false" :closable="!editPod.saving" :esc-to-close="!editPod.saving"
-            :cancel-button-props="{disabled: editPod.saving}" :ok-loading="editPod.saving"
-            :on-before-ok="savePod" @cancel="editPod=null">
-            <a-spin :loading="editPod.saving" style="width:100%">
-                <workload-resources :form="editPod.form" />
-            </a-spin>
-            <a-alert v-if="editPod.error" type="error" class="mt-10">{{ editPod.error }}</a-alert>
-        </a-modal>
+        <pod-resource-modal v-if="editPod && editable && appGroup" :app="editPod" :group="appGroup" :apps="apps"
+            @close="editPod=null" @saved="load()" />
         <a-modal v-if="editInfo" visible title="编辑应用名称" :on-before-ok="saveInfo" @cancel="editInfo=null"
             :ok-button-props="{disabled: !editInfo.title.trim() || editInfo.title.trim() === info.应用名称}">
             <a-form :model="editInfo" auto-label-width>
@@ -144,26 +153,25 @@ import { panelApi, k8sproxy } from '@/utils/api';
 import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
-import WorkloadResources from '@/components/workload-resources.vue';
-import { resourceForm } from '@/utils/workload-resources.mjs';
+import PodResourceModal from './pod-resource-modal.vue';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
-import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
-import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, quotaAfterStart,
-    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, quotaUsage, workloadLimitsText, podResourcePatch, copyWorkload,
+import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
+import { collectResources, readGroupWorkloads, workloadKinds, quotaSummary, quotaRows, quantity, formatOverviewQuota, quotaAfterStart,
+    groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, loadClusterTotals, quotaUsage, workloadLimitsText, copyWorkload,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
 export default {
     props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
     components: {
-        yamlDrawer, ResourceQuotaModal, WorkloadResources,
+        yamlDrawer, ResourceQuotaModal, PodResourceModal,
         SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
     },
     data() {
         const permissions = getPermission() || [];
         return {
-            liveUsage: {}, stopUsage: null, resources: [], keyword: '', filter: 'apps', workloadKinds,
+            liveUsage: {}, clusterTotals: {}, stopUsage: null, resources: [], keyword: '', filter: 'apps', workloadKinds,
             loading: false, batching: false, warning: '', request: 0, apis: {},
             selectedKeys: [], appGroup: null, lifecycle: null, editInfo: null, editPod: null, tool: null, yamlData: null,
             failedIcon: '', editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
@@ -201,12 +209,13 @@ export default {
             return this.editable || this.canCopy || this.canDelete ? { type: 'checkbox', showCheckedAll: true, width: 48 } : undefined;
         },
         mainWorkload() { return filterAppGroupWorkloadItems(this.appGroup?.status?.runtime?.items || [])[0]; },
+        deleteEnabled() { return this.canBatch('delete'); },
         showStart() { return this.lifecycle?.enabled === false || this.canBatch('start'); },
         selectedApps() {
             const keys = new Set(this.selectedKeys);
             return this.filtered.filter(row => !row.disabled && keys.has(row.id));
         },
-        usage() { return quotaUsage(this.appGroup, this.quotaSummary, this.liveUsage); },
+        usage() { return quotaUsage(this.appGroup, this.quotaSummary, this.liveUsage, this.clusterTotals); },
         canEditQuota() { return this.isFounder && !!this.editable && !!this.appGroup && !!this.lifecycle; },
         quotaChanges() {
             return this.editQuota ? groupQuotaChanges(this.editQuota.form, this.editQuota.record.kind) : {};
@@ -239,6 +248,14 @@ export default {
         },
     },
     watch: {
+        async appGroup(group, previous, onCleanup) {
+            if (!group || group.metadata.uid !== previous?.metadata.uid) this.clusterTotals = {};
+            if (!group) return;
+            const controller = new AbortController();
+            onCleanup(() => controller.abort());
+            const totals = await loadClusterTotals(panelApi, k8sproxy, this.quotaSummary, controller.signal);
+            if (!controller.signal.aborted) this.clusterTotals = totals;
+        },
         keyword() { this.selectedKeys = []; },
         filter() { this.selectedKeys = []; },
         groupPath: { immediate: true, handler() {
@@ -276,7 +293,7 @@ export default {
             const { namespace, groupName } = this.groupIdentity;
             this.stopUsage = observeGroupUsage(panelApi, namespace, groupName, data => { this.liveUsage = data; }, true);
         },
-        displayQuota: formatQuotaValue,
+        displayQuota: formatOverviewQuota,
         statusColor(status) {
             if (status === '运行中') return 'success';
             if (['未就绪','未全部就绪','启动中','停用中','等待准入'].includes(status)) return 'warning';
@@ -285,36 +302,7 @@ export default {
         limitsText: workloadLimitsText,
         openPod(row) {
             if (!this.editable || !this.appGroup || !row.app || this.loading || this.batching) return;
-            const template = row.app.spec.template;
-            this.editPod = {
-                row, form: resourceForm(template.spec.resources, template.metadata?.annotations || {}),
-                saving: false, error: '',
-            };
-        },
-        async savePod() {
-            const edit = this.editPod;
-            if (!edit || edit.saving || !this.editable || !this.appGroup || this.loading || this.batching) return false;
-            edit.saving = true;
-            edit.error = '';
-            try {
-                const patch = podResourcePatch(edit.row, edit.form, this.quotas);
-                if (patch) {
-                    await this.checkQuotas([], edit.row);
-                    if (this.editPod !== edit || !this.editable) return false;
-                    await patchWorkload(k8sproxy, edit.row, patch);
-                    if (this.editPod !== edit) return true;
-                    this.$message.success('Pod 资源限制已更新');
-                    this.load();
-                }
-                this.editPod = null;
-                return true;
-            } catch (err) {
-                edit.error = [404,409].includes(err.response?.status) ? '工作负载已变化，请刷新后重试'
-                    : err.response?.data?.message || err.message || '资源限制保存失败';
-                return false;
-            } finally {
-                edit.saving = false;
-            }
+            this.editPod = row.app;
         },
         navigate(row, target) {
             this.$router.push({ name: 'app-detail-' + target, query: { resourceNamespace: row.namespace },
@@ -440,25 +428,10 @@ export default {
                 if (id === this.request) this.loading = false;
             }
         },
-        async readWorkloads(records, appGroup) {
-            const group = this.groupIdentity.groupName;
-            const namespace = this.namespace;
-            return Promise.all(records.map(async row => {
-                if (!row.isApp) return row;
-                try {
-                    const { data } = await k8sproxy.get(row.path, { noAlert: true });
-                    const annotations = data.metadata.annotations || {};
-                    const ownerNamespace = annotations['meta.helm.sh/release-namespace'];
-                    const owner = getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind)
-                        || data.metadata.labels?.[RESOURCE_GROUP_LABEL];
-                    if ((!ownerNamespace || ownerNamespace === namespace) && (!owner || owner === group)) {
-                        return workloadRow(row, data, appGroup, namespace);
-                    }
-                } catch { /* Keep the resource visible even if its current status is unavailable. */ }
-                return { ...row, app: null, status: workloadStatus(row, appGroup, namespace) };
-            }));
+        readWorkloads(records, appGroup) {
+            return readGroupWorkloads(k8sproxy, records, appGroup, this.namespace, this.groupIdentity.groupName);
         },
-        async checkQuotas(configs = [], podRow) {
+        async checkQuotas(configs = []) {
             const [config] = configs;
             // Other workloads may have consumed quota while the dialog was open.
             const id = this.request;
@@ -478,7 +451,7 @@ export default {
             if (limited(quotas) !== limited(config?.quotas ?? this.quotas)) throw stale;
             const binding = 'w7panel.com/addon-record';
             if (config && data.metadata.annotations?.[binding] !== this.appGroup.metadata.annotations?.[binding]) throw stale;
-            const targets = podRow ? [podRow] : configs.map(item => item.resourceRow);
+            const targets = configs.map(item => item.resourceRow);
             for (const record of targets) {
                 const current = latest.find(row => row.id === record.id)?.app;
                 if (!current || current.metadata.uid !== record.app.metadata.uid ||
@@ -720,10 +693,23 @@ h4 { font-size: 16px; font-weight: 400; }
 .app-info :deep(.arco-badge) { margin-right: 6px; }
 .quota-card { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--color-border-2); }
 .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 166px), 1fr)); gap: 16px; margin-top: 12px; }
-.quota-item { display: grid; align-content: space-between; gap: 10px; padding: 10px; border: 1px solid var(--color-border-2); border-radius: 4px; color: var(--color-text-2); font-size: 12px; }
-.amount { font-size: 13px; overflow-wrap: anywhere; }
-.amount strong { font-size: 16px; color: var(--color-text-1); font-weight: 600; }
+.quota-item { display: grid; grid-template-rows: auto 1fr auto; gap: 10px; min-width: 0; padding: 10px; border: 1px solid var(--color-border-2); border-radius: 4px; color: var(--color-text-2); font-size: 12px; }
+.quota-title,.legend,.legend span { display: flex; align-items: center; }
+.quota-title { justify-content: space-between; }
+.legend { gap: 12px; }
+.legend span::before { content: ''; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--direction-color); }
+.bandwidth-meter { display: flex; height: 4px; overflow: hidden; border-radius: 100px; background: var(--color-fill-3); }
+.bandwidth-meter span { background: var(--direction-color); }
+.egress-bandwidth { --direction-color: rgb(var(--primary-6)); }
+.ingress-bandwidth { --direction-color: rgb(var(--green-6)); }
+.amount { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; gap: 0 4px; font-size: 12px; font-weight: 400; }
+.used,.total { white-space: nowrap; }
+.amount strong { font-size: 16px; color: var(--direction-color, var(--color-text-1)); font-weight: 600; }
+.resource-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.resource-title :deep(.arco-badge) { white-space: nowrap; }
 .batch { margin-left: auto; }
+.batch .arco-btn-status-danger { color: rgb(var(--danger-6)); background-color: var(--color-danger-light-1); }
+.batch .arco-btn-status-danger:hover { background-color: var(--color-danger-light-2); }
 .toolbar { margin-bottom: 16px; gap: 8px; }
 .toolbar :deep(.arco-select) { width: 160px; max-width: 40%; }
 .toolbar :deep(.arco-input-wrapper) { width: 240px; max-width: 42%; }

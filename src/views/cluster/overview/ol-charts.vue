@@ -4,6 +4,7 @@
         :show-header="showChartTitle"
         :step-options="activeStepOptions"
         :retention-seconds="metricRetentionSeconds"
+        allow-partial-range
         :fixed-step="normalizedFixedStep"
         :fixed-time-range="normalizedFixedRange"
         :default-step="activeStepOptions[0].value"
@@ -11,7 +12,6 @@
         :loading="activeChartState.loading"
         :unit="chartUnit"
         :option="chartOption"
-        :empty-text="isCiliumChart(activeType) ? '暂无 Cilium 指标数据，请确认 Cilium 已开启 Prometheus 指标' : '当前时间范围暂无监控数据'"
         @query-change="queryChanged"
     />
 </template>
@@ -22,7 +22,7 @@ import axios from 'axios'
 import { getUserInfo } from '@/utils/auth';
 import dayjs from 'dayjs'
 import MonitorStatChart from '@/components/monitor-stat-chart.vue';
-import { METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
+import { clipMetricQueryRange, METRIC_30S_STEPS, METRIC_60S_STEPS, METRIC_RETENTION_SECONDS } from '@/config/monitor';
 
 export default {
     components: { MonitorStatChart },
@@ -35,6 +35,7 @@ export default {
             timeRange: [], 
             queryRange: null,
             queryStep: null,
+            chartRequests: {},
             metricRetentionSeconds: METRIC_RETENTION_SECONDS,
 
             menuIndex: 'cpu',
@@ -226,7 +227,7 @@ export default {
                 this.chartInit(this.activeType);
             })
         },
-        getChart(Name,MetricName,filterArr){
+        getTimeParams(){
             let time = parseInt(Date.now()/1000);
             let startTime = time - 3600;
             let endTime = time;
@@ -244,7 +245,11 @@ export default {
             }else if(this.step){
                 step = this.step;
             }
+            const range = clipMetricQueryRange(startTime, endTime, time);
+            return range && { ...range, step };
+        },
 
+        getChart(timeParams,Name,MetricName,filterArr){
             let filter = '';
             if(filterArr?.length){
                 filter = `,device!~"${filterArr.join('|')}"`
@@ -287,9 +292,7 @@ export default {
             
             return panelApi.get('/metrics/query-range',{params:{
                 query: metricQuery,
-                start: startTime,
-                end: endTime,
-                step: step,
+                ...timeParams,
                 local: 1,
             }}).then(res=>{
                 let data = res?.data;
@@ -313,16 +316,27 @@ export default {
         },
 
         async chartInit(chartType){
-            let c = this.getChartState(chartType);
-            if(c.loading){return}
-            c.loading = true;
-            // let chart = null;
-            // if(chart){ chart.dispose();}
-            c.x = {};
-            c.y = [];
+            const state = this.getChartState(chartType);
+            const request = (this.chartRequests[chartType] || 0) + 1;
+            this.chartRequests[chartType] = request;
+            const timeParams = this.getTimeParams();
+            const result = { x: {}, y: [] };
+            Object.assign(state, { x: {}, y: [], loading: Boolean(timeParams) });
+            if(!timeParams) return;
+            try{
+                await this.loadChartData(chartType, result, timeParams);
+            }finally{
+                if(this.chartRequests[chartType] === request){
+                    Object.assign(state, result, { loading: false });
+                }
+            }
+        },
+
+        async loadChartData(chartType, c, timeParams){
+            const getChart = this.getChart.bind(this, timeParams);
             if(this.isCiliumChart(chartType)){
                 try{
-                    const { data } = await this.getChart('', chartType);
+                    const { data } = await getChart('', chartType);
                     const result = data?.result || [];
                     if(result.length){
                         c.x = {
@@ -348,8 +362,6 @@ export default {
                     c.x = {};
                     c.y = [];
                 }
-                c.loading = false;
-                this.$nextTick(()=>this.renderChart(chartType));
                 return;
             }
             let gpuNames = {};
@@ -364,14 +376,12 @@ export default {
             if((!isCkmRequest&&(chartType=='cpu'||chartType=='memory'))||chartType=='HostGPUMemoryUsage'||chartType=='HostCoreUtilization'){
                 let data = null;
                 try{
-                    let res = await this.getChart('', chartType);
+                    let res = await getChart('', chartType);
                     if(!res?.data?.result?.length){
-                        c.loading=false;
                         return
                     }
                     data = res?.data;
                 }catch{
-                    c.loading = false;
                     return;
                 }
                 
@@ -409,13 +419,13 @@ export default {
                 }
                 for(let i=0; i<nodes?.length; i++){
                     // // console.log(chartType)
-                    // let { data } = await this.getChart(nodes[i].name, chartType);
+                    // let { data } = await getChart(nodes[i].name, chartType);
                     // // console.log(data)
                     // if(!data?.result?.length){continue}
                     
                     let data = null;
                     try{
-                        let res = await this.getChart(nodes[i].name, chartType);
+                        let res = await getChart(nodes[i].name, chartType);
                         if(!res?.data?.result?.length){continue}
                         data = res?.data;
                     }catch{
@@ -448,20 +458,17 @@ export default {
                     node = this.userInfo?.['w7.cc/k3k-namespace'] + '-server-0';
                 }
                 if(chartType=='load'){
-                    let {data} = await this.getChart(node, 'load').catch(()=>{
-                        c.loading = false;
-                        return {};
-                    });
-                    c.x = {
-                        type: 'category',
-                        data: data?.result?.[0]?.values?.map(item=>window.formatDate(item[0]*1000)),
-                    };
-                    c.y.push({
-                        name: node,
-                        type: 'line',
-                        data: data?.result?.[0]?.values?.map(item=>Number(item[1]).toFixed(2)) || [],
-                        smooth: true,
-                    })
+                    const {data} = await getChart(node, 'load').catch(()=>({}));
+                    const values = data?.result?.[0]?.values;
+                    if(values?.length){
+                        c.x = { type: 'category', data: values.map(item=>window.formatDate(item[0]*1000)) };
+                        c.y.push({
+                            name: node,
+                            type: 'line',
+                            data: values.map(item=>Number(item[1]).toFixed(2)),
+                            smooth: true,
+                        });
+                    }
                 }
                 const needFilter = ['disk-read','disk-write','network-in','network-out','disk-read-bytes','disk-written-bytes'].includes(chartType);
                 let filterArr = [];
@@ -479,10 +486,7 @@ export default {
                     filterArr = this._virtualDiskFilterCache;
                 }
                 if(chartType=='disk-read' || chartType=='disk-write'){
-                    let { data } = await this.getChart(node, chartType, filterArr).catch(()=>{
-                        c.loading = false;
-                        return {};
-                    });
+                    let { data } = await getChart(node, chartType, filterArr).catch(()=>({}));
 
                     c.x = {
                         type: 'category',
@@ -499,10 +503,7 @@ export default {
                     }
                 }
                 if(chartType=='network-in'||chartType=='network-out'){
-                    let { data } = await this.getChart(node, chartType, filterArr).catch(()=>{
-                        c.loading = false;
-                        return {};
-                    });
+                    let { data } = await getChart(node, chartType, filterArr).catch(()=>({}));
 
                     c.x = {
                         type: 'category',
@@ -520,10 +521,7 @@ export default {
                     }
                 }
                 if(chartType=='disk-read-bytes'||chartType=='disk-written-bytes'){
-                    let { data } = await this.getChart(node, chartType, filterArr).catch(()=>{
-                        c.loading = false;
-                        return {};
-                    });
+                    let { data } = await getChart(node, chartType, filterArr).catch(()=>({}));
 
                     c.x = {
                         type: 'category',
@@ -540,10 +538,7 @@ export default {
                     }
                 }
                 if(chartType=='network-receive-bytes'||chartType=='network-transmit-bytes'){
-                    let { data } = await this.getChart(node, chartType).catch(()=>{
-                        c.loading = false;
-                        return {};
-                    });
+                    let { data } = await getChart(node, chartType).catch(()=>({}));
 
                     c.x = {
                         type: 'category',
@@ -561,11 +556,7 @@ export default {
                     }
                 }
             }
-            
-            c.loading = false;
-            this.renderChart(chartType);
         },
-        renderChart(){},
         queryChanged({start,end,step}){ this.queryRange=[start,end]; this.queryStep=step; this.chartInit(this.activeType); },
     },
 }
