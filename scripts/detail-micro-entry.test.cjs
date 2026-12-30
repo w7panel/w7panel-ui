@@ -1929,6 +1929,33 @@ test('detail form edits and redirects in the workload namespace, preserving othe
   assert.deepEqual(requests, [api, api, '/namespaces/runtime/workloads/statefulsets/web/panel-service']);
 });
 
+test('application edits recheck a single container against Pod resources after merging the latest workload', async () => {
+  const params = { group: 'team.web', kind: 'deployments', id: 'web' };
+  const workload = {
+    kind: 'Deployment', metadata: { name: 'web', namespace: 'team' },
+    spec: { template: { spec: {
+      resources: { requests: { cpu: '500m' }, limits: { cpu: '500m' } },
+      containers: [{ name: 'web', resources: { limits: { cpu: '100m' } } }],
+    } } },
+  };
+  const latest = structuredClone(workload);
+  let writes = 0;
+  const { load } = harness({
+    namespace: 'team', k8sGet: async () => ({ data: latest }),
+    k8sPut: async () => { writes++; return { data: latest }; },
+  });
+  const ctx = await applicationPage(load, params, workload);
+  ctx.editor.$message.error = () => {};
+  latest.spec.template.spec.containers[0].resources.limits.cpu = '1';
+  await assert.rejects(ctx.editor.submit(), /CPU 上限.*1 核/);
+  ctx.editor.settings.resources.cpu = '1000';
+  await assert.rejects(ctx.editor.submit(), /CPU 预留.*1 核/);
+  assert.equal(writes, 0);
+  ctx.editor.settings.resources.cpuRequest = '1000';
+  await ctx.editor.submit();
+  assert.equal(writes, 1);
+});
+
 test('only labeled MicroApps match a full group name, without a same-name GET', async () => {
   const {load} = harness();
   const {loadVisibleAppGroupContext} = load(path.join(root, 'src/utils/appgroup-microapps.ts'));

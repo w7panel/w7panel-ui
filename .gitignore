@@ -8,6 +8,8 @@
 !skills/
 !skills/w7panel-microapp-api/
 !skills/w7panel-microapp-api/**
+!skills/w7panel-pod-http-observability/
+!skills/w7panel-pod-http-observability/SKILL.md
 !src/
 src/*
 !src/utils/
@@ -137,6 +139,7 @@ src/api/*
 !src/utils/app-install-params.ts
 !src/views/app/pages/workload-config.vue
 !src/views/app/pages/pod-resource-modal.vue
+!src/views/app/pages/replica-drawer.vue
 !src/views/app/pages/config-value.vue
 !scripts/app-overview.test.mjs
 !scripts/store-install-capture.test.cjs

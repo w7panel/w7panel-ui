@@ -252,8 +252,8 @@ test('manual scale explicitly cancels queued targets even when actual replicas a
     }
     const ordinary = { metadata: { labels: { app: 'suite' } } };
     assert.deepEqual(manualReplicaPatch(ordinary, 2), { spec: { replicas: 2 } });
-    const detail = readFileSync('src/views/app/pages/detail-content.vue', 'utf8');
-    assert.match(detail, /resolveManualReplicaPatch\(k8sproxy, this.data, replicas\)/);
+    const drawer = readFileSync('src/views/app/pages/replica-drawer.vue', 'utf8');
+    assert.match(drawer, /resolveManualReplicaPatch\(k8sproxy, this.app, replicas\)/);
 });
 
 

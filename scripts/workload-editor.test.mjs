@@ -9,7 +9,7 @@ import * as workloadForm from '../src/utils/workload-form.mjs';
 import { applyTemplateAppEdit } from '../src/utils/template-app-edit.mjs';
 import { quantity } from '../src/utils/resource-quota.mjs';
 import {
-    applyPodResources, containerResources, gpuForm, mergeRow, resourceError,
+    applyPodResources, containerResources, gpuForm, mergeRow, podResourceMinima, resourceError,
     resourceForm, resourceRows, resourceSummary, resourceUnitLabel,
 } from '../src/utils/workload-resources.mjs';
 import { schedulingPatch, schedulingSummary, toleratesCordon } from '../src/utils/workload-scheduling.mjs';
@@ -23,7 +23,7 @@ test('CPU units use Chinese labels in the selector and summary while YAML retain
     const container = resourceForm({ requests: { cpu: '250m' }, limits: { cpu: '500m' } });
     const [cpu] = resourceRows(container);
     assert.deepEqual(cpu.units.map(resourceUnitLabel), ['核', '毫核']);
-    assert.equal(resourceSummary(container)[0].text, 'requests 250 毫核 / limits 500 毫核');
+    assert.equal(resourceSummary(container)[0].text, '预留 250 毫核 / 上限 500 毫核');
     assert.equal(containerResources(container).limits.cpu, '500m');
     const pod = resourceForm(null, { [disk]: '10Gi' });
     assert.deepEqual(resourceRows(pod).map(row => row.placeholder || row.label), ['CPU核数', '内存大小', '带宽', '系统盘大小']);
@@ -126,7 +126,7 @@ test('resource validation accepts zero and rejects negative or inverted pairs', 
     const form = resourceForm({ requests: { cpu: '0' }, limits: { cpu: '1' } }, {});
     assert.equal(resourceError(form), '');
     form.cpuRequest = '2';
-    assert.match(resourceError(form), /CPU.*requests/);
+    assert.match(resourceError(form), /CPU.*预留不能超过上限/);
     form.cpu = '';
     form.down = '-2';
     assert.match(resourceError(form), /带宽/);
@@ -195,17 +195,323 @@ const textOf = el => el.text + el.children.map(textOf).join('');
 const nodes = el => [el, ...el.children.flatMap(nodes)];
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+function mountResourceControls(t, component, props) {
+    const root = node();
+    const app = renderer.createApp(() => Vue.h(component, props()));
+    for (const tag of ['a-slider', 'a-checkbox', 'a-input', 'a-select', 'a-option']) {
+        app.component(tag, attrs => Vue.h('div', { ...attrs, tag }));
+    }
+    app.mount(root);
+    t.after(() => app.unmount());
+    return tag => nodes(root).filter(el => el.tag === tag);
+}
+
+test('quota inputs attach fixed units and a single checkbox controls both bandwidth directions', async t => {
+    const quota = await import('../src/utils/resource-quota.mjs');
+    const component = loadComponent('components/resource-quota-form.vue', {
+        './resource-values.vue': { default: loadComponent('components/resource-values.vue') },
+        '@/utils/resource-quota.mjs': quota,
+    });
+    const form = Vue.reactive(quota.createQuotaForm());
+    const controls = mountResourceControls(t, component, () => ({
+        ...form, 'onUpdate:splitBandwidth': split => form.splitBandwidth = split,
+    }));
+    const inputs = () => controls('a-input');
+    const checkboxes = () => controls('a-checkbox');
+    assert.equal(controls('a-select').length, 0);
+    assert.deepEqual(inputs().map(el => el.append), ['核', 'Gi', 'Mbps', 'Gi', '个']);
+    assert.ok(inputs().every(el => el.disabled));
+    checkboxes()[3].onChange(true);
+    await Vue.nextTick();
+    assert.equal(checkboxes().length, 6);
+    assert.equal(checkboxes()[2]['model-value'], true);
+    const pair = () => inputs().slice(2, 4);
+    assert.deepEqual(pair().map(el => [el['input-attrs']['aria-label'], el.append, el.placeholder, el.disabled]),
+        [['带宽 上行', 'Mbps', '0', false], ['带宽 下行', 'Mbps', '0', false]]);
+    pair()[1]['onUpdate:modelValue']('25');
+    const up = 'egress-bandwidth', down = 'ingress-bandwidth';
+    assert.deepEqual(quota.buildQuotaLimits(form), {
+        coveredResources: [down], resources: { [up]: '0', [down]: '25M' },
+    });
+    checkboxes()[2].onChange(false);
+    await Vue.nextTick();
+    assert.ok(pair().every(el => el.disabled));
+    const limits = { coveredResources: [down], resources: { [down]: '2G' } };
+    Object.assign(form, quota.createQuotaForm(limits));
+    await Vue.nextTick();
+    assert.deepEqual(quota.buildQuotaLimits(form, limits), limits);
+    assert.ok(pair().every(el => !el.disabled));
+    pair()[0]['onUpdate:modelValue']('10');
+    assert.deepEqual(quota.buildQuotaLimits(form, limits), {
+        coveredResources: [down, up], resources: { [up]: '10M', [down]: '2G' },
+    });
+    checkboxes()[3].onChange(false);
+    await Vue.nextTick();
+    assert.equal(inputs().length, 5);
+    assert.equal(quota.buildQuotaLimits(form, limits).resources[down], '10M');
+});
+
+async function resourceEditor(userInfo = {}) {
+    return loadComponent('components/workload-resources.vue', {
+        './resource-values.vue': { default: loadComponent('components/resource-values.vue') },
+        '@/utils/workload-resources.mjs': await import('../src/utils/workload-resources.mjs'),
+        '@/utils/resource-quota.mjs': await import('../src/utils/resource-quota.mjs'),
+        '@/utils/auth': { getUserInfo: () => userInfo },
+    });
+}
+
+test('only the standalone merged editor synchronizes sliders and inputs without overwriting initial values', async t => {
+    const component = await resourceEditor();
+    const form = Vue.reactive(resourceForm({ limits: { cpu: '250m', memory: '512Mi' } }, { [disk]: '32Gi' }));
+    const sliderMax = Vue.ref();
+    const controls = mountResourceControls(t, component, () => ({ form, sliderMax: sliderMax.value }));
+    const sliders = () => controls('a-slider');
+    assert.equal(sliders().length, 0);
+    sliderMax.value = { cpu: 1.5, memory: quantity('1Gi'), up: 25e6, disk: quantity('20Gi') };
+    await Vue.nextTick();
+    assert.deepEqual(sliders().map(el => [el.max, el['model-value']]), [[1500, 250], [1024, 512], [25, 0], [20, 20]]);
+    assert.deepEqual([form.cpuRequest, form.up, form.down, form.disk], ['', '', '', '32']);
+    sliders()[0]['onUpdate:modelValue'](747); // A slightly off-centre click on the 750m mark
+    sliders()[2]['onUpdate:modelValue'](12.5);
+    await Vue.nextTick();
+    assert.deepEqual([form.cpuRequest, form.cpu, form.up, form.down], ['750', '750', '12.5', '12.5']);
+    assert.equal(controls('a-input')[0]['model-value'], '750');
+    controls('a-input')[1]['onUpdate:modelValue']('256');
+    controls('a-select')[2]['onUpdate:modelValue']('Gbps');
+    await Vue.nextTick();
+    assert.equal(sliders()[1]['model-value'], 256);
+    assert.equal(sliders()[2].max, 0.025);
+    sliderMax.value.up = 100;
+    await Vue.nextTick();
+    sliders()[2]['onUpdate:modelValue'](1e-7);
+    assert.equal(form.up, '0.0000001');
+    assert.equal(form.down, form.up);
+    controls('a-checkbox')[0].onChange(false);
+    await Vue.nextTick();
+    assert.equal(sliders().length, 0);
+    assert.deepEqual(controls('a-input').map(el => el['input-attrs']['aria-label']),
+        ['CPU 预留', 'CPU 上限', '内存 预留', '内存 上限', '带宽 上行', '带宽 下行', '系统盘']);
+});
+
+test('merged sliders confine the interactive track to the remaining quota and keep out-of-range inputs', async t => {
+    const form = Vue.reactive(resourceForm({ limits: { cpu: '1', memory: '512Mi' } }, { [up]: '35M', [down]: '35M' }));
+    const sliderMax = { cpu: 4, memory: quantity('2Gi'), up: 100e6 };
+    const remaining = Vue.reactive({ cpu: 3, memory: 0, up: 90e6, down: 25e6 });
+    const controls = mountResourceControls(t, await resourceEditor(), () => ({
+        form, sliderMax, remaining, limitMin: { cpu: 1 },
+    }));
+    const sliders = () => controls('a-slider');
+    assert.deepEqual(sliders().map(el => [el['aria-label'], el.min, el.max, el['model-value']]),
+        [['CPU', 1, 3, 1], ['带宽', 0, 25, 25]]);
+    assert.deepEqual(sliders()[0].style, { marginLeft: '25%', width: '50%' });
+    assert.equal(sliders()[1].style.width, '25%');
+    assert.equal(form.memory, '512');
+    assert.equal(form.down, '35');
+    sliders()[1]['onUpdate:modelValue'](80);
+    assert.equal(form.up, '25');
+    assert.equal(form.down, '25');
+    remaining.cpu = 0.5;
+    remaining.memory = quantity('1Gi');
+    await Vue.nextTick();
+    assert.deepEqual(sliders().map(el => el.max), [1024, 25]);
+    assert.equal(form.cpu, '1');
+});
+
+async function mountPodModal(t, { pods = '12', apps, clusterPods, nodePods } = {}) {
+    const workload = {
+        kind: 'Deployment', apiVersion: 'apps/v1',
+        metadata: { name: 'web', namespace: 'default', uid: 'workload', resourceVersion: '12' },
+        spec: { replicas: 2, template: {
+            metadata: { annotations: { [up]: '20M', [down]: '20M' } },
+            spec: { containers: [], resources: { limits: { cpu: '0.5', memory: '1Gi' } } },
+        } },
+    };
+    const limits = { cpu: '6', memory: '12Gi', 'egress-bandwidth': '200M', 'ingress-bandwidth': '200M' };
+    if (pods) limits.pods = pods;
+    const group = {
+        metadata: { name: 'default.web', uid: 'group' },
+        spec: { scheduling: { resourceLimits: { resources: limits, coveredResources: Object.keys(limits) } } },
+        status: { runtime: { items: [{ kind: 'Deployment', name: 'web' }] } },
+    };
+    const patches = [], reads = [];
+    const k8sproxy = {
+        async get(path) {
+            reads.push(path);
+            if (path === '/api/v1/nodes') {
+                if (!nodePods) throw new Error('forbidden');
+                return { data: { items: nodePods.map(pods => ({ status: { allocatable: { pods } } })) } };
+            }
+            return { data: path.includes('/appgroups/') ? group : workload };
+        },
+        async patch(path, patch) { patches.push(patch); return { data: workload }; },
+    };
+    const modal = loadComponent('views/app/pages/pod-resource-modal.vue', {
+        '@/components/workload-resources.vue': { default: await resourceEditor() },
+        '@/utils/workload-resources.mjs': await import('../src/utils/workload-resources.mjs'),
+        '@/utils/app-overview.mjs': await import('../src/utils/app-overview.mjs'),
+        '@/utils/api': { k8sproxy }, '@arco-design/web-vue': { Message: { success() {} } },
+    });
+    const root = node();
+    const app = renderer.createApp(modal, { app: workload, group, apps, clusterPods });
+    for (const tag of ['a-modal', 'a-spin', 'a-slider', 'a-checkbox', 'a-input', 'a-input-number', 'a-select', 'a-alert', 'a-tag']) {
+        app.component(tag, (attrs, { slots }) => Vue.h('div', { ...attrs, tag }, slots.default?.()));
+    }
+    app.mount(root);
+    t.after(() => app.unmount());
+    await flush();
+    const find = tag => nodes(root).filter(el => el.tag === tag);
+    const toggle = () => find('a-checkbox')[1]['onUpdate:modelValue'](!find('a-checkbox')[1].modelValue);
+    const replicaSlider = () => find('a-slider').find(el => el['aria-label'] === '预测副本数');
+    return { root, find, toggle, replicaSlider, workload, patches, reads };
+}
+
+test('Pod modal predicts up to the Pod quota, restores actual totals and only patches the real template', async t => {
+    const { root, find, toggle, replicaSlider, workload, patches } = await mountPodModal(t, { clusterPods: 250 });
+    assert.equal(find('a-input-number').length, 0);
+    assert.doesNotMatch(textOf(root), /剩余/);
+    assert.match(textOf(root), /单副本 0.5 核 × 2 副本/);
+    toggle();
+    await Vue.nextTick();
+    assert.equal(find('a-input-number')[0].max, 12);
+    assert.match(textOf(root), /准入通过/);
+    assert.equal(textOf(nodes(root).find(el => el.class === 'hint')),
+        '准入状态与合计仅用于资源限制预估，副本数修改后实时重算，提交时不会真正修改副本数量。');
+    const slider = replicaSlider();
+    assert.equal(slider.max, 12);
+    slider['onUpdate:modelValue'](12);
+    await Vue.nextTick();
+    assert.match(textOf(root), /240 Mbps超出/);
+    assert.match(textOf(root), /准入拦截：带宽/);
+    find('a-input-number')[0]['onUpdate:modelValue'](3);
+    await Vue.nextTick();
+    assert.match(textOf(root), /60 Mbps正常/);
+    toggle();
+    await Vue.nextTick();
+    assert.match(textOf(root), /40 Mbps正常/);
+    toggle();
+    find('a-input')[2]['onUpdate:modelValue']('15');
+    await Vue.nextTick();
+    assert.match(textOf(root), /45 Mbps正常/);
+    assert.equal(await find('a-modal')[0]['on-before-ok'](), true);
+    assert.deepEqual(patches.map(patch => patch.spec), [{ template: { metadata: { annotations: { [up]: '15M', [down]: '15M' } } } }]);
+    assert.equal(workload.spec.replicas, 2);
+});
+
+test('unlimited replica slider uses the overview capacity with a separate fixed unit', async t => {
+    const { root, find, toggle, replicaSlider, reads } = await mountPodModal(t, { pods: null, apps: [], clusterPods: 250 });
+    toggle();
+    await flush();
+    assert.equal(replicaSlider().max, 250);
+    assert.deepEqual(reads, []);
+    const unit = find('a-select').find(el => el['aria-label'] === '副本数单位');
+    assert.equal(unit['model-value'], '个');
+    assert.ok('disabled' in unit);
+    assert.equal(find('a-input-number')[0].max, undefined);
+    replicaSlider()['onUpdate:modelValue'](250);
+    await Vue.nextTick();
+    assert.match(textOf(root), /单副本 0.5 核 × 250 副本/);
+});
+
+test('detail uses cluster capacity only on first prediction and keeps numeric input if unavailable', async t => {
+    for (const nodePods of [['110', '140'], undefined]) {
+        const { find, toggle, replicaSlider, reads } = await mountPodModal(t, { pods: null, nodePods });
+        assert.deepEqual(reads, []);
+        toggle();
+        await flush();
+        assert.equal(replicaSlider()?.max, nodePods ? 250 : undefined);
+        assert.equal(find('a-input-number').length, 1);
+        toggle();
+        await Vue.nextTick();
+        toggle();
+        await flush();
+        assert.deepEqual(reads, ['/api/v1/nodes']);
+    }
+});
+
+test('multi-container sliders and separate upper limits respect the same minimum across units', async t => {
+    const form = Vue.reactive(resourceForm(undefined, {}));
+    const sliderMax = Vue.reactive({ cpu: 2, memory: quantity('2Gi'), up: 500e6 });
+    const limitMin = { cpu: 0.75, memory: quantity('1536Mi'), cpuRequest: 0.25, memoryRequest: quantity('256Mi') };
+    const controls = mountResourceControls(t, await resourceEditor(), () => ({ form, sliderMax, limitMin }));
+    const sliders = () => controls('a-slider');
+    const inputs = () => controls('a-input');
+    assert.deepEqual(sliders().map(el => [el.min, el['model-value']]), [[0.75, 0.75], [1.5, 1.5], [0, 0]]);
+    assert.equal(sliders()[0].marks[0.75], '0.75');
+    assert.equal(sliders()[1].marks[1.75], '1.75');
+    assert.deepEqual([form.cpu, form.cpuRequest, form.memory, form.memoryRequest], ['', '', '', '']);
+    sliders()[0]['onUpdate:modelValue'](0.5);
+    assert.deepEqual([form.cpu, form.cpuRequest], ['0.75', '0.75']);
+    inputs()[1]['onUpdate:modelValue']('1');
+    inputs()[1].onChange();
+    assert.deepEqual([form.memory, form.memoryRequest], ['1.5', '1.5']);
+
+    controls('a-checkbox')[0].onChange(false);
+    await Vue.nextTick();
+    for (const [index, unit] of ['m', 'Mi'].entries()) {
+        const select = controls('a-select')[index];
+        select['onUpdate:modelValue'](unit);
+        select.onChange(unit);
+    }
+    await Vue.nextTick();
+    assert.deepEqual(inputs().map(el => el['input-attrs'].min), [250, 750, 256, 1536, 0, 0]);
+    for (const [i, value] of ['100', '700', '128', '512'].entries()) {
+        inputs()[i]['onUpdate:modelValue'](value);
+        inputs()[i].onChange();
+    }
+    assert.deepEqual([form.cpuRequest, form.cpu, form.memoryRequest, form.memory], ['250', '750', '256', '1536']);
+    controls('a-checkbox')[0].onChange(true);
+    await Vue.nextTick();
+    assert.deepEqual(sliders().map(el => el.min), [750, 1536, 0]);
+    assert.deepEqual([form.cpuRequest, form.memoryRequest], ['750', '1536']);
+    sliderMax.cpu = limitMin.cpu;
+    sliderMax.memory = quantity('1Gi');
+    await Vue.nextTick();
+    assert.deepEqual(sliders().map(el => el['aria-label']), ['带宽']);
+    assert.deepEqual(inputs().map(el => el['input-attrs'].min), [750, 1536, 0]);
+});
+
+test('a single container shows minima without replacing the current Pod values', async t => {
+    const current = { cpu: '500m', memory: '500Mi' };
+    const form = Vue.reactive(resourceForm({ requests: current, limits: current }, {}));
+    const sliderMax = { cpu: 1, memory: quantity('1Gi'), up: 1e6 };
+    const spec = Vue.reactive({ containers: [{ resources: { limits: { cpu: '100m', memory: '2Mi' } } }] });
+    const controls = mountResourceControls(t, await resourceEditor(), () => ({
+        form, sliderMax, limitMin: podResourceMinima(spec),
+    }));
+    assert.deepEqual(controls('a-slider').map(el => [el.min, el['model-value']]), [[100, 500], [2, 500], [0, 0]]);
+    spec.containers[0].resources.requests = { cpu: '50m', memory: '1Mi' };
+    controls('a-checkbox')[0].onChange(false);
+    await Vue.nextTick();
+    assert.deepEqual(controls('a-input').map(el => el['input-attrs'].min), [50, 100, 1, 2, 0, 0]);
+    assert.deepEqual([form.cpuRequest, form.cpu, form.memoryRequest, form.memory], ['500', '500', '500', '500']);
+    delete spec.containers[0].resources.limits;
+    controls('a-checkbox')[0].onChange(true);
+    await Vue.nextTick();
+    assert.deepEqual(controls('a-slider').map(el => el.min), [50, 1, 0]);
+});
+
+test('correcting a small Pod limit cannot raise it above the user quota', async t => {
+    const component = await resourceEditor({ 'w7.cc/quota-limit': JSON.stringify({ limit: { cpu: '500m' } }) });
+    const form = Vue.reactive(resourceForm(undefined, {}));
+    const controls = mountResourceControls(t, component, () => ({ form, limitMin: { cpu: 1 } }));
+    const input = controls('a-input')[0];
+    input['onUpdate:modelValue']('0.25');
+    input.onChange();
+    assert.deepEqual([form.cpu, form.cpuRequest], ['0.5', '0.5']);
+});
+
 // Exercise the two real editors together, with a single container and no cluster requests.
 const containerEditor = loadComponent('components/app-form-container.vue');
-containerEditor.created = function () { this.fl = [{ keyid: 'web', customName: 'web', name: 'web' }]; };
+containerEditor.created = function () { this.fl = this.data?.entries || [{ keyid: 'web', customName: 'web', name: 'web' }]; };
 containerEditor.components.AFormItem = attrs => Vue.h('div', { label: attrs.label });
 const empty = () => null;
 const editor = loadComponent('components/workload-form.vue', {
+    '@/utils/workload-resources.mjs': await import('../src/utils/workload-resources.mjs'),
     '@/utils/workload-form.mjs': workloadForm,
     './app-form-container.vue': { default: containerEditor },
     './app-form-volumes.vue': { default: () => Vue.h('div', { label: '数据卷' }) },
     './cron-job.vue': { default: () => Vue.h('div', { label: '周期表达式' }) },
-    './workload-resources.vue': { default: empty },
+    './workload-resources.vue': { default: attrs => Vue.h('div', { minima: attrs['limit-min'] }) },
     './node/node-select.vue': { default: empty },
     '@/views/config/sercet/imageform-drawer.vue': { default: empty },
 });
@@ -230,6 +536,7 @@ function mountEditor(t, apiGroup, props = {}) {
     const controls = () => nodes(root).filter(visible);
     return {
         model, radios: controls().filter(el => el.type === 'radio'),
+        minima: () => controls().find(el => el.minima)?.minima,
         fields: () => controls().filter(el => el.label).map(el => el.label),
         async toggle(index) {
             const buttons = controls().filter(el => el.onClick && textOf(el) === '高级设置');
@@ -239,6 +546,20 @@ function mountEditor(t, apiGroup, props = {}) {
         },
     };
 }
+
+test('global app settings follow pending container edits and removal', async t => {
+    const entries = Vue.reactive([{ keyid: 'web', name: 'web', ...resourceForm({ limits: { cpu: '100m' } }) }]);
+    const { minima } = mountEditor(t, 'apps', { commonGlobal: ['resources'], data: { entries } });
+    await Vue.nextTick();
+    assert.equal(minima().cpu, 0.1);
+    entries[0].cpu = '500';
+    entries.push({ keyid: 'init', name: 'init', isInitContainers: true, ...resourceForm({ limits: { cpu: '500m' } }) });
+    await Vue.nextTick();
+    assert.equal(minima().cpu, 1);
+    entries.pop();
+    await Vue.nextTick();
+    assert.equal(minima().cpu, 0.5);
+});
 
 test('application and container advanced settings expand independently', async t => {
     const { radios, fields, toggle } = mountEditor(t, 'apps');

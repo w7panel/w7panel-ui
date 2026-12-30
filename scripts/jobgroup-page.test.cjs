@@ -173,30 +173,35 @@ test('unchecking a quota removes coverage and preserves its value', async () => 
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { pods: '2', cpu: '1' });
 });
 
-test('editing a migrated group retains quantity units and one-way bandwidth', async () => {
+test('migrated groups display fixed units and preserve untouched quantities and one-way bandwidth', async () => {
   const resources = { 'rootfs-disk-size': '512Mi', 'example.com/custom': '2', cpu: '250m', memory: '512M', 'egress-bandwidth': '2G' };
   const existing = group({ resourceLimits: { coveredResources: Object.keys(resources), resources } });
   const model = quotaModel(existing);
-  assert.equal(model.editQuota.form.quotas.memory.unit, 'M');
-  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].unit, 'Mi');
+  assert.equal(model.editQuota.form.quotas.cpu.value, '0.25');
+  assert.equal(model.editQuota.form.quotas.memory.value, '0.476837158203125');
+  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].value, '0.5');
+  assert.equal(model.editQuota.form.quotas['egress-bandwidth'].value, '2000');
   assert.equal(model.editQuota.form.splitBandwidth, true);
   requestPath = '';
   await model.saveQuota();
   assert.equal(requestPath, '');
   model.openQuota(model.rows[0].group);
-  model.editQuota.form.quotas.memory.value = '768';
-  model.editQuota.form.quotas['rootfs-disk-size'].unit = 'Gi';
+  model.editQuota.form.quotas.memory.value = '0.75';
   model.editQuota.form.quotas['rootfs-disk-size'].value = '1';
   await model.saveQuota();
-  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '768M', 'rootfs-disk-size': '1Gi' });
+  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '0.75Gi', 'rootfs-disk-size': '1Gi' });
+  assert.deepEqual(saved.spec.scheduling.resourceLimits.coveredResources, Object.keys(resources));
 });
 
 test('raw byte quantities, uncommon suffixes and disabled limits survive edits', async () => {
   const resources = { cpu: '100u', memory: '536870912', 'rootfs-disk-size': '1e9', 'ingress-bandwidth': '2000000', 'egress-bandwidth': '2000000' };
   const existing = group({ resourceLimits: { coveredResources: ['cpu', 'memory', 'rootfs-disk-size', 'ingress-bandwidth'], resources } });
   const model = quotaModel(existing);
-  assert.equal(model.editQuota.form.quotas.memory.unit, 'B');
-  assert.ok(model.editQuota.form.quotas.cpu.units.includes('u'));
+  assert.equal(model.editQuota.form.quotas.memory.value, '0.5');
+  assert.equal(model.editQuota.form.quotas.cpu.value, '0.0001');
+  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].value, '0.9313225746154785');
+  assert.equal(model.editQuota.form.quotas['ingress-bandwidth'].value, '2');
+  assert.equal(model.editQuota.form.quotas['egress-bandwidth'].value, '');
   requestPath = '';
   await model.saveQuota();
   assert.equal(requestPath, '');
@@ -936,12 +941,49 @@ test('resource group warns about explicit cleanup and reports over-quota status'
 });
 
 const plannedPage = 'views/app/cronjob/cronjob';
+
+function renderColumn(source, title, methods = {}) {
+  const { compile, createSSRApp } = require('vue');
+  const { renderToString } = require('vue/server-renderer');
+  const column = source.split('title="' + title + '"')[1].split('</a-table-column>')[0];
+  const cell = column.match(/<template #cell="[^"]+">([\s\S]*?)<\/template>/)[1];
+  const render = compile(cell, { isCustomElement: tag => tag.startsWith('a-') });
+  return record => renderToString(createSSRApp({ render, methods, data: () => ({ record }) }));
+}
+
+test('task list shows the last run under the schedule without separate source or last-run columns', async () => {
+  const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
+  assert.doesNotMatch(source, /title="来源"|title="上次执行时间"/);
+  const show = renderColumn(source, '执行周期');
+  global.window = { formatDate: value => value };
+  const view = vueMethods(plannedPage, {});
+  view.currentGroup = groupsApi.newBatchGroup('team', 'backup');
+  const cron = (name, lastScheduleTime) => ({
+    metadata: { name, uid: name, labels: { 'w7panel.com/group-name': 'team.backup' } },
+    spec: { schedule: '0 1 * * *' },
+    status: { lastScheduleTime },
+  });
+  view.setTasks([], [cron('new'), cron('daily', '2026-12-29 01:00:00')]);
+  assert.match(await show(view.list[0]), /上次执行 -/);
+  assert.match(await show(view.list[1]), /每天 01:00:00 执行<\/div>\s*<div class="subtext">上次执行 2026-12-29 01:00:00/);
+});
+
+test('only system batch groups show the system tag next to their title', async () => {
+  const show = renderColumn(page, '分组名称', component.methods);
+  const build = groupsApi.newBatchGroup('team', 'image-build');
+  const row = group => ({ group, name: group.metadata.name, title: groupsApi.getAppGroupTitle(group) });
+  assert.match(await show(row(build)), /镜像构建<\/a-link>\s*<a-tag[^>]*>系统任务<\/a-tag>/);
+  assert.doesNotMatch(await show(row(groupsApi.newBatchGroup('team', 'default-jobs', '默认任务'))), /系统任务/);
+  delete build.metadata.labels['w7panel.com/core-app'];
+  assert.doesNotMatch(await show(row(build)), /系统任务/);
+});
+
 test('only periodic task rows expose the policy selector, immediately before status', () => {
   const drawer = fs.readFileSync('src/' + plannedPage + '-drawer.vue', 'utf8');
   assert.doesNotMatch(drawer.split('</template>\n\n<script')[0], /label="并发策略"|label="超时（秒）"|label="失败重试次数"|form\.concurrencyPolicy/);
   const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
   const columns = source.split(`<template v-if="activekey === '1'">`)[1].split('<template v-else>')[0];
-  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态">/);
+  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态"[^>]*>/);
 });
 
 test('policy changes patch only the current CronJob, guard permissions and retain the last saved value on error', async () => {
@@ -1378,18 +1420,18 @@ test('neither ordinary, legacy nor admin permissions can open an application by 
   }
 });
 
-test('unchecked edits retain the latest quantity and unit without enabling coverage', async () => {
+test('unchecked edits retain the latest quantity without enabling coverage', async () => {
   const existing = group({resourceLimits:{coveredResources:['pods','cpu'],resources:{pods:'2',cpu:'1'}}});
   const model = quotaModel(existing);
   const q = model.editQuota.form.quotas;
   Object.assign(q.pods, {value:'5',checked:false});
-  Object.assign(q.cpu, {value:'500',unit:'m',checked:false});
-  Object.assign(q.memory, {value:'10',unit:'Mi',checked:false});
+  Object.assign(q.cpu, {value:'0.5',checked:false});
+  Object.assign(q.memory, {value:'0.25',checked:false});
   Object.assign(q['egress-bandwidth'], {value:'10',checked:false});
   await model.saveQuota();
 
   assert.deepEqual(saved.spec.scheduling.resourceLimits, {coveredResources:[], resources:{
-    pods:'5',cpu:'500m',memory:'10Mi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
+    pods:'5',cpu:'0.5',memory:'0.25Gi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
   }});
   model.openQuota(saved);
   assert.equal(model.editQuota.form.quotas.pods.checked,false);

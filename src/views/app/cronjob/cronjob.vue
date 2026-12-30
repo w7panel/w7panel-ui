@@ -6,7 +6,7 @@
                 <template #icon><icon-plus /></template>新增分组
             </a-button>
         </div>
-        <div v-if="canAddTask" class="task-actions mb-20">
+        <div v-if="canAddTask" class="mb-20">
             <a-button type="primary" @click="openCronjobDrawer()">
                 <template #icon><icon-plus /></template>新增任务
             </a-button>
@@ -20,7 +20,8 @@
                 <a-tab-pane key="1" :title="'周期执行（'+list.length+'）'" />
                 <a-tab-pane key="2" :title="'单次执行（'+joblist.length+'）'" />
             </a-tabs>
-            <a-table class="cptable" :data="activekey === '1' ? list : joblist" :loading="loading" row-key="key" :pagination="false" :bordered="false">
+            <a-table class="cptable" :data="activekey === '1' ? list : joblist" :loading="loading" row-key="key"
+                :pagination="false" :bordered="false" :scroll="activekey === '1' ? { x: 900 } : undefined">
                 <template #columns>
                     <a-table-column title="任务名称">
                         <template #cell="{record}">
@@ -29,11 +30,14 @@
                             <div v-if="record.title && record.title !== record.name" class="subtext">{{record.name}}</div>
                         </template>
                     </a-table-column>
-                    <a-table-column title="来源" data-index="sourceTitle" />
                     <template v-if="activekey === '1'">
-                        <a-table-column title="执行周期" data-index="schedule_txt" />
-                        <a-table-column title="上次执行时间" data-index="last_schedule" />
-                        <a-table-column title="创建时间" data-index="create" />
+                        <a-table-column title="执行周期" :width="220">
+                            <template #cell="{record}">
+                                <div>{{ record.schedule_txt }}</div>
+                                <div class="subtext">上次执行 {{ record.last_schedule }}</div>
+                            </template>
+                        </a-table-column>
+                        <a-table-column title="创建时间" data-index="create" :width="184" />
                         <a-table-column title="并发策略" :width="144">
                             <template #cell="{record}">
                                 <a-select :model-value="record.dataItem.spec.concurrencyPolicy || 'Allow'" size="small"
@@ -41,7 +45,7 @@
                                     :disabled="!canChangePolicy(record)" @change="value=>changeConcurrencyPolicy(record,value)" />
                             </template>
                         </a-table-column>
-                        <a-table-column title="状态">
+                        <a-table-column title="状态" :width="76">
                             <template #cell="{record}">
                                 <a-switch :model-value="!record.suspend" :disabled="readOnly(record) || !permission.includes('app/cronjob/edit')" @change="value=>changeSuspend(record,!value)" />
                             </template>
@@ -71,7 +75,7 @@
                             <a-popconfirm v-if="canDeleteTask(record)" content="确认要删除该任务吗？" @ok="toDelete(record)" position="lt" class="popconfirm-delete" type="warning" :ok-button-props="{status:'danger'}">
                                 <a-tooltip content="删除"><i class="opt-icon"><icon-delete /></i></a-tooltip>
                             </a-popconfirm>
-                            <span v-else-if="record.readOnly">—</span>
+                            <span v-else-if="record.readOnly">-</span>
                         </template>
                     </a-table-column>
                 </template>
@@ -540,7 +544,6 @@ export default {
 </script>
 
 <style scoped>
-.task-actions { display: flex; justify-content: flex-end; }
 .subtext { color: var(--color-text-3); font-size: 12px; margin-top: 4px; }
 .point{display:inline-block; width:8px; height:8px; border-radius:50%; background:#999; margin-left:6px; margin-right:6px;}
 .point.c-red{background:#D00805;}

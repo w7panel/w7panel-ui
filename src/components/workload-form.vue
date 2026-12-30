@@ -39,7 +39,7 @@
                     :id="id" :data="data" :resource-namespace="namespace" :kind="model.kind" :is-template="isTemplate"
                     @rename-volume="containers.renameVolume($event)" @submit="volumes = $event" />
                 <a-form-item v-if="section.keys.includes('resources')" label="资源限制">
-                    <workload-resources :form="settings.resources">
+                    <workload-resources :form="settings.resources" :limit-min="limitMin">
                         <slot name="resources" />
                     </workload-resources>
                 </a-form-item>
@@ -74,7 +74,7 @@
 import { computed, ref, watch } from 'vue';
 import { Message } from '@arco-design/web-vue';
 import { k8sproxy } from '@/utils/api';
-import { resourceError } from '@/utils/workload-resources.mjs';
+import { containerResources, podMinimumError, podResourceMinima, resourceError } from '@/utils/workload-resources.mjs';
 import { identifierLimit, validIdentifier, workloadKinds } from '@/utils/workload-form.mjs';
 import AppFormContainer from './app-form-container.vue';
 import AppFormVolumes from './app-form-volumes.vue';
@@ -103,6 +103,10 @@ const image = ref({ show: false, name: '' });
 const volumeEditors = ref([]);
 const volumes = ref({ volumes: [], volumeClaimTemplates: [] });
 const batch = computed(() => props.apiGroup === 'batch');
+// 容器与全局配置在同一表单编辑，最小值应随尚未提交的容器配置更新。
+const limitMin = computed(() => batch.value ? undefined : podResourceMinima({
+    containers: (containers.value?.fl || []).map(entry => ({ resources: containerResources(entry) })),
+}));
 const subject = computed(() => batch.value ? '任务' : '应用');
 const nameField = computed(() => batch.value || props.fixedName ? 'name' : 'nameBefore');
 const nameRules = computed(() => props.fixedName ? [] : [
@@ -156,6 +160,14 @@ async function validate() {
         }
         Message.error((entry.pod ? '全局设置' : '容器 ' + entry.name) + '：' + error);
         return false;
+    }
+    if (limitMin.value) {
+        const error = podMinimumError(containerResources(props.settings.resources), limitMin.value);
+        if (error) {
+            expanded.value = true;
+            Message.error('全局设置：' + error);
+            return false;
+        }
     }
     return true;
 }

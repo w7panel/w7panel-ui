@@ -6,8 +6,8 @@ const disk = 'sysrunc.io/rootfs-disk-size';
 const memoryUnits = ['Gi', 'Mi'];
 
 const compute = [
-    { key: 'cpu', label: 'CPU', placeholder: 'CPU核数', units: ['核', 'm'], pair: ['cpuRequest', 'cpu'], labels: ['requests', 'limits'] },
-    { key: 'memory', label: '内存', placeholder: '内存大小', units: memoryUnits, pair: ['memoryRequest', 'memory'], labels: ['requests', 'limits'] },
+    { key: 'cpu', label: 'CPU', placeholder: 'CPU核数', units: ['核', 'm'], pair: ['cpuRequest', 'cpu'], labels: ['预留', '上限'] },
+    { key: 'memory', label: '内存', placeholder: '内存大小', units: memoryUnits, pair: ['memoryRequest', 'memory'], labels: ['预留', '上限'] },
 ];
 const bandwidth = { key: 'up', label: '带宽', units: ['Mbps', 'Gbps', 'kbps', 'bps'], pair: ['up', 'down'], labels: ['上行', '下行'] };
 const storage = { key: 'disk', label: '系统盘', placeholder: '系统盘大小', units: memoryUnits, pair: ['disk'] };
@@ -27,6 +27,50 @@ function suffix(unit) {
     return unit === '核' ? '' : unit.replace(/bps$/, '');
 }
 
+export function resourceUnitFactor(unit) {
+    return quantity('1' + suffix(unit));
+}
+
+// 容器明细、Pod 最小值和配额统计都计入初始化容器。
+export function podContainers({ containers = [], initContainers } = {}) {
+    return initContainers?.length ? containers.concat(initContainers) : containers;
+}
+
+export function containerTotal(containers, key, kind = 'limits') {
+    const total = containers.reduce((sum, { resources }) => {
+        const limit = resources?.limits?.[key];
+        // Kubernetes 对仅设置上限的资源默认使用该上限作为预留，显式的 0 仍保留。
+        return sum + quantity(kind === 'requests' ? resources?.requests?.[key] ?? limit : limit);
+    }, 0);
+    // 避免 100m + 200m 的浮点尾差使 0.3 核无法通过下限校验。
+    return key === 'cpu' ? Number(total.toPrecision(12)) : total;
+}
+
+export function podResourceMinima(spec) {
+    const containers = podContainers(spec);
+    const minima = {};
+    for (const { key } of compute) {
+        minima[key] = containerTotal(containers, key);
+        minima[key + 'Request'] = containerTotal(containers, key, 'requests');
+    }
+    return minima;
+}
+
+export function podMinimumError(resources, minima) {
+    for (const { key, label } of compute) {
+        for (const kind of ['limits', 'requests']) {
+            const value = resources?.[kind]?.[key];
+            const request = kind === 'requests';
+            const minimum = minima[request ? key + 'Request' : key];
+            if (value == null || !(quantity(value) < minimum)) continue;
+            const unit = key === 'cpu' ? '核' : minimum >= 1024 ** 3 ? 'Gi' : 'Mi';
+            const field = request ? '预留不能低于容器预留之和' : '上限不能低于容器限制之和';
+            return `${label} ${field} ${minimum / resourceUnitFactor(unit)} ${unit}`;
+        }
+    }
+    return '';
+}
+
 function readRow(form, row, raw) {
     const values = raw.map(value => value == null ? '' : String(value));
     const present = values.filter(Boolean);
@@ -38,14 +82,13 @@ function readRow(form, row, raw) {
     if (row.units === memoryUnits && present.some(value => !memoryUnits.includes(rawUnit(value)) && quantity(value) % 1024 ** 3)) {
         options.push('Mi');
     }
-    const factor = unit => quantity('1' + suffix(unit));
-    const unit = options.sort((a, b) => factor(a) - factor(b))[0] || row.units[0];
+    const unit = options.sort((a, b) => resourceUnitFactor(a) - resourceUnitFactor(b))[0] || row.units[0];
     form[row.key + 'Dw'] = unit;
     row.pair.forEach((key, i) => {
         const value = values[i];
         if (!value) form[key] = '';
         else if (rawUnit(value) === suffix(unit)) form[key] = value.replace(/[a-zA-Z]+$/, '');
-        else form[key] = String(quantity(value) / factor(unit));
+        else form[key] = String(quantity(value) / resourceUnitFactor(unit));
     });
     if (present.length === 2 && quantity(present[0]) !== quantity(present[1])) form.merged = false;
 }
@@ -141,7 +184,7 @@ export function resourceError(form) {
             return row.label + ' 必须是非负数';
         }
         if (compute.includes(row) && values.every(value => value !== '') && Number(values[0]) > Number(values[1])) {
-            return row.label + ' 的 requests 不能超过 limits';
+            return row.label + ' 的预留不能超过上限';
         }
     }
     return '';

@@ -3,9 +3,10 @@
     <div class="bg-white padding-20">
       <a-table :data="rows" :loading="loading" row-key="name" :pagination="false" :bordered="false" :scroll="{ x: 1250 }">
         <template #columns>
-          <a-table-column title="分组名称" :width="156">
+          <a-table-column title="分组名称" :width="184">
             <template #cell="{record}">
               <a-link @click="$emit('open', record.name)">{{ record.title }}</a-link>
+              <a-tag v-if="isSystemBatchGroup(record.group)" class="ml-4" color="blue" size="small">系统任务</a-tag>
               <div class="hint" v-if="record.title !== record.name">{{ record.name }}</div>
             </template>
           </a-table-column>
@@ -173,6 +174,7 @@
     deactivated() { this.stopUsage?.(); },
     beforeUnmount() { this.stopUsage?.(); },
     methods: {
+      isSystemBatchGroup,
       showUsage(group, visible) {
         const key = group.metadata.uid || group.metadata.name;
         if (!visible && key !== this.usageGroup) return;
