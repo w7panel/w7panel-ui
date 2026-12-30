@@ -81,6 +81,10 @@ export function getSchedulingGroup(resource: any, namespace: string, kind = reso
         if (owner && owner !== namespace) return '';
         return resource?.metadata?.labels?.['w7panel.com/group-name'] || clusterGroupName(namespace, annotations['meta.helm.sh/release-name']);
     }
+    if (['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)) {
+        const label = resource?.metadata?.labels?.['w7panel.com/group-name'];
+        if (label) return label;
+    }
     if (kind === 'CronJob') return getSchedulingGroup(resource?.spec?.jobTemplate, namespace, 'Job');
     if (kind === 'Pod') return '';
     return getSchedulingGroup(resource?.spec?.template, namespace, 'Pod');
@@ -101,15 +105,15 @@ export function manualReplicaPatch(resource: any, replicas: number) {
     };
 }
 
-// 存量 Helm 服务的目标可能只保存在分组状态中。提交相同数量时核对实际归属，
-// 普通 Helm 发布不应遗留调度目标，改成其他副本数时由后端照常记录。
+// 标签或 Helm 自动关联的目标可能只保存在分组状态中。提交相同数量时核对实际归属，
+// 避免在分组尚未创建或已经删除时写入调度目标。
 export async function resolveManualReplicaPatch(client: any, resource: any, replicas: number) {
     const patch = manualReplicaPatch(resource, replicas);
     const annotations = resource?.metadata?.annotations;
     if (!patch.metadata || annotations?.['w7panel.com/group-name'] ||
         annotations?.['w7panel.com/desired-replicas'] != null) return patch;
     // 顶层发布身份优先。分组删除后，模板可能仍有 Webhook 注入的旧组名。
-    if (!annotations?.['meta.helm.sh/release-name'] &&
+    if (!annotations?.['meta.helm.sh/release-name'] && !resource?.metadata?.labels?.['w7panel.com/group-name'] &&
         resource?.spec?.template?.metadata?.annotations?.['w7panel.com/group-name']) return patch;
     const specOnly = { spec: patch.spec };
     if (replicas !== resource.spec?.replicas) return specOnly;

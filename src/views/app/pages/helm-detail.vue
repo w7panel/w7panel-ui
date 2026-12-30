@@ -157,7 +157,7 @@ import PodResourceModal from './pod-resource-modal.vue';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
-import { collectResources, readGroupWorkloads, workloadKinds, quotaSummary, quotaRows, quantity, formatOverviewQuota, perPod,
+import { collectResources, readGroupWorkloads, workloadKinds, quotaSummary, quotaRows, quantity, formatOverviewQuota, quotaAfterStart,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, loadClusterTotals, quotaUsage, workloadLimitsText, copyWorkload,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
@@ -540,9 +540,7 @@ export default {
                             await this.checkQuotas();
                             for (const quota of this.quotas) {
                                 if (quota.total == null) continue;
-                                const increase = targets.reduce((sum, row) =>
-                                    sum + perPod(row.app, quota.key) * row.targetReplicas, 0);
-                                const after = Math.max(quota.computed, quota.allocated) + increase;
+                                const after = quotaAfterStart(quota, targets);
                                 if (!Number.isFinite(after)) throw new Error('无法确认可用配额，请刷新后再试');
                                 if (after > quota.total + 1e-9) throw new Error('启动后' + quota.name + '将超出配额');
                             }
