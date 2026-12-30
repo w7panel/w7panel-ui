@@ -22,7 +22,6 @@ function createEditor(modules, installOptions, k8sproxy) {
         require: name => name === '@/utils/api' ? { panelApi, k8sproxy }
             : name === '@/utils/domain-white-list' ? { async loadDomainWhiteList() { throw new Error('forbidden'); } }
             : name === '@/utils/app-install-params' ? require('../src/utils/app-install-params.ts')
-            : name === '@/utils/app-install-resources' ? require('../src/utils/app-install-resources.ts')
             : name === '@/utils/app-install-domain-group-values' ? require('../src/utils/app-install-domain-group-values.js')
             : { default: {}, getK8sinfo: () => ({}), getAppGroupApplicationType: () => '' },
         setTimeout: () => assert.fail('capture must not schedule a CRD preview'),
@@ -48,7 +47,7 @@ function createEditor(modules, installOptions, k8sproxy) {
 test('batch capture reuses installer controls without running install, upgrade or CRD checks', async () => {
     const modules = [{ identifie: 'api', requireInstall: true, isRoot: true, deployName: 'old', startParams: [
         { name: 'PORT', type: 'text', lock: true },
-        { name: 'CPU', type: 'resource-cpu', lock: true },
+        { name: 'CPU', type: 'text', lock: true },
     ] }];
     const installOptions = [{ identifie: 'api', replicas: 3, envKv: [{name:'PORT',value:'8080'}, {name:'CPU',value:'1'}] }];
     const { editor, component, params, requests, events } = createEditor(modules, installOptions);
@@ -59,7 +58,7 @@ test('batch capture reuses installer controls without running install, upgrade o
         {name:'persistence.size', values_text:'%STORAGE_SIZE%', module_name:'root'},
         {name:'persistence.mode', values_text:'%STORAGE_RW_MODE%', lock:true},
         {name:'DOMAIN', values_text:'%DOMAIN_SSL_URL%', module_name:'root'},
-        {name:'LIMIT', type:'resource-cpu', module_name:'root', hidden:false},
+        {name:'LIMIT', type:'text', module_name:'root', hidden:false},
     ]}]);
     const [storage, domain, limit] = document.startParams;
     assert.equal(storage.form.storageClassName.lock, true);
@@ -81,10 +80,7 @@ test('batch capture reuses installer controls without running install, upgrade o
     const [form] = editor.form.forms;
     assert.ok(form.startParams.every(field => !field.lock));
     assert.equal(form.startParams[0].value, '8080');
-    assert.equal(form.resourceNoLimit, false);
-    form.resourceNoLimit = true;
-    assert.equal(editor.buildConfigDraft().installOptions[0].envKv[1].value, '');
-    form.resourceNoLimit = false;
+    assert.equal(Object.hasOwn(form, 'resourceNoLimit'), false);
     assert.equal(editor.buildConfigDraft().installOptions[0].envKv[1].value, '1');
     form.startParams[0].value = '9000';
     form.domainGroups = [{param:'default',host:'shop.example.test',autoResolve:true}];

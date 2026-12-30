@@ -209,28 +209,8 @@
                                     <span @click="imgShow=true;" class="ml-10 c-blue cursor" style="flex-shrink:0;">新建</span>
                                 </a-form-item> -->
 
-                                <a-form-item v-if="item.startParams.some(sp => isResourceParam(sp) && !sp.hidden)" label="资源配置">
-                                    <div class="install-resource-fields">
-                                        <div class="df ai-c install-resource-toggle">
-                                            <a-switch v-model="item.resourceNoLimit" :disabled="formReadOnly || (batchCapture && !item.startParams.some(p => isResourceParam(p) && !p.hidden && !p.lock))" />
-                                            <span class="ml-10">不限制资源</span>
-                                        </div>
-                                        <div class="install-resource-hint">开启后不限制资源。关闭后可填写，留空的项目仍不限制。</div>
-                                        <!-- Reset the form item's cached validation when the limit switch changes. -->
-                                        <template v-for="(sp,index) in item.startParams" :key="(sp.param || sp.name) + ':' + item.resourceNoLimit">
-                                            <a-form-item v-if="isResourceParam(sp) && !sp.hidden" :label="sp.title" :field="'startParams['+index+'].value'"
-                                                label-align="left" :label-col-props="{flex:'0 0 64px'}" :wrapper-col-props="{flex:'1'}"
-                                                v-bind="paramValidation(sp, item)">
-                                                <a-input v-model="sp.value" :disabled="item.resourceNoLimit || sp.lock || formReadOnly"
-                                                    :input-attrs="{'aria-label':sp.title, inputmode:'decimal'}" placeholder="不限制">
-                                                    <template v-if="sp.unit" #append>{{ sp.unit }}</template>
-                                                </a-input>
-                                            </a-form-item>
-                                        </template>
-                                    </div>
-                                </a-form-item>
                                 <div v-for="(sp,index) in item.startParams" :key="sp.param || sp.name">
-                                    <a-form-item v-if="!isResourceParam(sp) && !sp.hidden && ((batchCapture && sp.module_name) || !['%DOMAIN_HOST%', '%DOMAIN_URL%', '%DOMAIN_SSL_URL%'].includes(sp.values_text))" @change="testInstallStatus" :label="sp.title" :field="'startParams['+index+'].value'"
+                                    <a-form-item v-if="!sp.hidden && ((batchCapture && sp.module_name) || !['%DOMAIN_HOST%', '%DOMAIN_URL%', '%DOMAIN_SSL_URL%'].includes(sp.values_text))" @change="testInstallStatus" :label="sp.title" :field="'startParams['+index+'].value'"
                                         v-bind="paramValidation(sp, item)">
                                         <template #label>
                                             <span class="form-label">{{sp.title}}</span>
@@ -337,7 +317,6 @@
 import { logicalGroupName, getAppGroupNetworkStatus, getAppGroupTitle, appGroupIdentity, clusterGroupName, groupPath, groupListPath, getAppGroupApi } from '@/utils/appgroup';
 import { panelApi } from '@/utils/api';
 import { installParamDefaults } from '@/utils/app-install-params';
-import { isResourceParam, resourceParamValue, resourceParamError } from '@/utils/app-install-resources';
 import { k8sproxy } from '@/utils/api';
 import {
     getAppGroupApplicationType,
@@ -549,9 +528,7 @@ export default {
     methods: {
         paramValidation(field, item) {
             if (this.batchCapture && field.lock) return {};
-            const rules = isResourceParam(field)
-                ? [{ validator: (value, callback) => callback(resourceParamError(field, item.resourceNoLimit) || undefined) }]
-                : [{ required: field.required, message: '内容不能为空' }, this.validator(field)];
+            const rules = [{ required: field.required, message: '内容不能为空' }, this.validator(field)];
             const errors = this.validation?.get(item.identifie);
             const help = field.type === 'storage' ? Object.values(field.form).map(f => errors?.get(f.name)).find(Boolean)
                 : errors?.get(field.name);
@@ -652,7 +629,6 @@ export default {
             }catch(error){login.required=true;login.error=error?.response?.data?.error || '仓库登录配置保存失败';this.step=0}
             finally{login.loading=false}
         },
-        isResourceParam,
         hasOwn(object, key){
             return Object.prototype.hasOwnProperty.call(object || {}, key);
         },
@@ -1167,7 +1143,6 @@ export default {
                         this.capturedInstallOption(i.identifie)?.domainGroups || moduleParams.values.domainGroups || [],
                         this.whiteList, {...i, inheritDefault: !this.batchCapture && index > 0}),
                     startParams: startParams, // 启动参数
-                    resourceNoLimit: !startParams.some(param => isResourceParam(param) && this.hasOwn(capturedValues, param.name) && capturedValues[param.name] !== ''),
                     outModuleNames: i.outModuleNames || [], // 依赖应用
                     dependsOnes: i.dependsOnes || [],
                 };
@@ -1770,7 +1745,7 @@ export default {
                         }
                         return;
                     }
-                    envKv.push({ name: j.name, value: isResourceParam(j) ? resourceParamValue(j, i.resourceNoLimit) : j.value,});
+                    envKv.push({ name: j.name, value: j.value });
                 })
 
                 let volumesMounts = i.volumesMounts?.map?.(({type, ...mount})=>mount) || []
@@ -1868,11 +1843,6 @@ export default {
         // 安装
         async install(){
             if (this.formReadOnly) return;
-            for (const item of this.form.forms.filter(item => item.requireInstall || item.isInstall)) {
-                const error = item.startParams.filter(param => isResourceParam(param) && !(this.batchCapture && param.lock))
-                    .map(param => resourceParamError(param, item.resourceNoLimit)).find(Boolean);
-                if (error) { this.$message.error(error); return; }
-            }
             if(!this.validateDomainGroups()){return}
             if(!this.batchCapture && !this.syncModuleStartParams(true)){return}
             clearTimeout(this.crdPreviewTimer);
@@ -2307,12 +2277,7 @@ export default {
 }
 .form-label{display:inline-block;width:max-content;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;line-height:1.5;max-width:160px;vertical-align:middle;}
 .install-domain-hint :deep(.arco-alert){margin:0 0 20px;}
-.install-resource-fields{width:100%;}
 .storage-details-toggle{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;font-size:14px;line-height:20px;white-space:nowrap;}
-.install-resource-toggle{min-height:32px;}
-.install-resource-hint{margin:4px 0 16px;color:var(--color-text-3);font-size:12px;line-height:20px;}
-.install-resource-fields :deep(.arco-form-item){margin-bottom:12px;}
-.install-resource-fields :deep(.arco-form-item:last-child){margin-bottom:0;}
 .crd-notice-emphasis{color:#ff3b30;}
 .crd-notice :deep(.arco-alert-title){font-size:16px;}
 .crd-notice-list{margin:8px 0 0;padding-inline-start:18px;}
