@@ -71,7 +71,7 @@ export function podNetworkRateQuery(podSelector, counter) {
 
 export function formatPodBandwidth(value) {
     const sample = Array.isArray(value) ? value.at(-1) : value;
-    if (sample == null || !Number.isFinite(Number(sample))) return '—';
+    if (sample == null || !Number.isFinite(Number(sample))) return '-';
     const bits = Number(sample);
     if (bits >= 1e6) return `${Number((bits / 1e6).toFixed(2))} Mbps`;
     if (bits >= 1e3) return `${Number((bits / 1e3).toFixed(2))} Kbps`;

@@ -4,19 +4,19 @@
         :cancel-button-props="{disabled: saving}" :ok-loading="saving"
         :on-before-ok="save" @cancel="$emit('close')">
         <a-spin :loading="saving" style="width:100%">
-            <workload-resources :form="form" />
+            <workload-resources :form="form" :slider-max="sliderMax" />
         </a-spin>
         <a-alert v-if="error" type="error" class="mt-10">{{ error }}</a-alert>
     </a-modal>
 </template>
 
 <script setup>
-import { onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import { Message } from '@arco-design/web-vue';
 import WorkloadResources from '@/components/workload-resources.vue';
 import { k8sproxy } from '@/utils/api';
 import { resourceForm } from '@/utils/workload-resources.mjs';
-import { savePodResources } from '@/utils/app-overview.mjs';
+import { podSliderMaxima, savePodResources } from '@/utils/app-overview.mjs';
 
 const props = defineProps({
     app: { type: Object, required: true },
@@ -26,6 +26,7 @@ const props = defineProps({
 const emit = defineEmits(['close', 'saved']);
 const template = props.app.spec.template;
 const form = ref(resourceForm(template.spec.resources, template.metadata?.annotations || {}));
+const sliderMax = computed(() => podSliderMaxima(props.group));
 const saving = ref(false);
 const error = ref('');
 const controller = new AbortController();

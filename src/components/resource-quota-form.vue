@@ -15,7 +15,8 @@
         </resource-values>
         <resource-values v-else label="带宽" placeholder="数量" :values="[up.value]" :disabled="[disabled || !up.checked]"
           @input="up.value = $event" />
-        <a-input size="large" readonly :model-value="splitBandwidth && up.unit !== down.unit ? '见输入框' : up.unit + 'bps'" />
+        <a-input size="large" readonly :disabled="disabled || !(up.checked || (splitBandwidth && down.checked))"
+          :model-value="splitBandwidth && up.unit !== down.unit ? '见输入框' : up.unit + 'bps'" />
         <a-checkbox :disabled="disabled" :model-value="splitBandwidth" @change="toggleSplit">上下行</a-checkbox>
       </template>
       <template v-else>
@@ -25,10 +26,10 @@
         <a-select v-if="field.units" size="large" v-model="quotas[field.key].unit" :disabled="disabled || !quotas[field.key].checked">
           <a-option v-for="unit in quotas[field.key].units" :key="unit" :value="unit">{{ unit }}</a-option>
         </a-select>
-        <a-input v-else size="large" readonly :model-value="field.unit" />
+        <a-input v-else size="large" readonly :disabled="disabled || !quotas[field.key].checked" :model-value="field.unit" />
       </template>
     </div>
-    <span class="hint">仅勾选的资源参与配额限制，取消勾选{{ clearOnDisable ? '并保存后会清空对应数值' : '会保留数值' }}。取消区分上下行时，两个方向均使用上行配置。</span>
+    <span class="hint">仅勾选的资源参与配额限制，取消勾选{{ clearOnDisable ? '并保存后会清空对应数值' : '会保留数值' }}。</span>
   </div>
 </template>
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, readInstall, loadAppInstallation, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     observeGroupUsage, quantity, quotaRows, quotaSummary, quotaAfterStart, podResourcePatch, saveInstallConfig, workloadRow,
-    loadClusterTotals, savePodResources, quotaUsage,
+    loadClusterTotals, podSliderMaxima, savePodResources, quotaUsage,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
 import { resourceForm } from '../src/utils/workload-resources.mjs';
@@ -121,6 +121,23 @@ test('missing and disabled limits are not displayed as zero or inferred from rep
     assert.ok(quotaSummary({ spec: {} }).every(item => item.total === null));
     const limits = { coveredResources: ['memory'], resources: { cpu: '4' } };
     assert.ok(quotaSummary({ spec: { scheduling: { resourceLimits: limits } } }).every(item => item.total === null));
+});
+
+test('Pod sliders use enabled group quotas, the stricter bandwidth direction and per-resource defaults', () => {
+    const defaults = { cpu: 16, memory: quantity('64Gi'), up: 2000e6, disk: quantity('2048Gi') };
+    assert.deepEqual(podSliderMaxima({}), defaults);
+    const { group } = fixture();
+    const limits = group.spec.scheduling.resourceLimits;
+    limits.coveredResources.push('rootfs-disk-size');
+    Object.assign(limits.resources, {
+        cpu: '750m', memory: '512Mi', 'rootfs-disk-size': '10Gi', 'ingress-bandwidth': '50M',
+    });
+    assert.deepEqual(podSliderMaxima(group), { cpu: 0.75, memory: quantity('512Mi'), up: 50e6, disk: quantity('10Gi') });
+    limits.coveredResources = ['memory', 'ingress-bandwidth', 'rootfs-disk-size'];
+    Object.assign(limits.resources, { memory: '0', 'ingress-bandwidth': '3G', 'rootfs-disk-size': 'invalid' });
+    assert.deepEqual(podSliderMaxima(group), { ...defaults, up: 3e9 });
+    limits.coveredResources = ['egress-bandwidth'];
+    assert.deepEqual(podSliderMaxima(group), { ...defaults, up: 100e6 });
 });
 
 test('namespace-aware manifest, status and live services merge without duplicate rows', () => {

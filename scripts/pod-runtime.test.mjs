@@ -66,8 +66,8 @@ test('reads eth0 receive and transmit counters, converts bytes to bits and forma
     assert.equal(formatPodBandwidth(0), '0 bps');
     assert.equal(formatPodBandwidth([0, 1600]), '1.6 Kbps');
     assert.equal(formatPodBandwidth(1250000), '1.25 Mbps');
-    assert.equal(formatPodBandwidth(null), '—');
-    assert.equal(formatPodBandwidth(NaN), '—');
+    assert.equal(formatPodBandwidth(null), '-');
+    assert.equal(formatPodBandwidth(NaN), '-');
 });
 
 test('reads receive and transmit packet rates on eth0 without converting packets to bits', () => {

@@ -96,7 +96,8 @@
                         <template #cell="{record}">
                             <div v-if="record.isApp" class="resource-title">
                                 <button class="resource-name" @click="navigate(record,'detail')">{{ record.name }}</button>
-                                <a-badge :status="statusColor(record.status)" :text="record.status || '未知'" />
+                                <a-badge v-if="record.status" :status="statusColor(record.status)" :text="record.status" />
+                                <span v-else>-</span>
                             </div>
                             <span v-else>{{ record.name }}</span>
                             <small>{{ workloadKinds[record.kind] || record.kind }}{{record.namespace !== namespace ? ' · ' + record.namespace : ''}}</small>
@@ -105,7 +106,7 @@
                     <a-table-column title="就绪" :width="84">
                         <template #cell="{record}">
                             <span v-if="record.app" :title="record.stopped ? '启动时将恢复 ' + record.targetReplicas + ' 个副本' : undefined">{{ record.ready }} / {{ record.targetReplicas }}</span>
-                            <span v-else>—</span>
+                            <span v-else>-</span>
                         </template>
                     </a-table-column>
                     <a-table-column title="资源限制（单副本资源 * 副本数量）" :width="380">

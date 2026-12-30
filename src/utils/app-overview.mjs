@@ -158,6 +158,21 @@ function configuredLimits(group) {
     });
 }
 
+// 滑条使用组内已启用的总配额。保存时仍按副本数和其他工作负载的占用校验。
+export function podSliderMaxima(group) {
+    const limits = new Map(configuredLimits(group)
+        .filter(({ total }) => Number.isFinite(total) && total > 0)
+        .map(({ key, total }) => [key, total]));
+    // 合并设置同时写入上下行，单向限额也应生效。
+    const bandwidth = Math.min(limits.get(egress) ?? Infinity, limits.get(ingress) ?? Infinity);
+    return {
+        cpu: limits.get('cpu') ?? 16,
+        memory: limits.get('memory') ?? 64 * 1024 ** 3,
+        up: Number.isFinite(bandwidth) ? bandwidth : bandwidthScale,
+        disk: limits.get(rootfsDisk) ?? 2048 * 1024 ** 3,
+    };
+}
+
 // Keep the five visible quota fields separate from scheduling and per-pod limits.
 export function quotaSummary(group) {
     const totals = new Map(configuredLimits(group).map(row => [row.key, row.total]));

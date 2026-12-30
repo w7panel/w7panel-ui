@@ -23,7 +23,7 @@ test('CPU units use Chinese labels in the selector and summary while YAML retain
     const container = resourceForm({ requests: { cpu: '250m' }, limits: { cpu: '500m' } });
     const [cpu] = resourceRows(container);
     assert.deepEqual(cpu.units.map(resourceUnitLabel), ['核', '毫核']);
-    assert.equal(resourceSummary(container)[0].text, 'requests 250 毫核 / limits 500 毫核');
+    assert.equal(resourceSummary(container)[0].text, '预留 250 毫核 / 上限 500 毫核');
     assert.equal(containerResources(container).limits.cpu, '500m');
     const pod = resourceForm(null, { [disk]: '10Gi' });
     assert.deepEqual(resourceRows(pod).map(row => row.placeholder || row.label), ['CPU核数', '内存大小', '带宽', '系统盘大小']);
@@ -126,7 +126,7 @@ test('resource validation accepts zero and rejects negative or inverted pairs', 
     const form = resourceForm({ requests: { cpu: '0' }, limits: { cpu: '1' } }, {});
     assert.equal(resourceError(form), '');
     form.cpuRequest = '2';
-    assert.match(resourceError(form), /CPU.*requests/);
+    assert.match(resourceError(form), /CPU.*预留不能超过上限/);
     form.cpu = '';
     form.down = '-2';
     assert.match(resourceError(form), /带宽/);
@@ -194,6 +194,75 @@ const renderer = Vue.createRenderer({
 const textOf = el => el.text + el.children.map(textOf).join('');
 const nodes = el => [el, ...el.children.flatMap(nodes)];
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function mountResourceControls(t, component, props) {
+    const root = node();
+    const app = renderer.createApp(() => Vue.h(component, props()));
+    for (const tag of ['a-slider', 'a-checkbox', 'a-input', 'a-select', 'a-option']) {
+        app.component(tag, attrs => Vue.h('div', { ...attrs, tag }));
+    }
+    app.mount(root);
+    t.after(() => app.unmount());
+    return tag => nodes(root).filter(el => el.tag === tag);
+}
+
+test('fixed quota units follow the enabled bandwidth directions and concurrency setting', async t => {
+    const quota = await import('../src/utils/resource-quota.mjs');
+    const component = loadComponent('components/resource-quota-form.vue', {
+        './resource-values.vue': { default: loadComponent('components/resource-values.vue') },
+        '@/utils/resource-quota.mjs': quota,
+    });
+    const form = Vue.reactive(quota.createQuotaForm());
+    const controls = mountResourceControls(t, component, () => ({ ...form }));
+    const disabled = () => controls('a-input').filter(el => el.readonly != null).map(el => el.disabled);
+    assert.deepEqual(disabled(), [true, true]);
+    form.splitBandwidth = true;
+    form.quotas['ingress-bandwidth'].checked = true;
+    form.quotas.pods.checked = true;
+    await Vue.nextTick();
+    assert.deepEqual(disabled(), [false, false]);
+    form.splitBandwidth = false;
+    await Vue.nextTick();
+    assert.deepEqual(disabled(), [true, false]);
+});
+
+test('only the standalone merged editor synchronizes sliders and inputs without overwriting initial values', async t => {
+    const component = loadComponent('components/workload-resources.vue', {
+        './resource-values.vue': { default: loadComponent('components/resource-values.vue') },
+        '@/utils/workload-resources.mjs': await import('../src/utils/workload-resources.mjs'),
+        '@/utils/resource-quota.mjs': await import('../src/utils/resource-quota.mjs'),
+        '@/utils/auth': { getUserInfo: () => ({}) },
+    });
+    const form = Vue.reactive(resourceForm({ limits: { cpu: '250m', memory: '512Mi' } }, { [disk]: '32Gi' }));
+    const sliderMax = Vue.ref();
+    const controls = mountResourceControls(t, component, () => ({ form, sliderMax: sliderMax.value }));
+    const sliders = () => controls('a-slider');
+    assert.equal(sliders().length, 0);
+    sliderMax.value = { cpu: 1.5, memory: quantity('1Gi'), up: 25e6, disk: quantity('20Gi') };
+    await Vue.nextTick();
+    assert.deepEqual(sliders().map(el => [el.max, el['model-value']]), [[1500, 250], [1024, 512], [25, 0], [20, 20]]);
+    assert.deepEqual([form.cpuRequest, form.up, form.down, form.disk], ['', '', '', '32']);
+    sliders()[0]['onUpdate:modelValue'](747); // A slightly off-centre click on the 750m mark
+    sliders()[2]['onUpdate:modelValue'](12.5);
+    await Vue.nextTick();
+    assert.deepEqual([form.cpuRequest, form.cpu, form.up, form.down], ['750', '750', '12.5', '12.5']);
+    assert.equal(controls('a-input')[0]['model-value'], '750');
+    controls('a-input')[1]['onUpdate:modelValue']('256');
+    controls('a-select')[2]['onUpdate:modelValue']('Gbps');
+    await Vue.nextTick();
+    assert.equal(sliders()[1]['model-value'], 256);
+    assert.equal(sliders()[2].max, 0.025);
+    sliderMax.value.up = 100;
+    await Vue.nextTick();
+    sliders()[2]['onUpdate:modelValue'](1e-7);
+    assert.equal(form.up, '0.0000001');
+    assert.equal(form.down, form.up);
+    controls('a-checkbox')[0].onChange(false);
+    await Vue.nextTick();
+    assert.equal(sliders().length, 0);
+    assert.deepEqual(controls('a-input').map(el => el['input-attrs']['aria-label']),
+        ['CPU 预留', 'CPU 上限', '内存 预留', '内存 上限', '带宽 上行', '带宽 下行', '系统盘']);
+});
 
 // Exercise the two real editors together, with a single container and no cluster requests.
 const containerEditor = loadComponent('components/app-form-container.vue');
