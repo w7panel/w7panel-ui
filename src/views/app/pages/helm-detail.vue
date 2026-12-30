@@ -102,18 +102,24 @@
                             <small>{{ workloadKinds[record.kind] || record.kind }}{{record.namespace !== namespace ? ' · ' + record.namespace : ''}}</small>
                         </template>
                     </a-table-column>
-                    <a-table-column title="就绪" :width="84">
+                    <a-table-column title="副本状态" :width="144">
                         <template #cell="{record}">
-                            <span v-if="record.app" :title="record.stopped ? '启动时将恢复 ' + record.targetReplicas + ' 个副本' : undefined">{{ record.ready }} / {{ record.targetReplicas }}</span>
+                            <template v-if="record.app">
+                                <span :title="record.stopped ? '启动时将恢复 ' + record.targetReplicas + ' 个副本' : undefined">{{ record.ready }} / {{ record.targetReplicas }}</span>
+                                <a-link v-if="canEditReplicas(record)" class="ml-10" aria-label="修改副本数量"
+                                    :disabled="loading || batching" @click="editReplicas=record.app">修改</a-link>
+                            </template>
                             <span v-else>-</span>
                         </template>
                     </a-table-column>
-                    <a-table-column title="资源限制（单副本资源 * 副本数量）" :width="380">
+                    <a-table-column title="资源限制" :width="320">
                         <template #cell="{record}">
-                            {{ limitsText(record) }}
-                            <a-link v-if="editable && appGroup && record.app" class="ml-10" :disabled="loading || batching" @click="openPod(record)">修改</a-link>
-                            <div v-if="record.app && record.containerLimits?.length > 1">
-                                <a-popover position="bottom" :trigger="['hover', 'focus']">
+                            {{ record.limits.total }}
+                            <a-link v-if="editable && appGroup && record.app" class="ml-10" aria-label="修改资源限制"
+                                :disabled="loading || batching" @click="openPod(record)">修改</a-link>
+                            <small v-if="record.limits.formula || record.containerLimits?.length > 1" class="limit-formula">
+                                {{ record.limits.formula }}
+                                <a-popover v-if="record.containerLimits?.length > 1" position="bottom" :trigger="['hover', 'focus']">
                                     <span class="container-count" tabindex="0">等{{ record.containerLimits.length }}个容器</span>
                                     <template #content>
                                         <div class="container-limits">
@@ -124,7 +130,7 @@
                                         </div>
                                     </template>
                                 </a-popover>
-                            </div>
+                            </small>
                         </template>
                     </a-table-column>
                     <a-table-column title="操作" :width="176" fixed="right">
@@ -143,8 +149,10 @@
                 </template>
             </a-table>
         </section>
-        <resource-quota-modal v-if="editQuota && canEditQuota" :edit="editQuota" :save="saveQuota" @cancel="editQuota=null" />
-        <pod-resource-modal v-if="editPod && editable && appGroup" :app="editPod" :group="appGroup" :apps="apps"
+        <resource-quota-modal v-if="editQuota && canEditQuota" :edit="editQuota" :save="saveQuota" @cancel="editQuota=null"
+            warning="启用相关配额后，请及时修改应用资源限制，未限制的会在下次启动时被拒绝准入。" />
+        <replica-drawer v-if="editReplicas && editable" :app="editReplicas" @close="editReplicas=null" @saved="load()" />
+        <pod-resource-modal v-if="editPod && editable && appGroup" :app="editPod" :group="appGroup" :apps="apps" :cluster-pods="clusterTotals.pods"
             @close="editPod=null" @saved="load()" />
         <a-modal v-if="editInfo" visible title="编辑应用名称" :on-before-ok="saveInfo" @cancel="editInfo=null"
             :ok-button-props="{disabled: !editInfo.title.trim() || editInfo.title.trim() === info.应用名称}">
@@ -167,6 +175,7 @@ import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
 import PodResourceModal from './pod-resource-modal.vue';
+import ReplicaDrawer from './replica-drawer.vue';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
@@ -178,7 +187,7 @@ export default {
     props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
     components: {
-        yamlDrawer, ResourceQuotaModal, PodResourceModal,
+        yamlDrawer, ResourceQuotaModal, PodResourceModal, ReplicaDrawer,
         SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
     },
     data() {
@@ -186,7 +195,7 @@ export default {
         return {
             liveUsage: {}, clusterTotals: {}, stopUsage: null, resources: [], keyword: '', filter: 'apps', workloadKinds,
             loading: false, batching: false, warning: '', request: 0, apis: {},
-            selectedKeys: [], appGroup: null, lifecycle: null, editInfo: null, editPod: null, tool: null, yamlData: null,
+            selectedKeys: [], appGroup: null, lifecycle: null, editInfo: null, editPod: null, editReplicas: null, tool: null, yamlData: null,
             failedIcon: '', editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
             debug: getUserInfo()?.['w7.cc/debug'] === 'true',
             permissions, editable: permissions.includes('app/apps/edit'),
@@ -257,7 +266,7 @@ export default {
             const text = this.keyword.trim().toLowerCase();
             return this.resources.filter(r => (this.filter === 'all' || (this.filter === 'apps' ? r.isApp : this.filter === r.kind))
                 && [r.name, r.kind, workloadKinds[r.kind]].some(v => v?.toLowerCase().includes(text)))
-                .map(row => row.app && !row.app.metadata.deletionTimestamp ? row : { ...row, disabled: true });
+                .map(row => ({ ...row, limits: workloadLimitsText(row), disabled: !row.app || !!row.app.metadata.deletionTimestamp }));
         },
     },
     watch: {
@@ -275,6 +284,7 @@ export default {
             this.liveUsage = {};
             if (this.stopUsage) this.startUsage();
             this.editQuota = null;
+            this.editReplicas = null;
             this.failedIcon = '';
             this.appGroup = this.lifecycle = this.editInfo = this.editPod = this.tool = this.yamlData = null;
             this.resources = [];
@@ -312,7 +322,11 @@ export default {
             if (['未就绪','未全部就绪','启动中','停用中','等待准入'].includes(status)) return 'warning';
             return 'normal';
         },
-        limitsText: workloadLimitsText,
+        canEditReplicas(row) {
+            return this.editable && !!this.appGroup && !this.appGroup.metadata.deletionTimestamp
+                && this.lifecycle?.enabled !== false && !row.suspended && !row.disabled
+                && ['Deployment', 'StatefulSet'].includes(row.kind);
+        },
         openPod(row) {
             if (!this.editable || !this.appGroup || !row.app || this.loading || this.batching) return;
             this.editPod = row.app;
@@ -432,7 +446,7 @@ export default {
                 // The installation controller applies switches and resource changes asynchronously.
                 if (rechecks > 0 && (pending ? pending() : ['启动中', '停用中'].includes(this.groupStatus))) {
                     this.lifecycleTimer = setTimeout(() => {
-                        if (this.request === id && !this.selectedKeys.length && !this.batching && !this.editInfo && !this.editQuota && !this.editPod && !this.yamlData) {
+                        if (this.request === id && !this.selectedKeys.length && !this.batching && !this.editInfo && !this.editQuota && !this.editPod && !this.editReplicas && !this.yamlData) {
                             this.load(rechecks - 1, pending);
                         }
                     }, 2500);
@@ -718,7 +732,8 @@ h4 { font-size: 16px; font-weight: 400; }
 .amount strong { font-size: 16px; color: var(--color-text-1); font-weight: 600; }
 .resource-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .resource-title :deep(.arco-badge) { white-space: nowrap; }
-.container-count { display: inline-block; margin-top: 4px; color: rgb(var(--primary-6)); font-size: 12px; cursor: help; }
+.limit-formula { display: flex; flex-direction: column; align-items: flex-start; row-gap: 4px; }
+.container-count { color: rgb(var(--primary-6)); cursor: help; }
 .container-limits { max-width: 80vw; max-height: 50vh; overflow: auto; }
 .container-limits > div { display: flex; justify-content: space-between; gap: 20px; white-space: nowrap; line-height: 24px; }
 .batch { margin-left: auto; }

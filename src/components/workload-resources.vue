@@ -1,11 +1,16 @@
 <template>
     <div class="resource-editor" :class="{ 'pod-editor': sliderMax }">
         <a-checkbox v-if="!limitsOnly" :model-value="form.merged" @change="changeMode">合并配置</a-checkbox>
-        <div class="resource-box">
-            <div v-for="row in rows" :key="row.key" class="resource-row" :class="{ 'with-slider': row.slider }">
+        <slot name="options" />
+        <div class="resource-box" :class="{ 'with-summary': $slots.summary }">
+            <slot name="before" />
+            <div v-for="row in rows" :key="row.key" class="resource-row" :class="{ 'with-slider': row.slider || row.track }">
                 <span>{{ row.label }}</span>
-                <a-slider v-if="row.slider" v-bind="row.slider" :model-value="sliderValue(row)" :aria-label="row.label"
-                    @update:model-value="setSliderValue(row, $event)" />
+                <div v-if="row.slider || row.track" class="slider-rail" :class="{ 'quota-rail': row.track }">
+                    <a-slider v-if="row.slider" v-bind="row.slider" :style="row.track"
+                        :model-value="sliderValue(row)" :aria-label="row.label"
+                        @update:model-value="setSliderValue(row, $event)" />
+                </div>
                 <resource-values v-if="row.split"
                     :label="row.label" :labels="row.labels" :values="row.pair.map(key => form[key])" :minima="row.minima"
                     @input="(value, i) => form[row.pair[i]] = value" @change="checkLimit(row, $event)" />
@@ -13,6 +18,7 @@
                     :values="[limitsOnly ? form[row.key] : mergedValue(form, row)]" :minima="[row.min]"
                     @input="setValue(row, $event)" @change="checkLimit(row)" />
                 <a-select v-model="form[row.key + 'Dw']" :options="row.options" size="large" @change="changeUnit(row)" />
+                <slot name="summary" :row="row" />
             </div>
             <slot />
         </div>
@@ -26,15 +32,18 @@ import { getUserInfo } from '@/utils/auth';
 import { quantity } from '@/utils/resource-quota.mjs';
 import { resourceRows, resourceUnitFactor, resourceUnitLabel, mergedValue, mergeRow } from '@/utils/workload-resources.mjs';
 
-const props = defineProps({ form: { type: Object, required: true }, limitsOnly: Boolean, sliderMax: Object, limitMin: Object });
+const props = defineProps({
+    form: { type: Object, required: true }, limitsOnly: Boolean, sliderMax: Object, limitMin: Object, remaining: Object,
+});
 const rows = computed(() => resourceRows(props.form).map(row => {
     const split = !props.limitsOnly && !props.form.merged && row.pair.length === 2;
     const minima = row.pair.map(field => minimum(row.key, field));
     const min = Math.max(...minima);
+    const showSlider = props.sliderMax && props.form.merged && !props.limitsOnly;
     return {
         ...row, split, min, minima,
         options: row.units.map(value => ({ value, label: resourceUnitLabel(value) })),
-        slider: props.sliderMax && props.form.merged && !props.limitsOnly ? sliderOptions(row.key, min) : null,
+        ...(showSlider ? sliderOptions(row.key, min) : {}),
     };
 }));
 
@@ -49,22 +58,29 @@ function minimum(key, field) {
 }
 function sliderOptions(key, min) {
     const factor = resourceUnitFactor(props.form[key + 'Dw']);
-    const max = inCurrentUnit(key, props.sliderMax[key]);
+    const total = inCurrentUnit(key, props.sliderMax[key]);
+    const remaining = key === 'up'
+        ? Math.min(props.remaining?.up ?? Infinity, props.remaining?.down ?? Infinity)
+        : props.remaining?.[key] ?? Infinity;
+    const max = Math.min(total, inCurrentUnit(key, remaining));
     const span = max - min;
-    // Arco 按跨度计算滑块位置，没有可滑动区间时保留数值输入。
-    if (!(span > 0)) return null;
+    const label = value => String(Number(value.toPrecision(5)));
+    // 整条轨道代表总配额。只有容器下限到剩余额度之间放置可交互的滑条。
+    const track = remaining === Infinity ? null : {
+        marginLeft: min / total * 100 + '%', width: span / total * 100 + '%',
+    };
+    if (!(span > 0)) return { track };
     // 小配额使用小数步长，最小粒度为 1 毫核、1 字节或 1 bit/s。
     const minimumStep = (key === 'cpu' ? 0.001 : 1) / factor;
     const scale = Number('1e' + (Math.floor(Math.log10(span)) - 2));
     const step = Math.min(span, 1, Math.max(minimumStep, scale));
-    const label = value => String(Number(value.toPrecision(5)));
     const marks = { [min]: label(min), [max]: label(max) };
     const divisions = max >= 100000 ? 2 : 4;
     for (let i = 1; i < divisions; i++) {
         const value = Number((min + Math.round(span * i / divisions / step) * step).toPrecision(12));
         if (value > min && value < max) marks[value] = label(value);
     }
-    return { min, max, step, marks };
+    return { track, slider: { min, max, step, marks } };
 }
 function sliderValue(row) {
     // 空值和超出默认刻度的已有配置只影响滑块位置，不能在回显时改写表单。
@@ -118,12 +134,24 @@ function checkLimit(row, index) {
 .resource-box { display:grid; gap:16px; padding:20px; background:var(--color-neutral-1); }
 .resource-row, :slotted(.resource-row) { display:grid; grid-template-columns:120px minmax(0,1fr) 96px; align-items:center; gap:8px; }
 .resource-row.with-slider { grid-template-columns:64px minmax(0,1fr) 104px 96px; }
-.with-slider .arco-slider { box-sizing:border-box; padding:6px 20px 22px; margin:0; }
-.with-slider :deep(.arco-slider-mark) { font-size:12px; line-height:18px; }
-@media (max-width:600px) {
+.slider-rail { position:relative; display:flex; align-items:center; height:16px; margin:0 10px; min-width:0; }
+.slider-rail .arco-slider { padding:0; margin:0; }
+.slider-rail :deep(.arco-slider-marks) { display:none; }
+.with-summary { margin-top:14px; gap:20px; --resource-slider-columns:64px minmax(0,1fr) 100px 96px 204px; }
+.with-summary .resource-row { grid-template-columns:64px minmax(0, 1fr) 96px 204px; }
+.with-summary .resource-row.with-slider { grid-template-columns:var(--resource-slider-columns); }
+.quota-rail::before { content:""; position:absolute; inset:6px 0; background:var(--color-neutral-4); border-radius:2px; }
+.quota-rail :deep(.arco-slider-track::before) { height:4px; background:rgb(var(--primary-2)); }
+.quota-rail :deep(.arco-slider-bar) { height:4px; }
+@media (max-width:820px) {
+    .with-summary .resource-row { grid-template-columns:60px minmax(0,1fr) 96px; }
+    .with-summary { --resource-slider-columns:60px minmax(0,1fr) 96px 96px; }
+}
+@media (max-width:640px) {
+    .pod-editor .resource-box { padding:14px; --resource-slider-columns:1fr minmax(72px, 112px) 96px; }
     .pod-editor .resource-row { grid-template-columns:minmax(0, 1fr) 96px; }
     .pod-editor .resource-row:not(.with-slider) > span { grid-column:1 / -1; }
-    .pod-editor .resource-row.with-slider { grid-template-columns:1fr minmax(72px, 112px) 96px; }
-    .with-slider .arco-slider { grid-area:2 / 1 / 3 / -1; }
+    .pod-editor .resource-row.with-slider { grid-template-columns:var(--resource-slider-columns); }
+    .slider-rail { grid-area:2 / 1 / 3 / -1; }
 }
 </style>

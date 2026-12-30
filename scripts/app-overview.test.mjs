@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, readInstall, loadAppInstallation, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     observeGroupUsage, quantity, quotaRows, quotaSummary, quotaAfterStart, podResourcePatch, saveInstallConfig, workloadRow,
-    loadClusterTotals, podSliderMaxima, savePodResources, quotaUsage,
+    loadClusterTotals, podSliderMaxima, loadPodQuotaContext, previewPodResources, savePodResources, quotaUsage,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
 import { podResourceMinima, resourceForm } from '../src/utils/workload-resources.mjs';
@@ -138,6 +138,84 @@ test('Pod sliders use enabled group quotas, the stricter bandwidth direction and
     assert.deepEqual(podSliderMaxima(group), { ...defaults, up: 3e9 });
     limits.coveredResources = ['egress-bandwidth'];
     assert.deepEqual(podSliderMaxima(group), { ...defaults, up: 100e6 });
+});
+
+test('Pod prediction reuses the edited allocation and compares both bandwidth directions without scaling', async () => {
+    const { group, app, row } = fixture();
+    const limits = group.spec.scheduling.resourceLimits;
+    limits.coveredResources.push('pods');
+    Object.assign(limits.resources, { cpu: '8', memory: '16Gi', pods: '12', 'egress-bandwidth': '300M', 'ingress-bandwidth': '220M' });
+    group.status = { scheduling: { resources: { allocated: { cpu: '4', memory: '5Gi', pods: '2',
+        'egress-bandwidth': '60M', 'ingress-bandwidth': '60M' } } } };
+    app.spec.template.spec.containers = [];
+    app.spec.template.spec.resources = { limits: { cpu: '500m', memory: '1Gi' } };
+    const original = structuredClone(app);
+    const form = resourceForm(app.spec.template.spec.resources, app.spec.template.metadata.annotations);
+    const context = await loadPodQuotaContext(null, group, app, [row]);
+    assert.equal(context.replicaMax, 12);
+    assert.deepEqual(context.remaining, { cpu: 5, memory: quantity('13Gi'), up: 280e6, down: 200e6, pods: 12 });
+    const current = previewPodResources(context, form);
+    assert.equal(current.fields.cpu.total, 1);
+    assert.deepEqual(current.exceeded, []);
+    const fit = previewPodResources(context, form, 10);
+    assert.deepEqual(fit.exceeded, []);
+    assert.equal(fit.fields.down.status, '正常');
+    form.cpu = '400';
+    const forecast = previewPodResources(context, form, 12);
+    assert.equal(forecast.fields.memory.total, quantity('12Gi'));
+    assert.equal(forecast.fields.up.status, '正常');
+    assert.equal(forecast.fields.down.total, 240e6);
+    assert.deepEqual(forecast.exceeded, ['带宽']);
+    assert.deepEqual(forecast.actualExceeded, []);
+    assert.deepEqual(app, original);
+    assert.deepEqual(podResourcePatch(row, form, quotaRows(group, [row])), {
+        spec: { template: { spec: { resources: { limits: { cpu: '400m' } } } } },
+    });
+    form.down = '';
+    assert.match(previewPodResources(context, form).error, /大于 0 的带宽/);
+});
+
+test('Pod forecast distinguishes desired, admitted and hypothetical replicas', async () => {
+    const { group, app, row } = fixture('Deployment', 0);
+    group.spec.scheduling.resourceLimits.coveredResources.push('pods');
+    group.spec.scheduling.resourceLimits.resources.pods = '3';
+    group.status = { scheduling: {
+        items: [{ name: 'api', uid: 'id', phase: 'Queued', desiredReplicas: 2 }],
+        resources: { allocated: { memory: '5Gi', pods: '1' } },
+    } };
+    const form = resourceForm(undefined, app.spec.template.metadata.annotations);
+    const context = await loadPodQuotaContext(null, group, app, [row]);
+    assert.equal(context.remaining.memory, quantity('3Gi'));
+    assert.equal(context.replicaMax, 3);
+    assert.equal(context.remaining.pods, 2);
+    const current = previewPodResources(context, form);
+    assert.equal(current.fields.memory.total, quantity('3Gi'));
+    assert.deepEqual(current.exceeded, []);
+    assert.deepEqual(previewPodResources(context, form, 3).exceeded, ['内存', '副本']);
+    form.memory = '2';
+    const smaller = previewPodResources(context, form, 1);
+    assert.deepEqual(smaller.exceeded, []);
+    assert.deepEqual(smaller.actualExceeded, ['内存']);
+    assert.throws(() => podResourcePatch(context.row, form, quotaRows(group, [context.row])), /内存将超出配额/);
+    form.memory = '1';
+    assert.match(previewPodResources(context, form).error, /内存.*容器限制之和/);
+});
+
+test('detail quota preview reads only siblings, counts same names in other namespaces and flags an unreadable one', async () => {
+    const { group, app, other, k8sproxy, otherPath } = await selectionFixture(['app/apps/edit']);
+    const paths = [];
+    const client = { get(path, options) { paths.push(path); return k8sproxy.get(path, options); } };
+    const context = await loadPodQuotaContext(client, group, app);
+    assert.deepEqual(paths, [otherPath]);
+    assert.equal(context.remaining.cpu, 4 - perPod(other, 'cpu') * other.spec.replicas);
+    const form = resourceForm(undefined, app.spec.template.metadata.annotations);
+    const unreadable = await loadPodQuotaContext({ get() { throw new Error('forbidden'); } }, group, app);
+    assert.equal(previewPodResources(unreadable, form).unknown, true);
+    group.spec.scheduling.resourceLimits.coveredResources = [];
+    const unlimited = await loadPodQuotaContext(null, group, app, []);
+    assert.equal(unlimited.replicaMax, undefined);
+    assert.deepEqual(unlimited.remaining, {});
+    assert.deepEqual(previewPodResources(unlimited, form, 500).exceeded, []);
 });
 
 test('namespace-aware manifest, status and live services merge without duplicate rows', () => {
@@ -1321,12 +1399,15 @@ async function overviewFixture(auth = {}) {
         '@/utils/w7panel-resource':{RESOURCE_GROUP_LABEL:'w7panel.com/group-name'},
         'js-yaml':{default:await import('js-yaml')},
     };
-    const file = new URL('../src/views/app/pages/helm-detail.vue', import.meta.url);
-    const source = parse(readFileSync(file,'utf8')).descriptor.script.content;
-    const output = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}});
-    const mod = {};
-    new Function('require','exports',output.outputText)(id=>deps[id] || {},mod);
-    const component = mod.default;
+    function loadPage(name) {
+        const file = new URL('../src/views/app/pages/' + name + '.vue', import.meta.url);
+        const source = parse(readFileSync(file,'utf8')).descriptor.script.content;
+        const output = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}});
+        const mod = {};
+        new Function('require','exports',output.outputText)(id=>deps[id] || {},mod);
+        return mod.default;
+    }
+    const component = loadPage('helm-detail');
     const ctx = {
         ...component.data(), ...component.methods,
         $modal:{confirm(dialog) { ctx.dialog = dialog; }},
@@ -1335,7 +1416,14 @@ async function overviewFixture(auth = {}) {
         $router:{push:r=>routes.push(r)}, $message:{success(){},error(msg){ctx.error = msg;}}, $emit:(...args)=>events.push(args),
     };
     for (const [name,get] of Object.entries(component.computed)) Object.defineProperty(ctx,name,{get});
-    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig, detailFields,
+    async function openReplicaDrawer() {
+        const drawer = loadPage('replica-drawer');
+        const instance = { app, ...drawer.data.call({ app }), ...drawer.methods, $message: ctx.$message, $emit: ctx.$emit };
+        for (const [name,get] of Object.entries(drawer.computed)) Object.defineProperty(instance,name,{get});
+        await drawer.created.call(instance);
+        return instance;
+    }
+    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig, detailFields, openReplicaDrawer,
         watchAppGroup:component.watch.appGroup.bind(ctx)};
 }
 
@@ -1347,15 +1435,15 @@ test('Install quota edits preserve untouched resources and only clear unchecked 
     const lifecycle = await loadLifecycle(client,group);
     const form = groupQuotaForm(group, lifecycle.kind);
     const q = form.quotas;
-    assert.equal(q.memory.unit,'Mi');
-    assert.equal(q.cpu.value,'1500');
+    assert.equal(q.memory.value,'1');
+    assert.equal(q.cpu.value,'1.5');
     assert.equal(q.pods.value,'1000');
     assert.equal(q['nvidia.com/gpu'],undefined);
     assert.equal(form.splitBandwidth,false);
     await saveGroupQuotas(client,lifecycle,form);
     assert.equal(calls.length,1);
-    q.memory.value='512';
-    q.cpu.value='750';
+    q.memory.value='0.5';
+    q.cpu.value='0.75';
     q['egress-bandwidth'].value='12.5';
     q.pods.checked=false;
     Object.assign(q['rootfs-disk-size'], {checked:true,value:'20'});
@@ -1365,7 +1453,7 @@ test('Install quota edits preserve untouched resources and only clear unchecked 
     assert.deepEqual(calls[1].body,{
         metadata:{uid:'install-id',resourceVersion:'98'},
         spec:{scheduling:{resourceLimits:{resources:{
-            cpu:'750m', memory:'512Mi', 'rootfs-disk-size':'20Gi', pods:'0', 'ingress-bandwidth':'12.5M', 'egress-bandwidth':'12.5M',
+            cpu:'0.75', memory:'0.5Gi', 'rootfs-disk-size':'20Gi', pods:'0', 'ingress-bandwidth':'12.5M', 'egress-bandwidth':'12.5M',
         }}}},
     });
     resources.pods = '0';
@@ -1388,6 +1476,28 @@ test('combined and split bandwidth edits preserve the other direction unless exp
     assert.deepEqual(groupQuotaChanges(split,lifecycle.kind),{resources:{'ingress-bandwidth':'15M'}});
     split.splitBandwidth=false;
     assert.deepEqual(groupQuotaChanges(split,lifecycle.kind),{resources:{'ingress-bandwidth':'100M'}});
+});
+
+test('empty split directions clear Install values and stay outside positive-only AppGroup coverage', () => {
+    const {group} = fixture();
+    const up = 'egress-bandwidth', down = 'ingress-bandwidth';
+    const limits = group.spec.scheduling.resourceLimits;
+    const form = groupQuotaForm(group, 'Install');
+    form.splitBandwidth = true;
+    form.quotas[down].value = '';
+    assert.deepEqual(groupQuotaChanges(form, 'Install'), {resources:{[down]:'0'}});
+    assert.deepEqual(groupQuotaChanges(form, 'AppGroup'), {
+        resources:{[down]:'0'}, coveredResources:limits.coveredResources.filter(key => key !== down),
+    });
+    form.quotas[down].value = '-1';
+    assert.match(groupQuotaChanges(form, 'Install').error, /非负数/);
+    limits.resources[down] = '0';
+    const install = groupQuotaForm(group, 'Install');
+    assert.equal(install.quotas[down].checked, false);
+    assert.deepEqual(groupQuotaChanges(install, 'Install'), {});
+    install.quotas[down].checked = true;
+    install.quotas[up].value = '20';
+    assert.deepEqual(groupQuotaChanges(install, 'BootstrapInstall'), {resources:{[up]:'20M',[down]:'0'}});
 });
 
 test('invalid checked quotas cannot issue a partial patch', async () => {
@@ -1650,18 +1760,94 @@ test('overview shows AppGroup runtime status even if workload details are unavai
     assert.equal(ctx.groupStatus,'已停用');
 });
 
+test('only editable and scalable workloads expose replica changes in the overview', async () => {
+    const { ctx, app } = await overviewFixture();
+    await ctx.load();
+    const row = ctx.filtered[0];
+    assert.equal(ctx.canEditReplicas(row), false);
+    ctx.editable = true;
+    assert.equal(ctx.canEditReplicas(row), true);
+    assert.equal(ctx.canEditReplicas({ ...row, kind: 'StatefulSet' }), true);
+    assert.equal(ctx.canEditReplicas({ ...row, kind: 'DaemonSet' }), false);
+    assert.equal(ctx.canEditReplicas({ ...row, suspended: true }), false);
+    app.metadata.deletionTimestamp = 'deleting';
+    assert.equal(ctx.canEditReplicas(ctx.filtered[0]), false);
+    ctx.lifecycle = { enabled: false };
+    assert.equal(ctx.canEditReplicas(row), false);
+});
+
+test('replica drawer scales in the workload namespace and can cancel a queued replica target', async () => {
+    const { ctx, app, k8sproxy, workloadPath, patches, events, openReplicaDrawer } = await overviewFixture();
+    app.metadata.annotations['w7panel.com/desired-replicas'] = '6';
+    k8sproxy.get = async () => { throw { response: { status: 404 } }; };
+    const drawer = await openReplicaDrawer();
+    assert.equal(drawer.form.replicas, 2);
+    drawer.form.replicas = -1;
+    assert.equal(await drawer.submitReplicas(), false);
+    assert.match(ctx.error, /非负整数/);
+    assert.equal(patches.length, 0);
+    drawer.form.replicas = 2;
+    assert.equal(await drawer.submitReplicas(), true);
+    assert.deepEqual(patches, [{ path: workloadPath, body: {
+        metadata: { uid: 'id', resourceVersion: '12', annotations: { 'w7panel.com/desired-replicas': '2' } },
+        spec: { replicas: 2 },
+    } }]);
+    assert.deepEqual(events, [['close'], ['saved']]);
+});
+
+test('replica drawer only edits the autoscaler of the selected workload', async () => {
+    const { app, k8sproxy, patches, openReplicaDrawer } = await overviewFixture();
+    const path = '/apis/autoscaling/v2/namespaces/worker-space/horizontalpodautoscalers/api';
+    const hpa = {
+        metadata: { uid: 'hpa-id', resourceVersion: '24' },
+        spec: { minReplicas: 1, maxReplicas: 6, scaleTargetRef: { kind: 'Deployment', name: 'api' },
+            metrics: [{ type: 'Resource', resource: { name: 'memory', target: { type: 'AverageValue', averageValue: '1Gi' } } },
+                { type: 'Pods', pods: { metric: { name: 'requests' }, target: { type: 'AverageValue', averageValue: '10' } } }] },
+    };
+    k8sproxy.get = async url => { assert.equal(url, path); return { data: hpa }; };
+    const drawer = await openReplicaDrawer();
+    assert.equal(drawer.form.isAuto, true);
+    assert.equal(drawer.form.list[0].value, '1024');
+    drawer.form.max = '9';
+    assert.equal(await drawer.submitReplicas(), true);
+    assert.equal(patches[0].path, path);
+    assert.equal(patches[0].body.spec.maxReplicas, 9);
+    assert.equal(patches[0].body.spec.metrics[0].resource.target.averageValue, '1024Mi');
+    assert.deepEqual(patches[0].body.spec.metrics[1], hpa.spec.metrics[1]);
+
+    const removals = [];
+    k8sproxy.delete = async (url, { data }) => removals.push([url, data.preconditions.uid]);
+    const manual = await openReplicaDrawer();
+    manual.form.isAuto = false;
+    assert.equal(await manual.submitReplicas(), true);
+    assert.deepEqual(removals, [[path, 'hpa-id']]);
+
+    app.kind = 'StatefulSet';
+    const other = await openReplicaDrawer();
+    assert.equal(other.form.isAuto, false);
+    assert.match(other.warning, /其他工作负载/);
+    other.form.replicas = 0;
+    assert.equal(await other.submitReplicas(), true);
+    assert.equal(patches[2].path, '/apis/apps/v1/namespaces/worker-space/statefulsets/api');
+    assert.equal(patches[2].body.spec.replicas, 0);
+    assert.equal(removals.length, 1);
+});
+
 test('per-replica limits collapse only the two unrestricted values', async () => {
     const {ctx, app} = await overviewFixture();
     const limits = {};
     app.spec.template.spec.containers = [{resources:{limits}}];
-    assert.equal(ctx.limitsText({app}), '不限制');
+    await ctx.load();
+    const text = () => ctx.filtered[0].limits;
+    assert.deepEqual(text(), { total: '不限制', formula: '' });
     limits.cpu = '500m';
-    assert.equal(ctx.limitsText({app}), '0.5C/不限制 * 2 = 1C/不限制');
+    assert.deepEqual(text(), { total: '1核/不限制', formula: '0.5核/不限制 × 2' });
     limits.memory = '2Gi';
-    assert.equal(ctx.limitsText({app}), '0.5C/2Gi * 2 = 1C/4Gi');
+    assert.deepEqual(text(), { total: '1核/4Gi', formula: '0.5核/2Gi × 2' });
     delete limits.cpu;
-    assert.equal(ctx.limitsText({app}), '不限制/2Gi * 2 = 不限制/4Gi');
-    assert.equal(ctx.limitsText({app:null}), '-');
+    assert.deepEqual(text(), { total: '不限制/4Gi', formula: '不限制/2Gi × 2' });
+    ctx.apps[0].app = null;
+    assert.deepEqual(text(), { total: '-', formula: '' });
     assert.deepEqual(podResourceMinima(app.spec.template.spec), {
         cpu: 0, cpuRequest: 0, memory: quantity('2Gi'), memoryRequest: quantity('2Gi'),
     });
@@ -1704,14 +1890,16 @@ test('overview lists each container once and resolves CPU and memory independent
     await ctx.load();
     const row = ctx.apps[0];
     assert.deepEqual(row.containerLimits, [
-        { name: 'api', text: '0.5C/1Gi' }, { name: 'proxy', text: '0.5C/512Mi' },
-        { name: 'logs', text: '不限制' }, { name: 'migrate', text: '0.25C/不限制' },
+        { name: 'api', text: '500毫核/1Gi' }, { name: 'proxy', text: '500毫核/512Mi' },
+        { name: 'logs', text: '不限制' }, { name: 'migrate', text: '250毫核/不限制' },
     ]);
-    assert.equal(ctx.limitsText(row), '1.25C/1.5Gi * 2 = 2.5C/3Gi');
+    assert.deepEqual(ctx.filtered[0].limits, { total: '2500毫核/3Gi', formula: '1250毫核/1.5Gi × 2' });
+    spec.resources.limits = { cpu: '1500m' };
+    assert.deepEqual(ctx.filtered[0].limits, { total: '3000毫核/3Gi', formula: '1500毫核/1.5Gi × 2' });
     spec.resources.limits = { cpu: '2' };
-    assert.equal(ctx.limitsText(row), '2C/1.5Gi * 2 = 4C/3Gi');
+    assert.deepEqual(ctx.filtered[0].limits, { total: '4核/3Gi', formula: '2核/1.5Gi × 2' });
     spec.resources.limits = { memory: '4Gi' };
-    assert.equal(ctx.limitsText(row), '1.25C/4Gi * 2 = 2.5C/8Gi');
+    assert.deepEqual(ctx.filtered[0].limits, { total: '2.5核/8Gi', formula: '1.25核/4Gi × 2' });
     assert.deepEqual(podResourceMinima(spec), {
         cpu: 1.25, cpuRequest: 1, memory: quantity('1.5Gi'), memoryRequest: quantity('3.5Gi'),
     });
@@ -3272,7 +3460,7 @@ test('system disk preflight charges the largest claim across replicas, starts an
         return row;
     };
     const shared = workload('10Gi', 'pvc-a');
-    const apps = [shared, workload('8Gi', 'pvc-a'), workload('2Gi', '')];
+    const apps = [shared, { ...workload('8Gi', 'pvc-a'), name: 'worker' }, { ...workload('2Gi', ''), name: 'unshared' }];
     const quota = quotaRows(group, apps).find(q => q.key === key);
     assert.equal(quota.computed, quantity('14Gi'));
     assert.equal(quota.allocated, quantity('14Gi'));
@@ -3281,7 +3469,13 @@ test('system disk preflight charges the largest claim across replicas, starts an
     assert.equal(quotaAfterStart(quota, [workload('3Gi', 'pvc-b', 0)]), quantity('17Gi'));
     const form = resourceForm(undefined, shared.app.spec.template.metadata.annotations);
     Object.assign(form, {disk:'12', diskDw:'Gi'});
+    const context = await loadPodQuotaContext(null, group, shared.app, apps);
+    assert.equal(context.remaining.disk, quantity('12Gi'));
+    const forecast = previewPodResources(context, form, 8);
+    assert.equal(forecast.fields.disk.total, quantity('12Gi'));
+    assert.deepEqual(forecast.exceeded, []);
     assert.ok(podResourcePatch(shared, form, [quota]));
     form.disk = '13';
+    assert.deepEqual(previewPodResources(context, form, 8).exceeded, ['系统盘']);
     assert.throws(() => podResourcePatch(shared, form, [quota]), /系统盘将超出配额/);
 });

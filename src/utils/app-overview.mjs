@@ -1,6 +1,7 @@
 import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity, rootfsDisk } from './resource-quota.mjs';
 import { associatedDiskCapacity } from './overview-disk.mjs';
-import { applyPodResources, containerTotal, podContainers, podMinimumError, podResourceMinima, resourceError } from './workload-resources.mjs';
+import { applyPodResources, containerTotal, podContainers, podMinimumError, podResourceMinima, resourceError,
+    resourceForm, resourceUnitFactor, resourceUnitLabel } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { isResourceParam, resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
@@ -123,7 +124,7 @@ export function workloadRow(row, app, group, namespace) {
     const saved = Number(app.metadata.annotations?.[pausedKey]);
     const targetReplicas = stopped && !suspended ? (Number.isInteger(saved) && saved > 0 ? saved : 1) : target;
     const containerLimits = podContainers(app.spec.template?.spec).map(({ name, resources }) => ({
-        name, text: computeLimitsText(quantity(resources?.limits?.cpu), quantity(resources?.limits?.memory)),
+        name, text: computeLimitsText(quantity(resources?.limits?.cpu), quantity(resources?.limits?.memory), resourceForm(resources).cpuDw),
     }));
     return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended, containerLimits };
 }
@@ -281,30 +282,73 @@ export function quotaUsage(group, summary = quotaSummary(group), measured = {}, 
     });
 }
 
-function computeLimitsText(cpu, memory, replicas) {
+function computeLimitsText(cpu, memory, cpuUnit, count = 1) {
     if (!Number.isFinite(cpu) || !Number.isFinite(memory)) return '-';
     if (!cpu && !memory) return '不限制';
     const compact = (value, unit) => Number(value.toPrecision(8)) + unit;
-    const pair = count => {
-        const bytes = memory * count;
-        const size = bytes >= 1024 * MB ? compact(bytes / (1024 * MB), 'Gi') : compact(bytes / MB, 'Mi');
-        return [cpu ? compact(cpu * count, 'C') : '不限制', memory ? size : '不限制'].join('/');
-    };
-    return replicas == null ? pair(1) : pair(1) + ' * ' + replicas + ' = ' + pair(replicas);
+    const bytes = memory * count;
+    const size = bytes >= 1024 * MB ? compact(bytes / (1024 * MB), 'Gi') : compact(bytes / MB, 'Mi');
+    const cores = compact(cpu * count / resourceUnitFactor(cpuUnit), resourceUnitLabel(cpuUnit));
+    return [cpu ? cores : '不限制', memory ? size : '不限制'].join('/');
 }
 
 export function workloadLimitsText({ app, targetReplicas }) {
-    if (!app) return '-';
-    return computeLimitsText(perPod(app, 'cpu'), perPod(app, 'memory'), targetReplicas ?? app.spec.replicas ?? 1);
+    if (!app) return { total: '-', formula: '' };
+    const cpu = perPod(app, 'cpu'), memory = perPod(app, 'memory');
+    const cpuUnit = resourceForm(app.spec.template.spec.resources).cpuDw;
+    const replicas = targetReplicas ?? app.spec.replicas ?? 1;
+    const total = computeLimitsText(cpu, memory, cpuUnit, replicas);
+    const formula = total === '-' || total === '不限制' ? '' : computeLimitsText(cpu, memory, cpuUnit) + ' × ' + replicas;
+    return { total, formula };
+}
+
+// 编辑时可复用本应用的额度。目标副本和已准入副本可能不同，须分别扣除后再比较。
+function otherPodUsage(quota, row) {
+    const volume = quota.key === rootfsDisk && diskVolume(row.app);
+    if (volume) {
+        const size = volumes => new Map(volumes).get(volume) ?? 0;
+        return Math.max(0, quota.computed - size(quota.volumes), quota.allocated - size(quota.admittedVolumes));
+    }
+    const current = perPod(row.app, quota.key);
+    return Math.max(0, quota.computed - current * row.replicas, quota.allocated - current * admittedReplicas(row));
+}
+
+const podQuotaKeys = { cpu: 'cpu', memory: 'memory', up: egress, down: ingress, disk: rootfsDisk, pods: 'pods' };
+
+export async function loadPodQuotaContext(client, group, app, apps, signal) {
+    const { name, namespace } = app.metadata;
+    const row = workloadRow({ name, namespace, kind: app.kind }, app, group);
+    const remaining = {};
+    if (!group.spec?.scheduling?.resourceLimits?.coveredResources?.length) return { row, remaining };
+    const sibling = item => item.kind !== row.kind || item.name !== name || item.namespace !== namespace;
+    // 概览有完整快照（含 Helm 清单），详情页只补读同组的其他工作负载。
+    const groupNs = group.metadata ? groupNamespace(group) : namespace;
+    const siblings = apps ? apps.filter(sibling) : await readGroupWorkloads(client,
+        collectResources([], group, [], groupNs).filter(sibling), group, groupNs, group.metadata?.name, signal);
+    const quotas = quotaRows(group, [...siblings, row]);
+    for (const [field, key] of Object.entries(podQuotaKeys)) {
+        const quota = quotas.find(item => item.key === key);
+        if (quota?.total == null) continue;
+        remaining[field] = Math.max(0, quota.total - otherPodUsage(quota, row));
+    }
+    const pods = quotas.find(item => item.key === 'pods')?.total;
+    const replicaMax = Number.isFinite(pods) ? Math.max(1, Math.floor(pods)) : undefined;
+    return { row, remaining, replicaMax };
+}
+
+function editedPodTemplate(original, form) {
+    const resources = original.spec.resources;
+    const next = {
+        ...original,
+        metadata: { annotations: { ...original.metadata?.annotations } },
+        spec: { ...original.spec, resources: { limits: { ...resources?.limits }, requests: { ...resources?.requests } } },
+    };
+    applyPodResources(next, form);
+    return next;
 }
 
 // 只更新 Pod 表单中变化的字段。合并补丁用 null 清除原值，保留容器和其他资源声明。
-export function podResourcePatch(row, form, quotas) {
-    const error = resourceError(form);
-    if (error) throw new Error(error);
-    const original = row.app.spec.template;
-    const next = JSON.parse(JSON.stringify(original));
-    applyPodResources(next, form);
+function podTemplateChanges(original, next) {
     const changes = (before, after) => {
         const result = {};
         for (const key of new Set([...Object.keys(before || {}), ...Object.keys(after || {})])) {
@@ -323,6 +367,45 @@ export function podResourcePatch(row, form, quotas) {
     }
     const annotations = changes(original.metadata?.annotations, next.metadata?.annotations);
     if (Object.keys(annotations).length) template.metadata = { annotations };
+    return template;
+}
+
+export function previewPodResources({ row, remaining }, form, replicas = row.targetReplicas) {
+    const original = row.app.spec.template;
+    const template = editedPodTemplate(original, form);
+    const changes = podTemplateChanges(original, template);
+    const shared = !!diskVolume(row.app);
+    const fields = {};
+    const exceeded = new Set();
+    const actualExceeded = new Set();
+    let error = resourceError(form) || podMinimumError(changes.spec?.resources, podResourceMinima(original.spec));
+    let unknown = false;
+    for (const [field, key] of Object.entries(podQuotaKeys)) {
+        if (field === 'disk' && !form.hasDisk) continue;
+        const value = perPod({ spec: { template } }, key);
+        const once = field === 'disk' && shared;
+        const count = once ? 1 : replicas;
+        const total = value * count;
+        const available = remaining[field];
+        const invalid = !Number.isFinite(total) || (available != null && !Number.isFinite(available));
+        const over = available != null && total > available + 1e-9;
+        if (invalid) unknown = true;
+        else if (available != null) {
+            if (!value && perPod(row.app, key)) error ||= '请设置大于 0 的' + names[key] + '限制';
+            if (over) exceeded.add(names[key]);
+            if (value * (once ? 1 : row.targetReplicas) > available + 1e-9) actualExceeded.add(names[key]);
+        }
+        fields[field] = { value, total, count, status: invalid ? '待确认' : over ? '超出' : available == null ? '未设限' : '正常' };
+    }
+    return { fields, exceeded: [...exceeded], actualExceeded: [...actualExceeded], error, unknown, shared };
+}
+
+export function podResourcePatch(row, form, quotas) {
+    const error = resourceError(form);
+    if (error) throw new Error(error);
+    const original = row.app.spec.template;
+    const next = editedPodTemplate(original, form);
+    const template = podTemplateChanges(original, next);
     if (!Object.keys(template).length) return null;
     // 仅校验本次设置的预留和上限。清空后沿用容器合计，不改写无关配置。
     const minimumError = podMinimumError(template.spec?.resources, podResourceMinima(original.spec));
@@ -337,8 +420,7 @@ export function podResourcePatch(row, form, quotas) {
         if (shared && value < current) continue;
         const after = shared
             ? quotaAfterStart(quota, [{ ...row, app: { spec: { template: next } } }])
-            : Math.max(0, quota.computed - current * row.replicas,
-                quota.allocated - current * admittedReplicas(row)) + value * row.targetReplicas;
+            : otherPodUsage(quota, row) + value * row.targetReplicas;
         if (!Number.isFinite(after)) throw new Error('无法确认资源用量，请刷新后重试');
         if (after > quota.total + 1e-9) throw new Error(quota.name + '将超出配额');
     }
@@ -393,7 +475,7 @@ export function groupQuotaChanges(form, kind) {
         const enabled = next.coveredResources.includes(key);
         const previouslyEnabled = initial.coveredResources.includes(key);
         if (!direct && !enabled) {
-            if (previouslyEnabled) resources[key] = '0';
+            if (previouslyEnabled || (form.quotas[key].checked && next.resources[key] === '0')) resources[key] = '0';
         } else if (next.resources[key] !== initial.resources[key]) {
             resources[key] = next.resources[key] ?? null;
         }

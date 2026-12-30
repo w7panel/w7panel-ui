@@ -33,7 +33,7 @@
                 </a-form-item>
                 <a-form-item v-if="$route.params.kind!='daemonsets'" label="实例副本数">
                     <span>{{ form.replicas }}</span>
-                    <span v-if="canEdit" class="c-blue cursor ml-10" @click="openChangeReplicas">修改</span>
+                    <span v-if="canEdit" class="c-blue cursor ml-10" @click="editReplicas=data">修改</span>
                 </a-form-item>
                 <a-form-item label="更新方式">
                     <span>{{form.update.typeText}}</span>
@@ -333,83 +333,7 @@
                 </a-form>
             </div>
         </a-drawer>
-        <a-drawer :width="800" :visible="replicasForm.dialog" title="实例副本数" @ok="submitReplicas" @cancel="replicasForm.dialog=false;">
-            <a-form :model="replicasForm" auto-label-width>
-                <a-form-item label="当前实例数量">{{replicasForm.replicasNow}}</a-form-item>
-                <a-form-item label="实例数量">
-                    <div style="width:100%;">
-                        <div class="df ai-c">
-                            <a-radio-group v-model="replicasForm.isAuto">
-                                <a-radio :value="false">手动调节</a-radio>
-                                <a-radio :value="true">自动调节</a-radio>
-                            </a-radio-group>
-                        </div>
-                        <div class="c-99">
-                            <span v-if="replicasForm.isAuto">满足任一设定条件，则自动调节实例（pod）数目</span>
-                            <span v-else>直接设定实例数量</span>
-                        </div>
-                        <div v-if="replicasForm.isAuto" class="mt-20 padding-20" style="background:var(--color-neutral-1);">
-                            <div class="df">
-                                <span>触发策略</span>
-                                <div class="df df-c fc ml-10">
-                                    <div v-for="(item,index) in replicasForm.list" :key="index" class="df" style="margin-bottom:10px;">
-                                        <a-select v-model="item.name">
-                                            <a-option label="cpu" value="cpu"></a-option>
-                                            <a-option label="内存" value="memory"></a-option>
-                                        </a-select>
-                                        <a-select v-model="item.type" class="ml-10">
-                                            <a-option :label="{cpu:'cpu',memory:'内存'}[item.name]+'使用率'" value="Utilization"></a-option>
-                                            <a-option :label="{cpu:'cpu',memory:'内存'}[item.name]+'使用量'" value="AverageValue"></a-option>
-                                        </a-select>
-                                        <a-input v-model="item.value" placeholder="请输入" class="ml-10">
-                                            <template #append>
-                                                <span v-if="item.type=='Utilization'">%</span>
-                                                <span v-else-if="item.name=='cpu'">毫核</span>
-                                                <span v-else-if="item.name=='memory'">Mi</span>
-                                            </template>
-                                        </a-input>
-                                        <icon-close :size="20" class="mt-6 cursor ml-10 c-99 df-s0" @click="replicasForm.list.splice(index,1)"></icon-close>
-                                    </div>
-                                    <a-button type="outline" @click="replicasForm.list.push({name:'cpu',type:'Utilization',value:''})">添加</a-button>
-                                </div>
-                            </div>
-                            <div class="mt-20 df">
-                                <span>实例范围</span>
-                                <div class="df ml-10">
-                                    <a-input v-model="replicasForm.min" type="number" style="width:150px;" />
-                                    <span style="margin:0 10px;">~</span>
-                                    <a-input v-model="replicasForm.max" type="number" style="width:150px;" />
-                                </div>
-                            </div>
-                        </div>
-                        <template v-else>
-                            <a-input-number v-model="replicasForm.replicas" :min="0" :precision="0" placeholder="请输入实例数量" mode="button" class="mt-20" style="width:200px;" />
-                            <div v-if="getSchedulingGroup(data, namespaceActive, data?.kind || 'Deployment')" class="mt-10 c-99">
-                                提交当前实例数量可取消排队中的扩容。
-                            </div>
-                        </template>
-                    </div>
-                </a-form-item>
-            </a-form>
-            
-            <template #footer>
-                <!-- <div v-if="userInfo['k3k.io/cluster-mode']=='shared'&&userInfo['w7.cc/user-mode']=='cluster'" class="df jc-e" style="margin-bottom:10px;">
-                    <test-resource
-                        :cpu="form.cpu+form.cpuDw"
-                        :memory="form.memory"
-                        :replica="replicasForm.isAuto? Math.max(replicasForm.max,replicasForm.min) : replicasForm.replicas"
-                        :novisible="false"
-                        @changeStatus="v=>{replicasForm.passed=v}"
-                        @onlyshow="v=>{}"
-                    ></test-resource>
-                </div> -->
-                
-                <div class="df ai-c jc-e">
-                    <a-button @click="replicasForm.dialog=false;">取消</a-button>
-                    <a-button class="ml-20" type="primary" :loading="submitLoading" @click="submitReplicas">确定</a-button>
-                </div>
-            </template>
-        </a-drawer>
+        <replica-drawer v-if="editReplicas && canEdit" :app="editReplicas" @close="editReplicas=null" @saved="$emit('refresh')" />
         <a-drawer :width="700" :visible="appImageForm.show" title="应用镜像修改" @ok="submitAppImageForm" @cancel="appImageForm.show=false;">
             <a-form :model="appImageForm" auto-label-width>
                 <a-form-item label="容器名称">
@@ -447,12 +371,11 @@ import PodResourceModal from './pod-resource-modal.vue';
 import NodeSelect from '@/components/node/node-select.vue';
 import { schedulingSummary, schedulingPatch, toleratesCordon } from '@/utils/workload-scheduling.mjs';
 import { gpuForm, resourceForm, resourceSummary } from '@/utils/workload-resources.mjs';
-import { getSchedulingGroup, resolveManualReplicaPatch } from '@/utils/appgroup';
+import ReplicaDrawer from './replica-drawer.vue';
 import axios from 'axios'
 import { useNamespaceStore } from '@/store';
 import { getUserInfo } from '@/utils/auth';
 import CryptoJS  from 'crypto-js';
-// import testResource from '@/components/test-resource.vue';
 import appFormVolumes from '@/components/app-form-volumes.vue';
 
 export default {
@@ -470,27 +393,13 @@ export default {
                 update: {},
             },
             collapse: [],
-            submitLoading: false,
+            editReplicas: null,
             ctnForms: [],
             
             imagePolicy: {
                 Always: "总是拉取镜像",
                 IfNotPresent: "本地有不拉取",
                 Never: "不拉取",
-            },
-
-            // editReplicas: 0,
-            // changeReplicasEdit: false,
-            replicasForm: {
-                dialog: false,
-                replicasNow: 1,
-                replicas: 1,
-                isAuto: false,
-                list: [],
-                min: '1',
-                max: '10',
-                passed: true,
-
             },
 
             changeServerEdit: false,
@@ -532,12 +441,14 @@ export default {
     components: {
         DetailEnv,
         PodResourceModal,
+        ReplicaDrawer,
         NodeSelect,
         appFormVolumes,
     },
     watch:{
         data(v,ov){
             this.editPod = null;
+            this.editReplicas = null;
             this.getData();
             this.getPodList();
         },
@@ -559,7 +470,6 @@ export default {
         // this.getConfigmap();
     },
     methods: {
-        getSchedulingGroup,
         openScheduling(){
             const spec = this.data.spec.template.spec;
             this.scheduleDraft = { source: this.data, affinity: spec.affinity, tolerate: toleratesCordon(spec) };
@@ -708,130 +618,6 @@ export default {
                 : fullPath.substring(0, 56) + "-" + hash.substring(0, 6);
 
             return validChar;
-        },
-        openChangeReplicas(){
-            k8sproxy.get('/apis/autoscaling/v2/namespaces/'+this.namespaceActive+'/horizontalpodautoscalers/'+this.$route.params.id,{noAlert:true}).then(res=>{
-                this.replicasForm = {
-                    ...this.replicasForm,
-                    already: true,
-                    dialog: true,
-                    replicasNow: this.form.replicas,
-                    replicas: this.form.replicas,
-                    isAuto: true,
-                    min: String(res?.data?.spec?.minReplicas || 1),
-                    max: String(res?.data?.spec?.maxReplicas || 10),
-                    list: res?.data?.spec?.metrics?.map(i=>{
-                        let value = i?.resource?.target?.type=='Utilization'? i?.resource?.target?.averageUtilization : i?.resource?.target?.averageValue;
-                        if(i?.resource?.target?.type=='AverageValue'){
-                            if(i?.resource?.name=='cpu'){
-                                if(/\d$/.test(value)){ value = Number(value) * 1000; }
-                                if(/k$/.test(value)){ value = Number(value.replace(/k$/,'')) * 1000 * 1000; }
-                                if(/m$/.test(value)){ value = Number(value.replace(/m$/,'')); }
-                            }else if(i?.resource?.name=='memory'){
-                                if(/Ti$/.test(value)){ value = Number(value.replace(/Ti$/,'')) * 1024 * 1024; }
-                                if(/Gi$/.test(value)){ value = Number(value.replace(/Gi$/,'')) * 1024; }
-                                if(/Mi$/.test(value)){ value = Number(value.replace(/Mi$/,'')); }
-                            }
-                        }
-                        return {
-                            name: i?.resource?.name,
-                            type: i?.resource?.target?.type,
-                            value: value !== undefined && value !== null ? String(value) : '',
-                        }
-                    }) || [],
-                }
-            }).catch(()=>{
-                this.replicasForm = {
-                    ...this.replicasForm,
-                    already: false,
-                    dialog: true,
-                    min: '1',
-                    max: '10',
-                    replicasNow: this.form.replicas,
-                    replicas: this.form.replicas,
-                    isAuto: false,
-                    list: [],
-                }
-            })
-        },
-        async submitReplicas(){
-            if(this.userInfo?.['k3k.io/cluster-mode']=='shared' && !this.replicasForm.passed){
-                this.$message.error('检测失败，剩余配额不足')
-                return;
-            }
-            if(this.submitLoading){ return; }
-            this.submitLoading = true;
-            if(!this.replicasForm.isAuto){
-                const path = "/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.$route.params.kind +"/"+this.$route.params.id;
-                const hpaPath = '/apis/autoscaling/v2/namespaces/'+this.namespaceActive+'/horizontalpodautoscalers/'+this.$route.params.id;
-                try {
-                    const replicas = this.replicasForm.replicas;
-                    if (!Number.isInteger(replicas) || replicas < 0) {
-                        this.$message.error('请输入非负整数');
-                        return;
-                    }
-                    const patch = await resolveManualReplicaPatch(k8sproxy, this.data, replicas);
-                    await k8sproxy.patch(path, patch, {
-                        headers: {'Content-Type': 'application/strategic-merge-patch+json'}
-                    });
-                    k8sproxy.delete(hpaPath,{noAlert:true});
-                    this.replicasForm.dialog = false;
-                    this.$message.success("修改成功");
-                    this.$emit('refresh');
-                } catch (error) {
-                    this.$message.error(error?.response?.data?.message || error?.message || '修改副本数失败');
-                } finally {
-                    this.submitLoading = false;
-                }
-            }else{
-                let metrics = this.replicasForm.list.filter(i=>i.value).map((i)=>{
-                    let dw = i.type=='Utilization'? '' : (i.name=="cpu"?'m':'Mi');
-                    let value = i.type=='Utilization'? Number(i.value) : (i.value + dw);
-                    return {
-                        type: 'Resource',
-                        resource: {
-                            name: i.name,
-                            target: {
-                                type: i.type,
-                                [{Utilization:'averageUtilization',AverageValue:'averageValue'}[i.type]]: value,
-                            },
-                        }
-                    }
-                })
-                let data = {
-                    apiVersion: 'autoscaling/v2',
-                    kind: 'HorizontalPodAutoscaler',
-                    metadata: {
-                        name: this.$route.params.id,
-                    },
-                    spec: {
-                        scaleTargetRef: {
-                            apiVersion: 'apps/v1',
-                            kind: this.data.kind,
-                            name: this.$route.params.id,
-                        },
-                        minReplicas: Number(this.replicasForm.min),
-                        maxReplicas: Number(this.replicasForm.max),
-                        metrics: metrics,
-                    },
-                }
-                if(!this.replicasForm.already){
-                    k8sproxy.post('/apis/autoscaling/v2/namespaces/'+this.namespaceActive+'/horizontalpodautoscalers', data).then(res=>{
-                        this.replicasForm.dialog = false;
-                        this.$message.success("修改成功");
-                        this.$emit('refresh');
-                    }).finally(()=>{ this.submitLoading = false; })
-                }else{
-                    k8sproxy.patch('/apis/autoscaling/v2/namespaces/'+this.namespaceActive+'/horizontalpodautoscalers/'+this.$route.params.id, data, {
-                        headers: {'Content-Type': 'application/strategic-merge-patch+json'}
-                    }).then(res=>{
-                        this.replicasForm.dialog = false;
-                        this.$message.success("修改成功");
-                        this.$emit('refresh');
-                    }).finally(()=>{ this.submitLoading = false; })
-                }
-                    
-            }
         },
         getClusterDns(){
             k8sproxy.get('/api/v1/namespaces/kube-system/configmaps/cluster-dns').then(res=>{
@@ -1201,24 +987,6 @@ export default {
                 this.$message.warning('复制失败，请手动复制');
             }
         },
-        // 修改副本数
-        // handleChange(callback){
-        //     if(this.editReplicas == this.form.replicas){
-        //         this.changeReplicasEdit = false;
-        //         return;
-        //     }
-        //     this.disabled = true;
-            
-        //     k8sproxy.patch("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.$route.params.kind +"/"+this.$route.params.id,{spec:{replicas: this.editReplicas}},{
-        //         headers: {'Content-Type': 'application/strategic-merge-patch+json'}
-        //     }).then(res=>{
-        //         this.disabled = false;
-        //         this.changeReplicasEdit = false;
-        //         this.form.replicas = this.editReplicas;
-        //         this.$message.success("修改成功");
-        //         callback && callback();
-        //     }).finally(()=>{this.disabled = false;})
-        // },
     },
 }
 </script>

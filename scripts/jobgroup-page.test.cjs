@@ -173,30 +173,35 @@ test('unchecking a quota removes coverage and preserves its value', async () => 
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { pods: '2', cpu: '1' });
 });
 
-test('editing a migrated group retains quantity units and one-way bandwidth', async () => {
+test('migrated groups display fixed units and preserve untouched quantities and one-way bandwidth', async () => {
   const resources = { 'rootfs-disk-size': '512Mi', 'example.com/custom': '2', cpu: '250m', memory: '512M', 'egress-bandwidth': '2G' };
   const existing = group({ resourceLimits: { coveredResources: Object.keys(resources), resources } });
   const model = quotaModel(existing);
-  assert.equal(model.editQuota.form.quotas.memory.unit, 'M');
-  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].unit, 'Mi');
+  assert.equal(model.editQuota.form.quotas.cpu.value, '0.25');
+  assert.equal(model.editQuota.form.quotas.memory.value, '0.476837158203125');
+  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].value, '0.5');
+  assert.equal(model.editQuota.form.quotas['egress-bandwidth'].value, '2000');
   assert.equal(model.editQuota.form.splitBandwidth, true);
   requestPath = '';
   await model.saveQuota();
   assert.equal(requestPath, '');
   model.openQuota(model.rows[0].group);
-  model.editQuota.form.quotas.memory.value = '768';
-  model.editQuota.form.quotas['rootfs-disk-size'].unit = 'Gi';
+  model.editQuota.form.quotas.memory.value = '0.75';
   model.editQuota.form.quotas['rootfs-disk-size'].value = '1';
   await model.saveQuota();
-  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '768M', 'rootfs-disk-size': '1Gi' });
+  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '0.75Gi', 'rootfs-disk-size': '1Gi' });
+  assert.deepEqual(saved.spec.scheduling.resourceLimits.coveredResources, Object.keys(resources));
 });
 
 test('raw byte quantities, uncommon suffixes and disabled limits survive edits', async () => {
   const resources = { cpu: '100u', memory: '536870912', 'rootfs-disk-size': '1e9', 'ingress-bandwidth': '2000000', 'egress-bandwidth': '2000000' };
   const existing = group({ resourceLimits: { coveredResources: ['cpu', 'memory', 'rootfs-disk-size', 'ingress-bandwidth'], resources } });
   const model = quotaModel(existing);
-  assert.equal(model.editQuota.form.quotas.memory.unit, 'B');
-  assert.ok(model.editQuota.form.quotas.cpu.units.includes('u'));
+  assert.equal(model.editQuota.form.quotas.memory.value, '0.5');
+  assert.equal(model.editQuota.form.quotas.cpu.value, '0.0001');
+  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].value, '0.9313225746154785');
+  assert.equal(model.editQuota.form.quotas['ingress-bandwidth'].value, '2');
+  assert.equal(model.editQuota.form.quotas['egress-bandwidth'].value, '');
   requestPath = '';
   await model.saveQuota();
   assert.equal(requestPath, '');
@@ -1415,18 +1420,18 @@ test('neither ordinary, legacy nor admin permissions can open an application by 
   }
 });
 
-test('unchecked edits retain the latest quantity and unit without enabling coverage', async () => {
+test('unchecked edits retain the latest quantity without enabling coverage', async () => {
   const existing = group({resourceLimits:{coveredResources:['pods','cpu'],resources:{pods:'2',cpu:'1'}}});
   const model = quotaModel(existing);
   const q = model.editQuota.form.quotas;
   Object.assign(q.pods, {value:'5',checked:false});
-  Object.assign(q.cpu, {value:'500',unit:'m',checked:false});
-  Object.assign(q.memory, {value:'10',unit:'Mi',checked:false});
+  Object.assign(q.cpu, {value:'0.5',checked:false});
+  Object.assign(q.memory, {value:'0.25',checked:false});
   Object.assign(q['egress-bandwidth'], {value:'10',checked:false});
   await model.saveQuota();
 
   assert.deepEqual(saved.spec.scheduling.resourceLimits, {coveredResources:[], resources:{
-    pods:'5',cpu:'500m',memory:'10Mi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
+    pods:'5',cpu:'0.5',memory:'0.25Gi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
   }});
   model.openQuota(saved);
   assert.equal(model.editQuota.form.quotas.pods.checked,false);
