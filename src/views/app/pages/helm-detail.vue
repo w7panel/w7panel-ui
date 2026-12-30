@@ -28,19 +28,18 @@
                 </header>
                 <div class="quota-grid">
                     <div class="quota-item" v-for="item in usage" :key="item.key">
-                        <div class="quota-title">
-                            <span>{{ item.key === 'pods' ? '副本数' : item.name }}</span>
-                            <div v-if="item.directions" class="legend">
-                                <span v-for="line in item.directions" :key="line.key" :class="line.key">
-                                    {{ line.key === 'egress-bandwidth' ? '上行' : '下行' }}
-                                </span>
-                            </div>
-                        </div>
+                        <div>{{ item.key === 'pods' ? '副本数' : item.name }}</div>
                         <div class="amount">
                             <template v-if="item.directions">
-                                <strong class="egress-bandwidth">{{ item.directions[0].number }}</strong>
+                                <span class="bandwidth-value">
+                                    <strong>{{ item.directions[0].number }}</strong>
+                                    <icon-arrow-up class="egress-bandwidth" role="img" aria-label="上行" />
+                                </span>
                                 <span>/</span>
-                                <strong class="ingress-bandwidth">{{ item.directions[1].number }}</strong>
+                                <span class="bandwidth-value">
+                                    <strong>{{ item.directions[1].number }}</strong>
+                                    <icon-arrow-down class="ingress-bandwidth" role="img" aria-label="下行" />
+                                </span>
                             </template>
                             <span v-else class="used"><strong>{{ item.number }}</strong> {{ item.key === 'egress-bandwidth' ? '' : item.unit }}</span>
                             <span class="total">/ {{ displayQuota(item.key, item.total) }}</span>
@@ -704,21 +703,19 @@ h4 { font-size: 16px; font-weight: 400; }
 .description { margin: 8px 0 0; overflow-wrap: anywhere; }
 .app-info { display: grid; grid-template-columns: 60px minmax(0,1fr); gap: 20px; align-content: start; }
 .app-icon { width: 60px; height: 60px; object-fit: contain; border-radius: 10%; }
-.app-info :deep(.arco-badge) { margin-right: 6px; }
+.app-info :deep(.arco-badge) { display: inline-flex; align-items: center; margin-right: 6px; }
 .quota-card { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--color-border-2); }
 .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 166px), 1fr)); gap: 16px; margin-top: 12px; }
 .quota-item { display: grid; grid-template-rows: auto 1fr auto; gap: 10px; min-width: 0; padding: 10px; border: 1px solid var(--color-border-2); border-radius: 4px; color: var(--color-text-2); font-size: 12px; }
-.quota-title,.legend,.legend span { display: flex; align-items: center; }
-.quota-title { justify-content: space-between; }
-.legend { gap: 12px; }
-.legend span::before { content: ''; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--direction-color); }
+.bandwidth-value { display: inline-flex; align-items: center; gap: 2px; }
+.bandwidth-value .arco-icon { color: var(--direction-color); }
 .bandwidth-meter { display: flex; height: 4px; overflow: hidden; border-radius: 100px; background: var(--color-fill-3); }
 .bandwidth-meter span { background: var(--direction-color); }
 .egress-bandwidth { --direction-color: rgb(var(--primary-6)); }
 .ingress-bandwidth { --direction-color: rgb(var(--green-6)); }
 .amount { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; gap: 0 4px; font-size: 12px; font-weight: 400; }
 .used,.total { white-space: nowrap; }
-.amount strong { font-size: 16px; color: var(--direction-color, var(--color-text-1)); font-weight: 600; }
+.amount strong { font-size: 16px; color: var(--color-text-1); font-weight: 600; }
 .resource-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .resource-title :deep(.arco-badge) { white-space: nowrap; }
 .container-count { display: inline-block; margin-top: 4px; color: rgb(var(--primary-6)); font-size: 12px; cursor: help; }
