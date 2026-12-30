@@ -230,6 +230,15 @@ OIDC 密钥管理页与微应用共用 `src/utils/wujie-system-props.js` 的内�
 
 网关插件仅在 `addon.w7panel.com/plugin-support-rule` 为 `"true"` 时提供域名规则入口。切换全局状态只更新 `spec.defaultConfigDisable`。主面板和子面板升级时会自动迁移 `higress-system` 中的存量网关插件。
 
+### 创建和修改应用、任务
+
+应用和任务共用 `src/components/workload-form.vue`。入口通过 `api-group` 选择 `apps` 或 `batch`。应用可选无状态、有状态或守护进程，任务可选周期执行或单次执行。新建任务时可修改自动生成的标识。修改周期任务保留原标识，重新执行单次任务会创建新 Job 并保留旧记录。
+
+调用 `app-form` 或 `cronjob-drawer` 时可分别传入 `common-global` 和 `common-container` 数组。数组中的配置始终可见，其余配置通过各自的“高级设置”展开。传空数组可默认全部收起。
+
+- 全局设置支持 `volumes`、`resources`、`nodes` 和 `tolerations`。应用默认展示数据卷，任务还展示资源限制。
+- 应用容器默认展示 `name`、`image`、`imagePullSecrets`、`imagePullPolicy` 和 `volumeMounts`，任务容器默认展示 `name`、`env` 和 `command`。其他可选项见 `app-form-container.vue` 的 `settingGroups`。
+
 ### 计划任务的分组配置
 
 应用列表、网关插件和计划任务通过 `src/utils/appgroup.ts` 读取 `w7panel.com/core-app` 和 `w7panel.com/deny-delete` 标签。旧标签由升级脚本迁移。页面只读取面板标签，扩展数组不参与判断。任务来源读 `w7panel.com/job-source`，自定义脚本读 `addon.w7panel.com/custom-hook`。面板升级时迁移 AppGroup、MicroApp 和 WasmPlugin。系统应用标识与卸载保护独立判断。

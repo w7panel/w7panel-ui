@@ -38,8 +38,18 @@ export function formatResource(key, value) {
     return text + ' ' + unit;
 }
 
+const withBinaryUnits = text => text.replace(/([GM])B$/, '$1i');
+
 export function formatQuotaValue(key, value) {
-    return formatResource(key, value).replace(/([GM])B$/, '$1i');
+    return withBinaryUnits(formatResource(key, value));
+}
+
+const overviewNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false });
+
+export function formatOverviewQuota(key, value) {
+    if (!Number.isFinite(value)) return '-';
+    const [unit, factor] = displayUnit(key, value);
+    return overviewNumber.format(value / factor) + ' ' + withBinaryUnits(unit);
 }
 
 export function collectResources(manifest, group, services, namespace, microApps = []) {
@@ -237,7 +247,7 @@ export function quotaUsage(group, summary = quotaSummary(group), measured = {}, 
         const total = bandwidth ? bandwidthScale : row.total ?? cluster[row.key] ?? null;
         const amount = bandwidth ? row.total ?? (group ? 0 : NaN) : measuredAmount(row.key);
         const ratio = total > 0 && Number.isFinite(amount) ? amount / total : null;
-        const [number, unit] = formatQuotaValue(row.key, amount).split(' ');
+        const [number, unit] = formatOverviewQuota(row.key, amount).split(' ');
         return { ...row, used: amount, total, ratio, number, unit };
     }
     return summary.filter(row => row.key !== ingress).map(row => {

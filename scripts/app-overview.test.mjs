@@ -1997,6 +1997,24 @@ test('the shared 2000 Mbps meter stacks both configured limits without using liv
     assert.equal(usage()[2].directions[1].ratio, 0);
 });
 
+test('overview rounds usage and limits to two decimals after unit conversion without rounding progress', async () => {
+    const {ctx, group} = await overviewFixture();
+    const resources = {'egress-bandwidth':'80.125M', 'ingress-bandwidth':'120.124M'};
+    group.spec.scheduling.resourceLimits = {coveredResources:Object.keys(resources), resources};
+    await ctx.load();
+    ctx.clusterTotals = {cpu:7.875, memory:quantity('16001Mi'), 'ephemeral-storage':quantity('100.125Gi'), pods:110};
+    ctx.liveUsage = {cpu:'2125m', memory:'1025Mi', 'ephemeral-storage':'1.2349Gi', pods:5};
+    const cards = ctx.usage;
+    assert.deepEqual(cards.map(card => ctx.displayQuota(card.key, card.total)),
+        ['7.88 核', '15.63 Gi', '2000 Mbps', '100.13 Gi', '110 个']);
+    assert.deepEqual(cards[2].directions.map(line => line.number), ['80.13', '120.12']);
+    assert.deepEqual([cards[0].number, cards[1].number, cards[3].number, cards[4].number], ['2.13', '1', '1.23', '5']);
+    assert.equal(cards[0].ratio, 2.125 / 7.875);
+    assert.equal(cards[1].ratio, 1025 / 16001);
+    assert.equal(ctx.displayQuota('cpu', quantity('1005m')), '1.01 核');
+    assert.equal(ctx.displayQuota('cpu', quantity('1m')), '0 核');
+});
+
 test('unlimited cards use allocatable cluster capacity without adding quota or changing admission', async () => {
     const group = {spec:{}};
     const calls = [];

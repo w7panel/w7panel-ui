@@ -157,7 +157,7 @@ import PodResourceModal from './pod-resource-modal.vue';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
-import { collectResources, readGroupWorkloads, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, perPod,
+import { collectResources, readGroupWorkloads, workloadKinds, quotaSummary, quotaRows, quantity, formatOverviewQuota, perPod,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, loadClusterTotals, quotaUsage, workloadLimitsText, copyWorkload,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
@@ -293,7 +293,7 @@ export default {
             const { namespace, groupName } = this.groupIdentity;
             this.stopUsage = observeGroupUsage(panelApi, namespace, groupName, data => { this.liveUsage = data; }, true);
         },
-        displayQuota: formatQuotaValue,
+        displayQuota: formatOverviewQuota,
         statusColor(status) {
             if (status === '运行中') return 'success';
             if (['未就绪','未全部就绪','启动中','停用中','等待准入'].includes(status)) return 'warning';

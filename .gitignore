@@ -152,3 +152,6 @@ src/api/*
 
 !src/utils/pod-runtime.mjs
 !scripts/pod-runtime.test.mjs
+
+!src/components/workload-form.vue
+!src/utils/workload-form.mjs

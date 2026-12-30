@@ -1,63 +1,28 @@
 <template>
     <a-drawer :width="1000" :visible="visible" :ok-loading="saving" :ok-text="id && type === 'job' ? '创建并执行' : '确定'" @ok="submit" @cancel="closeDrawer()" unmountOnClose :popup-container="$popupContainer">
         <template #title>{{id ? (type === 'job' ? '编辑并重新执行' : '修改周期任务') : '添加任务'}}</template>
-        <a-alert v-if="id && type === 'job'" type="warning">提交后会创建新的单次任务，可能立即执行或进入排队。原任务和日志会保留。</a-alert>
-        <div class="bg-white bg-padding df jc-b">
-            <a-form ref="form" :model="form" label-suffix="" label-width="130px" class="form-33-label mt-20 fc" auto-label-width>
-                <a-form-item label="任务名称" field="title" :rules="[{required:true, message:'请输入名称'}]">
-                    <a-input type="text" v-model="form.title" size="large" :spellcheck="false" placeholder="请输入任务名称" />
-                </a-form-item>
-                <a-form-item label="执行方式">
-                    <div class="df df-c">
-                        <a-radio-group :disabled="!!id" v-model="form.runtype" size="large" style="width:100%;">
-                            <a-radio value="1">周期执行</a-radio>
-                            <a-radio value="2">单次执行</a-radio>
-                        </a-radio-group>
-                        <cron-job v-if="form.runtype=='1'" :value="defaultSchedule" @change="v=>{form.schedule=v;}" />
-                    </div>
-                </a-form-item>
-
-                <a-form-item label="执行顺序">
-                    <a-radio-group v-model="form.sequence" size="large" style="width:100%;">
-                        <a-radio :value="1">并发执行</a-radio>
-                        <a-radio :value="2">顺序执行</a-radio>
-                    </a-radio-group>
-                </a-form-item>
-
-                <a-form-item v-if="bandwidth.length" :label="bandwidth.length === 1 ? bandwidth[0].label : '带宽'"
-                    :required="bandwidth.some(row => resourceRequired(row.key))">
-                    <div class="task-bandwidth">
-                        <resource-values label="带宽" :placeholder="bandwidth.length === 1 ? bandwidth[0].label : '带宽'"
-                            :labels="splitBandwidth ? ['上行', '下行'] : undefined"
-                            :values="splitBandwidth ? bandwidth.map(row => row.value) : [bandwidth[0].value]"
-                            @input="setBandwidth" />
-                        <a-input size="large" readonly model-value="Mbps" />
+        <a-alert v-if="id && type === 'job'" type="warning">提交后会以新标识创建单次任务，可能立即执行或进入排队。原任务和日志会保留。</a-alert>
+        <workload-form v-if="job" ref="editor" api-group="batch" :model="form" :settings="settings" :data="job"
+            :id="id" :fixed-name="!!id" :namespace="namespaceActive" :mirror="mirror" @refresh-mirrors="getMirror"
+            :common-global="commonGlobal ?? ['volumes', 'resources']" :common-container="commonContainer">
+            <template #resources>
+                <div v-if="bandwidth.length" class="task-bandwidth">
+                    <div>
+                        <span>{{ bandwidth.length === 1 ? bandwidth[0].label : '带宽' }}</span>
                         <a-checkbox v-if="bandwidth.length === 2" v-model="splitBandwidth" @change="mergeBandwidth">上下行</a-checkbox>
-                        <div class="c-99 bandwidth-hint" v-for="row in bandwidth.filter(item => resourceRequired(item.key))" :key="row.key">
-                            {{ row.label }}必填，分组上限 {{ bandwidthLimit(row.key) }} Mbps，按每个 Pod 计入配额
-                        </div>
                     </div>
-                </a-form-item>
-
-                <app-form-volumes
-                    :data="containerEditor.data"
-                    ref="appformvolumes"
-                    @submit="v=>containerEditor.volumes = v.volumes"
-                />
-
-                <app-form-container
-                    ref="appformcontainer"
-                    layout="cronjob"
-                    :data="containerEditor.data"
-                    :volumes="containerEditor.volumes || []"
-                    @addVolumes="addVolumes"
-                ></app-form-container>
-
-            </a-form>
-        </div>
-
-        <form-drawer :show="cmform.show" :id="cmform.id" @submit="cmform.show=false;getConfigmap();" @close="cmform.show=false;"></form-drawer>
-
+                    <resource-values :label="bandwidth.length === 1 ? bandwidth[0].label : '带宽'"
+                        :placeholder="bandwidth.length === 1 ? bandwidth[0].label : '带宽'"
+                        :labels="splitBandwidth ? ['上行', '下行'] : undefined"
+                        :values="splitBandwidth ? bandwidth.map(row => row.value) : [bandwidth[0].value]"
+                        @input="setBandwidth" />
+                    <a-input size="large" readonly model-value="Mbps" />
+                    <div class="c-99 bandwidth-hint" v-for="row in bandwidth.filter(item => resourceRequired(item.key))" :key="row.key">
+                        {{ row.label }}必填，分组上限 {{ bandwidthLimit(row.key) }} Mbps，按每个 Pod 计入配额
+                    </div>
+                </div>
+            </template>
+        </workload-form>
     </a-drawer>
 </template>
 
@@ -65,55 +30,20 @@
 import { k8sproxy } from '@/utils/api';
 import { jobMetadataForCreate, isInstallationJob, isBatchGroup, isSystemBatchGroup } from '@/utils/appgroup';
 import { quantity } from '@/utils/app-overview.mjs';
-
-import cronJob from "@/components/cron-job.vue"
-import {useNamespaceStore} from "@/store";
+import { podSettings, applyPodSettings, workloadMirrors, workloadReferenceError } from '@/utils/workload-form.mjs';
+import { useNamespaceStore } from '@/store';
+import WorkloadForm from '@/components/workload-form.vue';
 import ResourceValues from '@/components/resource-values.vue';
-import appFormVolumes from '@/components/app-form-volumes.vue';
-import CryptoJS  from 'crypto-js';
-import formDrawer from '@/views/config/configmap/form-drawer.vue';
-import appFormContainer from '@/components/app-form-container.vue';
 
-const dataTemplate = {
-    apiVersion: 'apps/v1',
-    kind: 'Deployment',
-    metadata: {
-        name: 'my-deployment',
-        labels: {
-            app: 'my-app'
-        }
-    },
-    spec: {
-        replicas: 1,
-        selector: {
-            matchLabels: {
-                app: 'my-app'
-            }
-        },
-        template: {
-            metadata: {
-                labels: {
-                    app: 'my-app'
-                }
-            },
-            spec: {
-                containers: [{}],
-                imagePullSecrets: [{"name": ""}],
-                volumes: [],
-            }
-        }
-    }
-}
-const containerTemplate = {
-    spec: {
-        template: {
-            spec: {
-                containers: [{
-                    name: 'my-container'
-                }]
-            }
-        }
-    }
+function taskForm() {
+    return {
+        title: '',
+        name: '',
+        kind: 'cronjobs',
+        schedule: '0 0 1 * ?',
+        activeDeadlineSeconds: 300,
+        backoffLimit: undefined,
+    };
 }
 
 function taskBandwidth(task) {
@@ -127,7 +57,8 @@ function taskBandwidth(task) {
 }
 
 export default {
-    props: ['id','show','defaultData','type','group','uid'],
+    props: ['id','show','defaultData','type','group','uid','commonGlobal','commonContainer'],
+    components: { WorkloadForm, ResourceValues },
     data(){
         return {
             visible: false,
@@ -135,63 +66,24 @@ export default {
             bandwidth: taskBandwidth(),
             splitBandwidth: false,
             namespaceActive: '',
-            data: {},
-            defaultSchedule: '0 0 1 * ?',
-
-
-            configmap: [],
-            configmapKeys: [],
-
-            form: {
-                title: '',
-                runtype: '1',
-                schedule: '0 0 1 * ?',
-                sequence: 1,
-                activeDeadlineSeconds: 300,
-                backoffLimit: undefined,
-            },
+            data: null,
+            job: null,
+            settings: podSettings(null, 'batch'),
+            form: taskForm(),
             mirror: [],
-
-            customStorages: [],
-            
-            cmform: {
-                show: false,
-                id: '',
-            },
-
-            containerEditor: {
-                data: null,
-                volumes: null,
-            },
-        }
-    },
-    components: {
-        cronJob,
-        ResourceValues,
-        appFormVolumes,
-        formDrawer,
-        appFormContainer,
+        };
     },
     watch: {
-        show(v){
-            this.visible = v;
-            if (!v) return;
-            this.data = null;
-            this.containerEditor.data = null;
-            this.getMirror();
-            this.getStorage();
-            this.getConfigmap();
-            this.containerEditor.volumes = null;
-            this.defaultSchedule = '0 0 1 * ?';
-            this.form = {
-                title: '',
-                runtype: '1',
-                schedule: '0 0 1 * ?',
-                sequence: 1,
-                activeDeadlineSeconds: 300,
-                backoffLimit: undefined,
-            }
-            this.getData();
+        async show(visible, previous, onCleanup){
+            this.visible = visible;
+            if (!visible) return;
+            this.job = null;
+            let cancelled = false;
+            onCleanup(() => { cancelled = true; });
+            const mirrors = await workloadMirrors(k8sproxy, this.namespaceActive);
+            if (cancelled) return;
+            this.mirror = mirrors;
+            await this.getData();
         },
     },
     created(){
@@ -202,7 +94,7 @@ export default {
             if (!this.group?.spec?.scheduling?.resourceLimits?.coveredResources?.includes(key)) return false;
             // 暂停的周期计划允许先保存。单次任务另建 Job 时会取消原有的挂起。
             const spec = this.data?.spec;
-            if (this.form.runtype === '2') return spec?.parallelism !== 0;
+            if (this.form.kind === 'jobs') return spec?.parallelism !== 0;
             const job = spec?.jobTemplate?.spec;
             return !spec?.suspend && !job?.suspend && job?.parallelism !== 0;
         },
@@ -251,245 +143,69 @@ export default {
             }
             return true;
         },
-        addVolumes(val){
-            this.$nextTick(()=>{
-                this.$refs.appformvolumes.addItemFromOut(val);
-            });
+        async getMirror(){
+            this.mirror = await workloadMirrors(k8sproxy, this.namespaceActive);
         },
-        delConfigmap(name){
-            k8sproxy.delete("/api/v1/namespaces/"+ this.namespaceActive +"/configmaps/"+name,{loading:true}).then(res=>{
-                if(!res?.data){return}
-                this.getConfigmap();
-            });
-        },
-        computedSubMd5(v){
-            return CryptoJS.MD5(v + this.form.name).toString();
-        },
-        getConfigmap(){
-            k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/configmaps').then(res=>{
-                let list = res?.data?.items || [];
-                this.configmap = list.map(i=>{
-                    return {
-                        label: i.metadata.name, //i.metadata?.annotations?.title || i.metadata.name,
-                        value: i.metadata.name,
-                        // title: i.metadata?.annotations?.title,
-                        // name: i.metadata.name,
-                        // type: i.metadata?.annotations?.type,
-                        // createTime: window.formatDate(i.metadata?.creationTimestamp)
-                    }
-                })
-                this.configmapKeys = {};
-                list.map(i=>{
-                    this.configmapKeys[i.metadata.name] = Object.keys(i?.data||{});
-                })
-            })
-        },
-        getStorage(){
-            k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/persistentvolumeclaims').then(res=>{
-                let data = res?.data || [];
-                let list = data.items || [];
-                list = list.filter(i=>!i.metadata.deletionTimestamp).map(item=>{
-                    item.created_at = window.formatDate(item.metadata.creationTimestamp);
-                    return {
-                        title: item?.metadata?.annotations?.title,
-                        name: item?.metadata?.name,
-                        size: item?.spec?.resources?.requests?.storage,
-                        storage_class: item?.spec?.storageClassName,
-                        created_at: item.created_at,
-                        creationTimestamp: new Date(item?.metadata?.creationTimestamp || 0).getTime(),
-                    };
-                })
-                list.sort((a,b)=>(b.creationTimestamp - a.creationTimestamp));
-                this.storages = list;
-                // console.log(this.storages)
-            }).then(()=>{
-                k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/configmaps/longhorn-volumes-config',{noAlert:true}).then(res=>{
-                    if(!res?.data){return}
-                    let arr = res.data?.data?.customs?.split(',');
-                    let customsDefault = res?.data?.data?.default || '';
-                    this.storages.map(i=>{
-                        i.isCustom = arr.includes(i.name);
-                        i.isDefault = i.name == customsDefault;
-                    });
-                    let customStorages = this.storages.filter(i=>i.isCustom);
-                    this.customStorages = customStorages;
-                })
-            })
-        },
-        getMirror(){
-            return k8sproxy.get('/api/v1/namespaces/'+ this.namespaceActive +'/secrets?fieldSelector=type=kubernetes.io/dockerconfigjson').then(res=>{
-                let list = res?.data?.items || [];
-                list = list.map(i=>i.metadata.name);
-                this.mirror = list.map(i=>({name:i}));
-            })
-        },
-        addContiner(){
-            this.form.container.push({
-                key: Math.max(...this.form.container.map(item=>item.key)) + 1,
-                app: '',
-                commandInput: '',
-                appVolumes: [],
-
-                mountsLs: [],
-                mounts: [],
-                hostPath: [],
-                mountsFile: [],
-            })
-            this.form.ctnData.push({
-                env: [],
-                image: 'ccr.ccs.tencentyun.com/afan-public/busybox:curl',
-                command: [],
-            });
-            this.editorInit();
-        },
-        closeDrawer(v){
+        closeDrawer(saved){
             this.visible = false;
-            this.$emit('close', v, this.form.runtype);
+            this.$emit('close', saved, this.form.kind === 'jobs' ? '2' : '1');
         },
-        changeApp(item){
-            let index = this.form.container.findIndex(v=>v.key==item.key);
-            this.form.recordApp[index] = item.app;
-            this.getAppData(item.app, index);
-        },
-        getAppData(name,index){
-            let form = this.form.container[index];
-            if(!name){
-                this.form.ctnData[index] = {
-                    image: 'ccr.ccs.tencentyun.com/afan-public/busybox:curl',
-                    env: [],
-                    command: this.form.ctnData[index]?.command || [],
-                };
-                form.appVolumes = [];
-                return
-            }
-            k8sproxy.get("/apis/apps/v1/namespaces/"+ this.namespaceActive +"/deployments/"+name).then(res=>{
-                let data = res?.data || {};
-                this.form.ctnData[index] = data?.spec?.template?.spec?.containers?.[0] || {};
-                
-                form.appVolumes = data?.spec?.template?.spec?.volumes || [];
-                let {mounts, mountsFile, mountsLs, hostPath} = this.extractVolumeMounts(form.appVolumes, this.form.ctnData[index]?.volumeMounts);
-                this.form.container[index] = {
-                    ...this.form.container[index],
-                    mounts,
-                    mountsFile,
-                    mountsLs,
-                    hostPath,
-                }
-            })
-        },
-
-        getData(){
-            this.form.runtype = this.type=='job'?'2':'1';
-            // 加载周期任务后只展示需补齐的带宽方向，保留已有合法注解的原值。
-            this.resetBandwidth(this.id && this.type === 'cronjob' ? [] : taskBandwidth(this.defaultData));
-            if(!this.id){
-                if(!this.defaultData){
-                    this.containerEditor.data = JSON.parse(JSON.stringify(containerTemplate));
-                }else{
-                    let data = this.defaultData;
-                    this.data = JSON.parse(JSON.stringify(this.defaultData));
-                    this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
-                    this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
-                    this.form.template = data;
-                    this.form.activeDeadlineSeconds = data.spec?.activeDeadlineSeconds ?? 300;
-                    this.form.backoffLimit = data.spec?.backoffLimit;
-                    this.containerEditor.data = JSON.parse(JSON.stringify(this.defaultData));
-                }
-                return;
-            }
+        async getData(){
             const id = this.id;
-            const canEdit = task=>{
-                if (!this.visible || this.id !== id) return false;
-                if ((this.uid && this.uid !== task.metadata?.uid) || isInstallationJob(task)) {
+            this.form = taskForm();
+            const form = this.form;
+            form.kind = this.type === 'job' ? 'jobs' : 'cronjobs';
+            this.data = null;
+            this.job = null;
+            this.resetBandwidth(id && form.kind === 'cronjobs' ? [] : taskBandwidth(this.defaultData));
+            let task = this.defaultData;
+            if (id) {
+                const result = await k8sproxy.get('/apis/batch/v1/namespaces/' + this.namespaceActive + '/' + form.kind + '/' + id);
+                if (!this.visible || this.id !== id || this.form !== form) return;
+                task = result?.data;
+                if (!task?.metadata || (this.uid && this.uid !== task.metadata.uid) || isInstallationJob(task)) {
                     this.$message.error('任务已变化或仅支持查看日志，请刷新后重试');
                     this.closeDrawer();
-                    return false;
+                    return;
                 }
-                return true;
+                const covered = this.group?.spec?.scheduling?.resourceLimits?.coveredResources || [];
+                // 周期任务只需补齐分组限制中尚未填写的方向。
+                this.resetBandwidth(taskBandwidth(task).filter(row => form.kind === 'jobs' ||
+                    (covered.includes(row.key) && !(Number(row.value) > 0))));
+            }
+            this.data = task ? JSON.parse(JSON.stringify(task)) : null;
+            this.job = this.data?.spec?.jobTemplate || this.data || {
+                spec: { template: { spec: { containers: [{ name: 'my-container' }] } } },
             };
-            if(this.type=='cronjob'){
-                k8sproxy.get('/apis/batch/v1/namespaces/'+ this.namespaceActive +'/cronjobs/'+this.id).then(res=>{
-                    let data = res?.data || {};
-                    
-                    if (!canEdit(data)) return;
-                    this.data = JSON.parse(JSON.stringify(data));
-                    const covered = this.group?.spec?.scheduling?.resourceLimits?.coveredResources || [];
-                    this.resetBandwidth(taskBandwidth(data).filter(row => covered.includes(row.key) && !(Number(row.value) > 0)));
-                    this.defaultSchedule = data?.spec?.schedule;
-                    this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
-                    this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
-                    this.form.template = data?.spec?.jobTemplate;
-                    this.form.schedule = data?.spec?.schedule;
-                    this.form.activeDeadlineSeconds = data.spec?.jobTemplate?.spec?.activeDeadlineSeconds;
-                    this.form.backoffLimit = data.spec?.jobTemplate?.spec?.backoffLimit;
-                    this.containerEditor.data = this.data?.spec?.jobTemplate;
-                    
-                })
-            }else if(this.type=='job'){
-                k8sproxy.get('/apis/batch/v1/namespaces/'+this.namespaceActive+'/jobs/'+this.id).then(res=>{
-                    let data = res?.data || {};
-                    if (!canEdit(data)) return;
-                    this.resetBandwidth(taskBandwidth(data));
-                    this.data = JSON.parse(JSON.stringify(data));
-                    this.form.title = data?.metadata?.annotations?.title || data?.metadata?.annotations?.['w7panel.com/title'] || '';
-                    this.form.recordApp = JSON.parse(data?.metadata?.annotations?.recordApp || '[]');
-                    this.form.template = data;
-                    this.form.activeDeadlineSeconds = data.spec?.activeDeadlineSeconds;
-                    this.form.backoffLimit = data.spec?.backoffLimit;
-                    this.containerEditor.data = this.data;
-                })
+            this.settings = podSettings(this.job.spec?.template, 'batch');
+            form.name = task?.metadata?.name || this.createName(12);
+            const annotations = task?.metadata?.annotations;
+            form.title = annotations?.title || annotations?.['w7panel.com/title'] || (id ? form.name : '');
+            if (task) {
+                form.schedule = task.spec?.schedule || form.schedule;
+                form.activeDeadlineSeconds = this.job.spec?.activeDeadlineSeconds ?? (id ? undefined : 300);
+                form.backoffLimit = this.job.spec?.backoffLimit;
             }
         },
-        
         formTodata(){
-            let data = null;
-            if(this.id){
-                data = JSON.parse(JSON.stringify(this.data));
-            }else if(this.defaultData){
-                data = JSON.parse(JSON.stringify(this.defaultData));
-            }else{
-                if(this.form.runtype=='1'){
-                    data = {
-                        apiVersion: 'batch/v1',
-                        kind: 'CronJob',
-                        metadata: {
-                            name: this.createName(12),
-                            namespace: this.namespaceActive,
-                            annotations: {
-                                title: this.form.title,
-                            },
-                        },
-                    };
-                }else{
-                    data = {
-                        kind: 'Job',
-                        apiVersion: 'batch/v1',
-                        metadata: {
-                            name: this.createName(12),
-                            namespace:  this.namespaceActive,
-                            annotations: {
-                                title: this.form.title,
-                            },
-                        }
-                    }
-                }
-            }
-
-            data.metadata.annotations = data.metadata?.annotations || {};
-            data.metadata.annotations.recordApp = JSON.stringify(this.form.recordApp);
+            const data = (this.id || this.defaultData) ? JSON.parse(JSON.stringify(this.data)) : {
+                apiVersion: 'batch/v1',
+                metadata: { namespace: this.namespaceActive },
+            };
+            if (!this.id) data.metadata.name = this.form.name;
+            data.metadata.annotations ||= {};
             data.metadata.annotations.title = this.form.title;
             const group = (!this.id && this.group?.metadata?.name) || data.metadata.annotations['w7panel.com/group-name'];
             if(group) data.metadata.annotations['w7panel.com/group-name'] = group;
 
-
-            let {
+            const {
                 initContainers,
                 containers,
-                hostPorts,
+                volumes,
                 imagePullSecrets,
                 saveSelectContainerLabels,
-            } = this.$refs.appformcontainer.formToData();
-            
+            } = this.$refs.editor.formToData();
+
             const previousJob = data.spec?.jobTemplate?.spec || data.spec || {};
             const previousTemplate = previousJob.template;
             const metadata = jobMetadataForCreate(previousTemplate?.metadata);
@@ -500,7 +216,19 @@ export default {
                 if (row.value === '') delete metadata.annotations[key];
                 else metadata.annotations[key] = row.value + 'M';
             }
-            const affinity = previousTemplate?.spec?.affinity || {};
+            const template = {
+                metadata,
+                spec: {
+                    ...previousTemplate?.spec,
+                    initContainers: initContainers ?? previousTemplate?.spec?.initContainers,
+                    containers,
+                    volumes: volumes ?? previousTemplate?.spec?.volumes ?? [],
+                    restartPolicy: previousTemplate?.spec?.restartPolicy || 'Never',
+                    imagePullSecrets: imagePullSecrets ?? previousTemplate?.spec?.imagePullSecrets,
+                },
+            };
+            applyPodSettings(template, this.settings);
+            const affinity = template.spec.affinity || {};
             const selected = saveSelectContainerLabels?.[0];
             const selectors = [];
             if(selected && Object.keys(selected).length) selectors.push(selected);
@@ -510,6 +238,7 @@ export default {
                 selectors.push({ 'w7panel.com/group-name': group });
             }
             if(selectors.length){
+                template.spec.affinity = affinity;
                 affinity.podAffinity ||= {};
                 const terms = affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution ||= [];
                 for(const matchLabels of selectors){
@@ -523,19 +252,8 @@ export default {
                 ...previousJob,
                 activeDeadlineSeconds: this.form.activeDeadlineSeconds ?? undefined,
                 backoffLimit: this.form.backoffLimit ?? undefined,
-                template: {
-                    metadata,
-                    spec: {
-                        ...previousTemplate?.spec,
-                        initContainers: initContainers ?? previousTemplate?.spec?.initContainers,
-                        containers,
-                        volumes: this.containerEditor.volumes ?? previousTemplate?.spec?.volumes ?? [],
-                        restartPolicy: previousTemplate?.spec?.restartPolicy || "Never",
-                        imagePullSecrets: previousTemplate?.spec?.imagePullSecrets ?? imagePullSecrets ?? this.mirror,
-                        affinity: Object.keys(affinity).length ? affinity : undefined,
-                    },
-                },
-            }
+                template,
+            };
             const previousMetadata = data.spec?.jobTemplate?.metadata;
             const cronjobSpec = {
                 jobTemplate: {
@@ -558,9 +276,8 @@ export default {
                 },
             }
 
-            // data.kind = this.form.runtype=='1'? 'CronJob' : 'PodTemplate';
-            data.kind = this.form.runtype=='1'? 'CronJob' : 'Job';
-            if(this.form.runtype=='1'){
+            data.kind = this.form.kind === 'cronjobs'? 'CronJob' : 'Job';
+            if(this.form.kind === 'cronjobs'){
                 data.spec = { ...data.spec, ...cronjobSpec };
                 if (!this.id) data.spec.concurrencyPolicy = 'Forbid';
                 if(group) data.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'] = group;
@@ -580,73 +297,47 @@ export default {
                 data.metadata.labels.searchJob = data.metadata?.labels?.searchJob || this.createName(10);
                 data.metadata.labels.type = 'job';
             }
-            
+
             return data;
         },
-        
-        submit(){
-            return this.$refs.form.validate(async (err) => {
-                if (err) { this.$refs.form.scrollToField(Object.keys(err)[0]); return;}
-                if (!isBatchGroup(this.group) || !this.group.metadata.name || isSystemBatchGroup(this.group)) {
-                    this.$message.error('请从可用的任务分组详情进入');
-                    return;
-                }
-                if (this.saving || (this.id && !this.data) || !this.validateBandwidth()) return;
-                const data = this.formTodata();
-                if (!this.validateComputeLimits(data)) return;
-                const form = this.form;
-                this.saving = true;
-                try {
-                    const once = form.runtype === '2';
-                    const path = '/apis/batch/v1/namespaces/'+this.namespaceActive+(once ? '/jobs' : '/cronjobs');
-                    if (this.id && once) {
-                        data.metadata = {
-                            name: this.createName(12), namespace: this.namespaceActive,
-                            ...jobMetadataForCreate(data.metadata),
-                        };
-                        delete data.status;
-                    }
-                    const res = await (this.id && !once
-                        ? k8sproxy.put(path+'/'+this.id, data, { loading: true, noAlert: true })
-                        : k8sproxy.post(path, data, { loading: true, noAlert: true }));
-                    if (res?.data && form === this.form) {
-                        this.$message.success('操作成功');
-                        this.closeDrawer(true);
-                    }
-                } catch (error) {
-                    this.$message.error(error?.response?.data?.message || error.message || '保存任务失败');
-                } finally {
-                    this.saving = false;
-                }
-            });
-        },
-        scriptRc(key){
-            let index = this.form.container.findIndex(v=>v.key==key);
-            let form = this.form.container[index];
-            let ctnData = this.form.ctnData[index];
-            ctnData.command = ["/bin/sh", "-c", "curl -i -k 'https://www.baidu.com'"];
-            form.commandInput = ctnData.command[2];
-            if(form.editor){
-                let txt = form.editor.state.doc.toString();
-                form.editor.dispatch({
-                    changes: {from:0, to:txt.length, insert:form.commandInput}
-                });
-            }
-        },
-        scriptSyslog(key){
-            let index = this.form.container.findIndex(v=>v.key==key);
-            let form = this.form.container[index];
-            let ctnData = this.form.ctnData[index];
-            ctnData.image = 'ccr.ccs.tencentyun.com/afan-public/k8s:kubectl';
-            ctnData.command = ["/bin/sh", "-c", "kubectl get pods --field-selector=status.phase==Failed -o json | jq '.items[].metadata.name' | tr -d '\"' | xargs -I {} kubectl delete pod {}"];
-            ctnData.env = [];
-            form.commandInput = ctnData.command[2];
 
-            if(form.editor){
-                let txt = form.editor.state.doc.toString();
-                form.editor.dispatch({
-                    changes: {from:0, to:txt.length, insert:form.commandInput}
-                });
+        async submit(){
+            const form = this.form;
+            if (this.saving || !await this.$refs.editor?.validate() || form !== this.form) return;
+            if (!isBatchGroup(this.group) || !this.group.metadata.name || isSystemBatchGroup(this.group)) {
+                this.$message.error('请从可用的任务分组详情进入');
+                return;
+            }
+            if (this.saving || (this.id && !this.data) || !this.validateBandwidth()) return;
+            const data = this.formTodata();
+            if (!this.validateComputeLimits(data)) return;
+            const error = workloadReferenceError(data.spec.jobTemplate?.spec || data.spec, this.job?.spec);
+            if (error) {
+                this.$message.error(error);
+                return;
+            }
+            this.saving = true;
+            try {
+                const once = form.kind === 'jobs';
+                const path = '/apis/batch/v1/namespaces/'+this.namespaceActive+'/'+form.kind;
+                if (this.id && once) {
+                    data.metadata = {
+                        name: this.createName(12), namespace: this.namespaceActive,
+                        ...jobMetadataForCreate(data.metadata),
+                    };
+                    delete data.status;
+                }
+                const res = await (this.id && !once
+                    ? k8sproxy.put(path+'/'+this.id, data, { loading: true, noAlert: true })
+                    : k8sproxy.post(path, data, { loading: true, noAlert: true }));
+                if (res?.data && form === this.form) {
+                    this.$message.success('操作成功');
+                    this.closeDrawer(true);
+                }
+            } catch (error) {
+                this.$message.error(error?.response?.data?.message || error.message || '保存任务失败');
+            } finally {
+                this.saving = false;
             }
         },
         createName(length){
@@ -663,7 +354,6 @@ export default {
 </script>
 
 <style scoped>
-.delicon{cursor:pointer; width:24px;height:24px; box-sizing:border-box; border:1px solid; border-radius:50%; padding:2px;}
-.task-bandwidth { display: grid; grid-template-columns: minmax(0, 1fr) 96px 92px; align-items: center; gap: 8px; width: 100%; }
+.task-bandwidth { display: grid; grid-template-columns: 120px minmax(0, 1fr) 96px; align-items: center; gap: 8px; width: 100%; }
 .bandwidth-hint { grid-column: 1 / -1; font-size: 12px; }
 </style>
