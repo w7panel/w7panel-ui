@@ -936,12 +936,49 @@ test('resource group warns about explicit cleanup and reports over-quota status'
 });
 
 const plannedPage = 'views/app/cronjob/cronjob';
+
+function renderColumn(source, title, methods = {}) {
+  const { compile, createSSRApp } = require('vue');
+  const { renderToString } = require('vue/server-renderer');
+  const column = source.split('title="' + title + '"')[1].split('</a-table-column>')[0];
+  const cell = column.match(/<template #cell="[^"]+">([\s\S]*?)<\/template>/)[1];
+  const render = compile(cell, { isCustomElement: tag => tag.startsWith('a-') });
+  return record => renderToString(createSSRApp({ render, methods, data: () => ({ record }) }));
+}
+
+test('task list shows the last run under the schedule without separate source or last-run columns', async () => {
+  const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
+  assert.doesNotMatch(source, /title="来源"|title="上次执行时间"/);
+  const show = renderColumn(source, '执行周期');
+  global.window = { formatDate: value => value };
+  const view = vueMethods(plannedPage, {});
+  view.currentGroup = groupsApi.newBatchGroup('team', 'backup');
+  const cron = (name, lastScheduleTime) => ({
+    metadata: { name, uid: name, labels: { 'w7panel.com/group-name': 'team.backup' } },
+    spec: { schedule: '0 1 * * *' },
+    status: { lastScheduleTime },
+  });
+  view.setTasks([], [cron('new'), cron('daily', '2026-12-29 01:00:00')]);
+  assert.match(await show(view.list[0]), /上次执行 -/);
+  assert.match(await show(view.list[1]), /每天 01:00:00 执行<\/div>\s*<div class="subtext">上次执行 2026-12-29 01:00:00/);
+});
+
+test('only system batch groups show the system tag next to their title', async () => {
+  const show = renderColumn(page, '分组名称', component.methods);
+  const build = groupsApi.newBatchGroup('team', 'image-build');
+  const row = group => ({ group, name: group.metadata.name, title: groupsApi.getAppGroupTitle(group) });
+  assert.match(await show(row(build)), /镜像构建<\/a-link>\s*<a-tag[^>]*>系统任务<\/a-tag>/);
+  assert.doesNotMatch(await show(row(groupsApi.newBatchGroup('team', 'default-jobs', '默认任务'))), /系统任务/);
+  delete build.metadata.labels['w7panel.com/core-app'];
+  assert.doesNotMatch(await show(row(build)), /系统任务/);
+});
+
 test('only periodic task rows expose the policy selector, immediately before status', () => {
   const drawer = fs.readFileSync('src/' + plannedPage + '-drawer.vue', 'utf8');
   assert.doesNotMatch(drawer.split('</template>\n\n<script')[0], /label="并发策略"|label="超时（秒）"|label="失败重试次数"|form\.concurrencyPolicy/);
   const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
   const columns = source.split(`<template v-if="activekey === '1'">`)[1].split('<template v-else>')[0];
-  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态">/);
+  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态"[^>]*>/);
 });
 
 test('policy changes patch only the current CronJob, guard permissions and retain the last saved value on error', async () => {
