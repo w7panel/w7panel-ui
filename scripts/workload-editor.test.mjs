@@ -216,23 +216,37 @@ test('workload configuration opens first, masks secrets on tab changes and leave
         { title: '密码', value: '••••••', readSecret: () => 'secret' },
     ]);
     await flush();
-    assert.match(text(), /安装配置数据卷与容器端口\s*6379密码\s*••••••$/);
+    assert.match(text(), /安装配置容器配置端口\s*6379密码\s*••••••$/);
     await click('显示密码 密码');
     assert.match(text(), /密码\s*secret/);
-    await click('数据卷与容器');
-    assert.equal(text(), '安装配置数据卷与容器Volumes + Containers');
+    await click('容器配置');
+    assert.equal(text(), '安装配置容器配置Volumes + Containers');
     await click('安装配置');
     assert.match(text(), /密码\s*••••••/);
+    app.unmount();
+});
+
+test('installation settings display inline SSL and grouped storage without exposing a secret', async () => {
+    const { app, text } = mountDetail(async () => [
+        {title:'域名',value:'demo.test',autoSSL:false},
+        {title:'接口域名',value:'api.test',autoSSL:true},
+        {title:'存储设备',parts:[{title:'存储类',value:'local'},{title:'容量',value:'20Gi'}]},
+        {title:'资源配置',parts:[{title:'密钥',value:'••••••',readSecret:()=>'secret'}]},
+    ]);
+    await flush();
+    assert.match(text(), /域名demo.test自动 SSL 关闭接口域名api.test自动 SSL 开启/);
+    assert.match(text(), /存储设备存储类local容量20Gi资源配置密钥••••••/);
+    assert.doesNotMatch(text(), /secret/);
     app.unmount();
 });
 
 test('refreshing resources keeps the selected tab, switching workloads opens installation settings', async () => {
     const { app, text, click, data } = mountDetail(async workload => [{ title: '服务名', value: workload.metadata.name }]);
     await flush();
-    await click('数据卷与容器');
+    await click('容器配置');
     data.value = { metadata: { name: 'web', resourceVersion: '2' } };
     await flush();
-    assert.equal(text(), '安装配置数据卷与容器Volumes + Containers');
+    assert.equal(text(), '安装配置容器配置Volumes + Containers');
     data.value = { metadata: { name: 'worker' } };
     await flush();
     assert.match(text(), /服务名\s*worker$/);

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, readInstall, loadAppInstallation, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
     observeGroupUsage, quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
+    loadClusterTotals, savePodResources, quotaUsage,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
+import { resourceForm } from '../src/utils/workload-resources.mjs';
 
 const sellerParams = [
     {name:'PORT', title:'端口', required:true}, {name:'LOCKED', lock:true},
@@ -658,14 +660,14 @@ test('bound domains replace both saved URL variants only when a host is availabl
         option.domainGroups = [{param,host:'app.test',autoSSL:true}];
         for (const separateUnit of [false,true]) {
             const rows = await loadDetailInstallRows(app,{group,installOptions,separateUnit});
-            assert.deepEqual(rows.map(r=>r.value),['app.test','开启','8181']);
+            assert.deepEqual(rows.map(r=>[r.value,r.autoSSL]),[['app.test',true],['8181',undefined]]);
         }
     }
     option.domainGroups = [{param:'SITE',host:''}];
     assert.deepEqual((await loadDetailInstallRows(app,{group,installOptions})).map(r=>r.value),['http://override.test','https://old.test','8181']);
 });
 
-test('multiple domains use their resolved titles for SSL and omit hidden bindings', async () => {
+test('each domain keeps its own SSL status on the same row and omits hidden bindings', async () => {
     const {group, row:{app}, record:{spec:{installOptions}}} = installFixture();
     installOptions[1] = {identifie:'seller-api',domainGroups:[
         {param:'WEB',host:'web.test',autoSSL:true}, {param:'API',host:'api.test',autoSSL:false},
@@ -675,8 +677,8 @@ test('multiple domains use their resolved titles for SSL and omit hidden binding
         {name:'WEB',title:'网站域名'}, {name:'API',title:'接口域名'}, {name:'PRIVATE',hidden:true},
     ]}]}; }};
     const rows = await loadDetailInstallRows(app,{group,installOptions,panel,repoUrl:'https://example.test/seller'});
-    assert.deepEqual(rows.map(r=>[r.title,r.value]),[
-        ['网站域名','web.test'], ['网站域名 自动 SSL','开启'], ['接口域名','api.test'], ['接口域名 自动 SSL','关闭'],
+    assert.deepEqual(rows.map(r=>[r.title,r.value,r.autoSSL]),[
+        ['网站域名','web.test',true], ['接口域名','api.test',false],
     ]);
 });
 
@@ -685,9 +687,52 @@ test('Install without a workload annotation still supplies its saved startup, do
     record.spec.installOptions[1] = {identifie:'seller-api',envKv:[{name:'PORT',value:'8181'}],
         domainGroups:[{param:'default',host:'app.example.com',autoSSL:true}],pvcname:'app-data'};
     const {installOptions} = await loadAppInstallation(client, group);
-    assert.deepEqual((await loadDetailInstallRows(row.app,{group,installOptions})).map(f=>[f.title,f.value]), [
-        ['域名','app.example.com'], ['自动 SSL','开启'], ['PORT','8181'], ['存储','app-data'],
+    assert.deepEqual((await loadDetailInstallRows(row.app,{group,installOptions})).map(f=>[f.title,f.value,f.autoSSL]), [
+        ['域名','app.example.com',true], ['PORT','8181',undefined], ['存储','app-data',undefined],
     ]);
+});
+
+test('the default domain replaces derived fields and hides dependency release names', async () => {
+    const { group, row:{app}, record:{spec:{installOptions}} } = installFixture();
+    const config = configSource([
+        {name:'DOMAIN_URL',title:'default',description:'绑定域名'},
+        {name:'SITE',values_text:'%DOMAIN_HOST%'}, {name:'W7PANEL_SYSBOX_RELEASE_NAME'},
+    ]);
+    installOptions[1] = {identifie:'seller-api',domainGroups:[{param:'default',host:'site.test',autoSSL:false}],envkv:[
+        {name:'DOMAIN_URL',value:'https://old.test'}, {name:'SITE',value:'old.test'},
+        {name:'W7PANEL_SYSBOX_RELEASE_NAME',value:'w7panel-sysbox'}, {name:'DB_RELEASE_NAME_PREFIX',value:'db'},
+    ]};
+    const rows = await loadDetailInstallRows(app,{group,installOptions,...config});
+    assert.deepEqual(rows.map(r=>[r.title,r.value,r.autoSSL,r.description]),[
+        ['域名','site.test',false,'绑定域名'], ['DB_RELEASE_NAME_PREFIX','db',undefined,undefined],
+    ]);
+    const release = {name:'W7PANEL_SYSBOX_RELEASE_NAME',value:'w7panel-sysbox'};
+    installOptions[1] = {identifie:'seller-api',envkv:[release]};
+    assert.deepEqual(await loadDetailInstallRows(app,{group,installOptions}),[]);
+    assert.deepEqual(await loadDetailInstallRows(app,{group,...configSource([release])}),[]);
+});
+
+test('installer storage and resource fields stay grouped without losing help text or masking', async () => {
+    const { group, row:{app}, record:{spec:{installOptions}} } = installFixture();
+    const config = configSource([
+        {name:'CLASS',values_text:'%STORAGE_CLASS_NAME%',description:'数据存储类'},
+        {name:'SIZE',values_text:'%STORAGE_SIZE%'}, {name:'ACCESS',values_text:'%STORAGE_RW_MODE%'},
+        {name:'CORES',type:'resource-cpu',title:'CPU',unit:'核'},
+        {name:'RAM',type:'resource-memory',title:'内存',unit:'Mi',password:true},
+    ]);
+    installOptions[1].envkv = [
+        {name:'CLASS',value:'local'}, {name:'CORES',value:'2'}, {name:'SIZE',value:'10Gi'},
+        {name:'ACCESS',value:'ReadWriteMany'}, {name:'RAM',value:'2048'}, {name:'PVC_NAME',value:'app-data'},
+    ];
+    const rows = await loadDetailInstallRows(app,{group,installOptions,...config});
+    assert.deepEqual(rows.map(r=>r.title),['存储设备','资源配置','存储']);
+    assert.deepEqual(rows[0].parts.map(r=>[r.title,r.value]),[
+        ['存储类','local'], ['容量','10Gi'], ['读写模式','ReadWriteMany'],
+    ]);
+    assert.equal(rows[0].parts[0].description,'数据存储类');
+    assert.deepEqual(rows[1].parts.map(r=>[r.title,r.value]),[['CPU','2 核'],['内存','••••••']]);
+    assert.doesNotMatch(JSON.stringify(rows),/2048/);
+    assert.equal(rows[1].parts[1].readSecret(),'2048');
 });
 
 test('missing config never reads obsolete annotation values, titles or hidden flags', async () => {
@@ -1907,21 +1952,87 @@ test('configuration controls copy raw values independently of visibility and hid
     assert.deepEqual(copied, ['first','second','0']);
 });
 
-test('usage bars use actual measurements, separate unequal directions and distinguish zero from missing', async () => {
+test('shared bandwidth displays the configured quota out of 2000 Mbps independently of traffic', async () => {
     const {ctx,group} = await overviewFixture();
     group.status.scheduling = {resources:{allocated:{cpu:'2',pods:'3'},used:{
         cpu:'500m',memory:'0','egress-bandwidth':'150M','ingress-bandwidth':'20M',
     }}};
     await ctx.load();
     assert.ok(Number.isNaN(ctx.usage[0].used), 'ignore the historical AppGroup sample');
+    assert.equal(ctx.usage[2].used,100e6);
+    assert.equal(ctx.displayQuota(ctx.usage[2].key,ctx.usage[2].total), '2000 Mbps');
     ctx.liveUsage = group.status.scheduling.resources.used;
     assert.deepEqual(ctx.usage.map(q => [q.name,q.ratio]), [
-        ['CPU',0.125],['内存',0],['上行带宽',1.5],['下行带宽',0.2],['系统盘',null],['并发数',null],
+        ['CPU',0.125],['内存',0],['带宽',0.05],['系统盘',null],['并发数',null],
     ]);
-    assert.deepEqual(ctx.usage.slice(1, 4).map(({key, used}) => ctx.displayQuota(key, used)),
-        ['0 Mi', '150 Mbps', '20 Mbps']);
+    assert.deepEqual(ctx.usage.slice(1, 3).map(({number, unit}) => [number, unit]),
+        [['0', 'Mi'], ['100', 'Mbps']]);
+    ctx.liveUsage['ingress-bandwidth'] = '180M';
+    assert.equal(ctx.usage[2].used,100e6);
     assert.equal(ctx.usage.at(-1).used, 3);
     assert.ok(Number.isNaN(ctx.usage.at(-2).used));
+});
+
+test('the shared 2000 Mbps meter stacks both configured limits without using live samples', () => {
+    const {group} = fixture();
+    const limits = group.spec.scheduling.resourceLimits;
+    limits.resources['ingress-bandwidth'] = '200M';
+    const usage = () => quotaUsage(group, quotaSummary(group), {'egress-bandwidth':'20M','ingress-bandwidth':'20M'});
+    assert.equal(usage().length, 5);
+    assert.equal(usage()[2].total, 2000e6);
+    assert.equal(usage()[2].used, 300e6);
+    assert.equal(usage()[2].ratio, 0.15);
+    assert.deepEqual(usage()[2].directions.map(line => line.number), ['100', '200']);
+    assert.deepEqual(usage()[2].directions.map(line => [line.name,line.used,line.total,line.ratio]), [
+        ['上行带宽',100e6,2000e6,0.05], ['下行带宽',200e6,2000e6,0.1],
+    ]);
+    limits.resources['ingress-bandwidth'] = '1G';
+    assert.equal(usage()[2].directions[1].number, '1000');
+    assert.equal(usage()[2].directions[1].ratio, 0.5);
+    assert.equal(usage()[2].ratio, 0.55);
+    limits.coveredResources = ['egress-bandwidth'];
+    assert.equal(usage()[2].ratio, 0.05);
+    assert.equal(usage()[2].directions[1].total, 2000e6);
+    assert.equal(usage()[2].directions[1].used, 0);
+    assert.equal(usage()[2].directions[1].ratio, 0);
+});
+
+test('unlimited cards use allocatable cluster capacity without adding quota or changing admission', async () => {
+    const group = {spec:{}};
+    const calls = [];
+    const client = {async get(path) {
+        calls.push(path);
+        return {data:{items:[{cpu:'1500m',memory:'2Gi',pods:'110'}, {cpu:'2',memory:'1024Mi',pods:'40'}]
+            .map(allocatable => ({status:{allocatable}}))}};
+    }};
+    const panel = {async get(path) { calls.push(path); return {data:{disk:{total:quantity('30Gi')}}}; }};
+    const summary = quotaSummary(group);
+    const totals = await loadClusterTotals(panel,client,summary,new AbortController().signal);
+    const cards = quotaUsage(group,summary,{cpu:'350m', memory:'1536Mi','egress-bandwidth':'5','ephemeral-storage':'6Gi',pods:30},totals);
+    assert.deepEqual(cards.map(r => r.total),[3.5, quantity('3Gi'),2000e6,quantity('30Gi'),150]);
+    assert.deepEqual(cards.slice(1).map(r => r.ratio),[0.5,0,0.2,0.2]);
+    assert.equal(cards[2].number,'0');
+    assert.ok(summary.every(r => r.total === null));
+    assert.ok(quotaRows(group,[]).every(r => r.total === null));
+    assert.deepEqual(calls,['/api/v1/nodes','/metrics/usage/disk']);
+    calls.length = 0;
+    await loadClusterTotals(panel,client,summary.map(r => ({...r,total:1})),new AbortController().signal);
+    assert.deepEqual(calls,[]);
+});
+
+test('unavailable cluster totals stay unknown and the metrics fallback converts millicores', async () => {
+    const panel = {async get(path) {
+        if (path.endsWith('/disk')) return {data:{disk:{total:0}}};
+        return {data:{cpu:{total:3200},memory:{total:1024}}};
+    }};
+    const client = {async get(){ throw new Error('forbidden'); }};
+    const summary = quotaSummary({});
+    const totals = await loadClusterTotals(panel,client,summary,new AbortController().signal);
+    assert.deepEqual(totals,{cpu:3.2,memory:1024});
+    const cards = quotaUsage({},summary,{pods:0},totals);
+    assert.equal(cards[4].ratio,null);
+    assert.equal(cards[4].number,'0');
+    assert.equal(cards[3].number,'-');
 });
 
 test('overview compares measured system directory bytes with the disk limit without changing allocations', async () => {
@@ -1948,22 +2059,23 @@ test('overview compares measured system directory bytes with the disk limit with
 });
 
 test('Pod resource edits validate quota and patch only changed fields in the workload namespace', async () => {
-    const {ctx, patches, workloadPath} = await overviewFixture();
+    const {ctx, patches, workloadPath, k8sproxy, app, group} = await overviewFixture();
     await ctx.load();
     const row = ctx.apps[0];
     ctx.openPod(row);
     assert.ok(!ctx.editPod);
     ctx.editable = true;
     ctx.openPod(row);
-    const form = ctx.editPod.form;
+    assert.equal(ctx.editPod,app);
+    const template = app.spec.template;
+    const form = resourceForm(template.spec.resources,template.metadata.annotations);
     form.cpu = '3';
-    assert.equal(await ctx.savePod(), false);
-    assert.match(ctx.editPod.error, /超出配额/);
+    await assert.rejects(savePodResources(k8sproxy,group,app,form,ctx.apps), /超出配额/);
     assert.equal(patches.length, 0);
     form.cpu = '1.5';
     form.cpuRequest = '1';
     form.down = '10';
-    assert.equal(await ctx.savePod(), true);
+    assert.equal(await savePodResources(k8sproxy,group,app,form,ctx.apps), true);
     assert.deepEqual(patches, [{path:workloadPath,body:{
         metadata:{uid:'id',resourceVersion:'12'},
         spec:{template:{
@@ -2550,13 +2662,13 @@ test('a replaced workload cannot receive stale Pod edits even without limits', a
     await ctx.load();
     ctx.editable = true;
     ctx.openPod(ctx.apps[0]);
-    ctx.editPod.form.cpu = '2';
+    const form = resourceForm(undefined,app.spec.template.metadata.annotations);
+    form.cpu = '2';
     const get = k8sproxy.get;
     const replacement = structuredClone(app);
     replacement.metadata.uid = 'replacement';
     k8sproxy.get = async path => path === workloadPath ? {data:replacement} : get(path);
-    assert.equal(await ctx.savePod(), false);
-    assert.match(ctx.editPod.error, /工作负载已变化/);
+    await assert.rejects(savePodResources(k8sproxy,group,app,form), /工作负载已变化/);
     assert.deepEqual(patches, []);
 });
 
@@ -2697,6 +2809,21 @@ test('starting an Install-suspended group requires every app, even after filteri
     assert.match(patches[0].path,/\/installs\/store-config$/);
     assert.deepEqual(patches[0].body.at(-1),{op:'add',path:'/spec/enabled',value:true});
     assert.deepEqual(ctx.selectedKeys,[]);
+});
+
+test('the detail resource editor checks siblings and targets only the matching namespace', async () => {
+    const {group, other, k8sproxy, patches, otherPath} = await selectionFixture(['app/apps/edit']);
+    const form = resourceForm(undefined, other.spec.template.metadata.annotations);
+    form.cpu = '1.5';
+    await assert.rejects(savePodResources(k8sproxy, group, other, form), /超出配额/);
+    assert.deepEqual(patches, []);
+    form.cpu = '0.5';
+    assert.equal(await savePodResources(k8sproxy, group, other, form), true);
+    assert.equal(patches[0].path, otherPath);
+    assert.equal(patches[0].body.metadata.uid, 'other-id');
+    group.status.runtime.items.pop();
+    await assert.rejects(savePodResources(k8sproxy, group, other, form), /工作负载已变化/);
+    assert.equal(patches.length, 1);
 });
 
 test('copy uses each selected namespace, regenerates identities, and leaves the original untouched', async () => {

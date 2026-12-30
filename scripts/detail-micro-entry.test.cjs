@@ -1821,9 +1821,15 @@ test('native tabs navigate between same-name workloads by namespace and link bac
 test('native app tabs retain creation and navigation without the former batch controls', () => {
   const template = parseSfc(detailSource).descriptor.template.content;
   const tabs = elements(template, node => node.tag === 'a-tabs' && node.loc.source.includes('appdetail-tabs'))[0];
-  assert.match(tabs.loc.source, /@add="createApp"/);
+  const buttons = elements(tabs.loc.source, node => node.tag === 'a-button');
+  assert.equal(buttons.length, 1);
+  assert.match(buttons[0].loc.source, /@click="createApp"/);
+  const canAdd = (group, permission) => renders(buttons[0], { $route: { params: { group } }, permission });
+  assert.equal(canAdd('team.shop', ['app/apps/add']), true);
+  assert.equal(canAdd('team.shop', ['app/apps/delete']), false);
+  assert.equal(canAdd('w7panel', ['app/apps/add']), false);
   assert.match(tabs.loc.source, /@tab-click="tabClick"/);
-  assert.doesNotMatch(tabs.loc.source, /<a-checkbox|#extra|<a-button/);
+  assert.doesNotMatch(tabs.loc.source, /<a-checkbox/);
   assert.doesNotMatch(detailSource, /operatingApps|selectedAppKeys|appOperationPending|checkDelete|confirmDeleteApps|toCopy/);
 });
 
