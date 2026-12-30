@@ -94,7 +94,7 @@ ZPK 配置读取会返回制品服务按分类汇总的 `supportCluster`，安�
 
 | 模块 | 路由 | 说明 |
 |------|------|------|
-| 集群概览 | `/cluster/overview` | 集群资源监控 |
+| 集群概览 | `/cluster/panel` | 存储卷使用率通过 `/metrics/usage/disk?scope=pvc` 汇总所有空间的已绑定 PVC。采集中自动刷新。部分采集时只按已覆盖容量计算使用率，隐藏卷数量，悬停“估算用量”可查看 Longhorn 估算明细和快照影响。存储设备页沿用无参数接口。 |
 | 节点管理 | `/cluster/nodes` | K8s 节点管理 |
 | 应用列表 | `/app/apps` | 普通应用部署和管理，不显示建站应用、轻虚拟机与轻云桌面 |
 | 建站应用 | `/app/traditional-apps` | 管理 `w7panel.com/addon-type=tradition` 的 AppGroup，并从制品市场“传统应用”分类新建应用 |
