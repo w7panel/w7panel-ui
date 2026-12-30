@@ -1,4 +1,4 @@
-import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity } from './resource-quota.mjs';
+import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity, rootfsDisk } from './resource-quota.mjs';
 import { applyPodResources, resourceError } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { resourceParamError, resourceParamValue } from './app-install-resources.ts';
@@ -13,15 +13,16 @@ export const workloadKinds = {
 const gpu = 'nvidia.com/gpu';
 const ingress = 'ingress-bandwidth';
 const egress = 'egress-bandwidth';
+const diskVolume = app => app.spec.template.metadata?.annotations?.['sysrunc.io/rootfs-disk-volume'];
 const names = { cpu: 'CPU', memory: '内存', [gpu]: 'GPU', [ingress]: '带宽',
-    [egress]: '带宽', pods: '副本', 'ephemeral-storage': '系统盘' };
+    [egress]: '带宽', pods: '副本', [rootfsDisk]: '系统盘' };
 const desiredKey = 'w7panel.com/desired-replicas';
 const pausedKey = 'w7panel.com/replicas-before-stop';
 const MB = 1024 ** 2;
 const isBandwidth = key => key === ingress || key === egress;
 
 export function displayUnit(key, value) {
-    if (key === 'memory' || key === 'ephemeral-storage') {
+    if (key === 'memory' || key === rootfsDisk) {
         return value >= 1024 * MB ? ['GB', 1024 * MB] : ['MB', MB];
     }
     if (isBandwidth(key)) return ['Mbps', 1e6];
@@ -80,7 +81,7 @@ export function perPod(app, key) {
     const template = app.spec.template;
     if (isBandwidth(key)) return quantity(template.metadata?.annotations?.['kubernetes.io/' + key]);
     if (key === 'pods') return 1;
-    if (key === 'ephemeral-storage') return quantity(template.metadata?.annotations?.['sysrunc.io/rootfs-disk-size']);
+    if (key === rootfsDisk) return quantity(template.metadata?.annotations?.['sysrunc.io/rootfs-disk-size']);
     // A pod-level CPU or memory limit already covers all of its containers.
     const shared = template.spec.resources?.limits?.[key];
     if ((key === 'cpu' || key === 'memory') && shared != null) return quantity(shared);
@@ -235,8 +236,12 @@ export function podResourcePatch(row, form, quotas) {
         const value = perPod({ spec: { template: next } }, quota.key);
         if (value === current) continue;
         if (!(value > 0)) throw new Error('请设置大于 0 的' + quota.name + '限制');
-        const after = Math.max(0, quota.computed - current * row.replicas,
-            quota.allocated - current * admittedReplicas(row)) + value * row.targetReplicas;
+        const shared = quota.key === rootfsDisk && diskVolume(row.app);
+        if (shared && value < current) continue;
+        const after = shared
+            ? quotaAfterStart(quota, [{ ...row, app: { spec: { template: next } } }])
+            : Math.max(0, quota.computed - current * row.replicas,
+                quota.allocated - current * admittedReplicas(row)) + value * row.targetReplicas;
         if (!Number.isFinite(after)) throw new Error('无法确认资源用量，请刷新后重试');
         if (after > quota.total + 1e-9) throw new Error(quota.name + '将超出配额');
     }
@@ -307,12 +312,49 @@ export async function saveGroupQuotas(client, record, form) {
     return response;
 }
 
+// 共享盘按卷名只计最大声明。扩容和批量启动只增加超出已有声明的部分。
+function diskDemand(rows, replicas, baseline) {
+    const volumes = new Map(baseline);
+    let amount = 0;
+    for (const row of rows) {
+        if (!row.app) return { amount: NaN };
+        const count = replicas(row);
+        if (count === 0) continue;
+        const size = perPod(row.app, rootfsDisk);
+        const name = diskVolume(row.app);
+        if (!name) {
+            amount += size * count;
+            continue;
+        }
+        const previous = volumes.get(name) ?? 0;
+        amount += Math.max(0, size - previous);
+        volumes.set(name, Math.max(previous, size));
+    }
+    return { amount, volumes: [...volumes].sort(([a], [b]) => a.localeCompare(b)) };
+}
+
+export function quotaAfterStart(quota, targets) {
+    const count = row => row.targetReplicas;
+    if (quota.key === rootfsDisk) {
+        return Math.max(quota.computed + diskDemand(targets, count, quota.volumes).amount,
+            quota.allocated + diskDemand(targets, count, quota.admittedVolumes).amount);
+    }
+    const increase = targets.reduce((sum, row) => sum + perPod(row.app, quota.key) * count(row), 0);
+    return Math.max(quota.computed, quota.allocated) + increase;
+}
+
 // Keep workload and scheduling calculations separate for validation on edit and start.
 export function quotaRows(group, apps) {
     const declared = group?.status?.scheduling?.resources?.allocated;
     // 界面合并显示，准入仍要分别核对两个方向的分配量和配额。
     return configuredLimits(group).map(limit => {
         const { key } = limit;
+        if (key === rootfsDisk) {
+            const desired = diskDemand(apps, row => row.replicas);
+            const admitted = diskDemand(apps, admittedReplicas);
+            return { ...limit, computed: desired.amount, volumes: desired.volumes, admittedVolumes: admitted.volumes,
+                allocated: declared?.[key] != null ? quantity(declared[key]) : admitted.amount };
+        }
         const sum = replicas => apps.reduce((n, row) => n + (row.app ? perPod(row.app, key) * replicas(row) : NaN), 0);
         const computed = sum(row => row.replicas);
         const allocated = declared?.[key] != null ? quantity(declared[key]) : sum(admittedReplicas);

@@ -99,7 +99,7 @@ test('group advanced settings start collapsed on each open without resetting sav
 });
 
 test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit', async () => {
-  const existing = group({ queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: ['pods','ephemeral-storage'], resources: {pods:'2','ephemeral-storage':'5Gi'} } });
+  const existing = group({ queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: ['pods','rootfs-disk-size'], resources: {pods:'2','rootfs-disk-size':'5Gi'} } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   await model.saveGroup();
@@ -170,26 +170,26 @@ test('unchecking a quota removes coverage and preserves its value', async () => 
 });
 
 test('editing a migrated group retains quantity units and one-way bandwidth', async () => {
-  const resources = { 'ephemeral-storage': '512Mi', 'example.com/custom': '2', cpu: '250m', memory: '512M', 'egress-bandwidth': '2G' };
+  const resources = { 'rootfs-disk-size': '512Mi', 'example.com/custom': '2', cpu: '250m', memory: '512M', 'egress-bandwidth': '2G' };
   const existing = group({ resourceLimits: { coveredResources: Object.keys(resources), resources } });
   const model = quotaModel(existing);
   assert.equal(model.editQuota.form.quotas.memory.unit, 'M');
-  assert.equal(model.editQuota.form.quotas['ephemeral-storage'].unit, 'Mi');
+  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].unit, 'Mi');
   assert.equal(model.editQuota.form.splitBandwidth, true);
   requestPath = '';
   await model.saveQuota();
   assert.equal(requestPath, '');
   model.openQuota(model.rows[0].group);
   model.editQuota.form.quotas.memory.value = '768';
-  model.editQuota.form.quotas['ephemeral-storage'].unit = 'Gi';
-  model.editQuota.form.quotas['ephemeral-storage'].value = '1';
+  model.editQuota.form.quotas['rootfs-disk-size'].unit = 'Gi';
+  model.editQuota.form.quotas['rootfs-disk-size'].value = '1';
   await model.saveQuota();
-  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '768M', 'ephemeral-storage': '1Gi' });
+  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '768M', 'rootfs-disk-size': '1Gi' });
 });
 
 test('raw byte quantities, uncommon suffixes and disabled limits survive edits', async () => {
-  const resources = { cpu: '100u', memory: '536870912', 'ephemeral-storage': '1e9', 'ingress-bandwidth': '2000000', 'egress-bandwidth': '2000000' };
-  const existing = group({ resourceLimits: { coveredResources: ['cpu', 'memory', 'ephemeral-storage', 'ingress-bandwidth'], resources } });
+  const resources = { cpu: '100u', memory: '536870912', 'rootfs-disk-size': '1e9', 'ingress-bandwidth': '2000000', 'egress-bandwidth': '2000000' };
+  const existing = group({ resourceLimits: { coveredResources: ['cpu', 'memory', 'rootfs-disk-size', 'ingress-bandwidth'], resources } });
   const model = quotaModel(existing);
   assert.equal(model.editQuota.form.quotas.memory.unit, 'B');
   assert.ok(model.editQuota.form.quotas.cpu.units.includes('u'));
@@ -200,13 +200,13 @@ test('raw byte quantities, uncommon suffixes and disabled limits survive edits',
 
 test('new quotas default to Gi and Mbps and reject empty quantities', async () => {
   const model = quotaModel(group({}));
-  for (const key of ['memory', 'ephemeral-storage', 'egress-bandwidth']) {
+  for (const key of ['memory', 'rootfs-disk-size', 'egress-bandwidth']) {
     model.editQuota.form.quotas[key].checked = true;
     model.editQuota.form.quotas[key].value = '2';
   }
   await model.saveQuota();
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, {
-    memory: '2Gi', 'ephemeral-storage': '2Gi', 'egress-bandwidth': '2M', 'ingress-bandwidth': '2M',
+    memory: '2Gi', 'rootfs-disk-size': '2Gi', 'egress-bandwidth': '2M', 'ingress-bandwidth': '2M',
   });
   model.openQuota(saved);
   model.editQuota.form.quotas.memory.value = '';
@@ -307,7 +307,7 @@ test('group page loads usage only when the popover opens', async t => {
 
 test('system disk alone loads system directory usage and refreshes only while open', async t => {
   const { model } = pageModel();
-  const disk = 'ephemeral-storage';
+  const disk = 'rootfs-disk-size';
   const current = group({ resourceLimits: { coveredResources: [disk], resources: { [disk]: '2Gi' } } });
   global.document = new EventTarget();
   t.mock.timers.enable({apis: ['setTimeout']});

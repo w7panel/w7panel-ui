@@ -13,11 +13,12 @@ export function quantity(raw) {
   return Number(number) * factors[suffix];
 }
 
+export const rootfsDisk = 'rootfs-disk-size';
 export const quotaFields = [
   { key: 'cpu', label: 'CPU', units: ['核', 'm'] },
   { key: 'memory', label: '内存', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
   { key: 'egress-bandwidth', label: '带宽' },
-  { key: 'ephemeral-storage', label: '系统盘', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
+  { key: rootfsDisk, label: '系统盘', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
   { key: 'pods', label: '并发数', unit: '个' },
 ];
 export const quotaKeys = [

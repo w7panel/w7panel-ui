@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, readInstall, loadAppInstallation, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
-    observeGroupUsage, quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
+    observeGroupUsage, quantity, quotaRows, quotaSummary, quotaAfterStart, podResourcePatch, saveInstallConfig, workloadRow,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
 
@@ -1295,14 +1295,14 @@ test('Install quota edits preserve untouched resources and only clear unchecked 
     q.cpu.value='750';
     q['egress-bandwidth'].value='12.5';
     q.pods.checked=false;
-    Object.assign(q['ephemeral-storage'], {checked:true,value:'20'});
+    Object.assign(q['rootfs-disk-size'], {checked:true,value:'20'});
     await saveGroupQuotas(client,lifecycle,form);
     assert.equal(calls[1].path,'/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config');
     assert.equal(calls[1].options.headers['Content-Type'],'application/merge-patch+json');
     assert.deepEqual(calls[1].body,{
         metadata:{uid:'install-id',resourceVersion:'98'},
         spec:{scheduling:{resourceLimits:{resources:{
-            cpu:'750m', memory:'512Mi', 'ephemeral-storage':'20Gi', pods:'0', 'ingress-bandwidth':'12.5M', 'egress-bandwidth':'12.5M',
+            cpu:'750m', memory:'512Mi', 'rootfs-disk-size':'20Gi', pods:'0', 'ingress-bandwidth':'12.5M', 'egress-bandwidth':'12.5M',
         }}}},
     });
     resources.pods = '0';
@@ -1332,7 +1332,7 @@ test('invalid checked quotas cannot issue a partial patch', async () => {
     const lifecycle = await loadLifecycle(client,group);
     const form = groupQuotaForm(group, lifecycle.kind);
     form.quotas.cpu.value='5';
-    for (const [key,value] of [['pods','1.2'],['memory','-1'],['egress-bandwidth','0'],['ephemeral-storage','']]) {
+    for (const [key,value] of [['pods','1.2'],['memory','-1'],['egress-bandwidth','0'],['rootfs-disk-size','']]) {
         Object.assign(form.quotas[key], {checked:true,value});
         await assert.rejects(saveGroupQuotas(client,lifecycle,form),/大于 0|正整数/);
         form.quotas[key].checked=false;
@@ -1926,11 +1926,13 @@ test('usage bars use actual measurements, separate unequal directions and distin
 
 test('overview compares measured system directory bytes with the disk limit without changing allocations', async () => {
     const {ctx, group} = await overviewFixture();
-    const key = 'ephemeral-storage';
+    const key = 'rootfs-disk-size';
     group.spec.scheduling.resourceLimits = {coveredResources:[key], resources:{[key]:'2Gi'}};
     group.status.scheduling = {resources:{allocated:{[key]:'128Mi'}}};
     await ctx.load();
     const disk = () => ctx.usage.find(row => row.key === key);
+    assert.equal(ctx.displayQuota(key, disk().used), '-');
+    ctx.liveUsage = { 'ephemeral-storage': '1Gi' };
     assert.equal(ctx.displayQuota(key, disk().used), '-');
     ctx.liveUsage = {[key]:'1536Mi'};
     assert.equal(ctx.displayQuota(key, disk().used), '1.5 Gi');
@@ -2509,8 +2511,8 @@ test('overview uses per-field addon fallbacks and only patches the instance titl
 test('direct group changes can update coverage alone without deleting values or unknown fields', async () => {
     const {group} = fixture();
     const limits = group.spec.scheduling.resourceLimits;
-    limits.coveredResources.push('nvidia.com/gpu','ephemeral-storage','pods');
-    Object.assign(limits.resources,{'nvidia.com/gpu':'2','ephemeral-storage':'1024Mi',pods:'6'});
+    limits.coveredResources.push('nvidia.com/gpu','rootfs-disk-size','pods');
+    Object.assign(limits.resources,{'nvidia.com/gpu':'2','rootfs-disk-size':'1024Mi',pods:'6'});
     const form = groupQuotaForm(group,'AppGroup');
     assert.deepEqual(quotaSummary(group).slice(-2).map(q => [q.name,formatResource(q.key,q.total)]),[['系统盘','1 GB'],['并发数','6 个']]);
     form.quotas.pods.checked=false;
@@ -2805,4 +2807,41 @@ test('suspended applications cannot be cloned or manually resumed, and an empty 
     ctx.confirmBatch('copy');
     await ctx.dialog.onOk();
     assert.match(ctx.error, /复制失败.*other\/api/);
+});
+
+test('system disk reads only the rootfs annotation, independently of container temporary storage', () => {
+    const { row: { app } } = installFixture();
+    const template = app.spec.template;
+    template.spec.containers[0].resources = {limits: {'ephemeral-storage': '4Gi'}};
+    assert.equal(perPod(app, 'rootfs-disk-size'), 0);
+    template.metadata.annotations = {'sysrunc.io/rootfs-disk-size':'2Gi'};
+    assert.equal(perPod(app, 'rootfs-disk-size'), quantity('2Gi'));
+    assert.equal(perPod(app, 'ephemeral-storage'), quantity('4Gi'));
+});
+
+test('system disk preflight charges the largest claim across replicas, starts and edits', async () => {
+    const { resourceForm } = await import('../src/utils/workload-resources.mjs');
+    const key = 'rootfs-disk-size';
+    const { group } = fixture();
+    group.spec.scheduling.resourceLimits = { coveredResources: [key], resources: { [key]: '16Gi' } };
+    const workload = (size, volume, replicas = 2) => {
+        const { row } = fixture('Deployment', replicas);
+        Object.assign(row.app.spec.template.metadata.annotations, {
+            'sysrunc.io/rootfs-disk-size': size, 'sysrunc.io/rootfs-disk-volume': volume,
+        });
+        return row;
+    };
+    const shared = workload('10Gi', 'pvc-a');
+    const apps = [shared, workload('8Gi', 'pvc-a'), workload('2Gi', '')];
+    const quota = quotaRows(group, apps).find(q => q.key === key);
+    assert.equal(quota.computed, quantity('14Gi'));
+    assert.equal(quota.allocated, quantity('14Gi'));
+    const targets = [workload('12Gi', 'pvc-a', 0), workload('11Gi', 'pvc-a', 0)];
+    assert.equal(quotaAfterStart(quota, targets), quantity('16Gi'));
+    assert.equal(quotaAfterStart(quota, [workload('3Gi', 'pvc-b', 0)]), quantity('17Gi'));
+    const form = resourceForm(undefined, shared.app.spec.template.metadata.annotations);
+    Object.assign(form, {disk:'12', diskDw:'Gi'});
+    assert.ok(podResourcePatch(shared, form, [quota]));
+    form.disk = '13';
+    assert.throws(() => podResourcePatch(shared, form, [quota]), /系统盘将超出配额/);
 });

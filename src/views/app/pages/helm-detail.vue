@@ -149,7 +149,7 @@ import { resourceForm } from '@/utils/workload-resources.mjs';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, getSchedulingGroup, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
-import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, perPod,
+import { collectResources, workloadRow, workloadStatus, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, quotaAfterStart,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, quotaUsage, workloadLimitsText, podResourcePatch, copyWorkload,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
@@ -567,9 +567,7 @@ export default {
                             await this.checkQuotas();
                             for (const quota of this.quotas) {
                                 if (quota.total == null) continue;
-                                const increase = targets.reduce((sum, row) =>
-                                    sum + perPod(row.app, quota.key) * row.targetReplicas, 0);
-                                const after = Math.max(quota.computed, quota.allocated) + increase;
+                                const after = quotaAfterStart(quota, targets);
                                 if (!Number.isFinite(after)) throw new Error('无法确认可用配额，请刷新后再试');
                                 if (after > quota.total + 1e-9) throw new Error('启动后' + quota.name + '将超出配额');
                             }

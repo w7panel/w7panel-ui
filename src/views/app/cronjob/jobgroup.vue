@@ -119,7 +119,7 @@
   import { IMAGE_BUILD_GROUP, clusterGroupName, getAppGroupTitle, getAppGroupApi, newBatchGroup, isBatchGroup, isSystemBatchGroup, hasAppGroupAttribute } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
   import nodeSelect from '@/components/node/node-select.vue';
-  import { quotaFields, quantity } from '@/utils/resource-quota.mjs';
+  import { quotaFields, quantity, rootfsDisk } from '@/utils/resource-quota.mjs';
   import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
   import { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
@@ -181,7 +181,7 @@
         this.usageGroup = visible ? key : '';
         if (!visible) return;
         const keys = group.spec.scheduling.resourceLimits.coveredResources;
-        const repeat = keys.some(key => ['ingress-bandwidth', 'egress-bandwidth', 'ephemeral-storage'].includes(key));
+        const repeat = keys.some(key => ['ingress-bandwidth', 'egress-bandwidth', rootfsDisk].includes(key));
         if (!repeat && !keys.includes('cpu') && !keys.includes('memory')) return;
         this.stopUsage = observeGroupUsage(panelApi, this.namespaceActive, group.metadata.name, data => { this.liveUsage = data; }, repeat);
       },
@@ -219,7 +219,7 @@
       quotaText(group) {
         const { coveredResources: keys, resources } = group.spec.scheduling.resourceLimits;
         const result = [];
-        const order = ['cpu', 'memory', 'egress-bandwidth', 'ingress-bandwidth', 'ephemeral-storage', 'pods'];
+        const order = ['cpu', 'memory', 'egress-bandwidth', 'ingress-bandwidth', rootfsDisk, 'pods'];
         for (const key of new Set([...order, ...keys])) {
           if (!keys.includes(key)) continue;
           const value = resources?.[key];
@@ -242,7 +242,7 @@
           const bandwidth = name === 'egress-bandwidth' || name === 'ingress-bandwidth';
           const display = value => {
             if (value == null) return '-';
-            if (bandwidth || name === 'ephemeral-storage') return formatQuotaValue(name, quantity(value));
+            if (bandwidth || name === rootfsDisk) return formatQuotaValue(name, quantity(value));
             return value;
           };
           return {
