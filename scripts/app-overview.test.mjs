@@ -1318,7 +1318,8 @@ async function overviewFixture(auth = {}) {
         $router:{push:r=>routes.push(r)}, $message:{success(){},error(msg){ctx.error = msg;}}, $emit:(...args)=>events.push(args),
     };
     for (const [name,get] of Object.entries(component.computed)) Object.defineProperty(ctx,name,{get});
-    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig, detailFields};
+    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig, detailFields,
+        watchAppGroup:component.watch.appGroup.bind(ctx)};
 }
 
 test('Install quota edits preserve untouched resources and only clear unchecked limits', async () => {
@@ -2015,32 +2016,106 @@ test('overview rounds usage and limits to two decimals after unit conversion wit
     assert.equal(ctx.displayQuota('cpu', quantity('1m')), '0 核');
 });
 
-test('unlimited cards use allocatable cluster capacity without adding quota or changing admission', async () => {
+test('unlimited cards use node and PVC capacities without adding quota or changing admission', async () => {
     const group = {spec:{}};
     const calls = [];
+    const claimPath = '/api/v1/namespaces/team/persistentvolumeclaims/shared';
     const client = {async get(path) {
         calls.push(path);
+        if (path === claimPath) return {data:{spec:{resources:{requests:{storage:'50Gi'}}},status:{capacity:{storage:'30Gi'}}}};
         return {data:{items:[{cpu:'1500m',memory:'2Gi',pods:'110'}, {cpu:'2',memory:'1024Mi',pods:'40'}]
             .map(allocatable => ({status:{allocatable}}))}};
     }};
-    const panel = {async get(path) { calls.push(path); return {data:{disk:{total:quantity('30Gi')}}}; }};
+    const panel = {async get(path) { calls.push(path); }};
+    const {app, row} = fixture();
+    app.spec.template.spec.volumes = [{persistentVolumeClaim:{claimName:'shared'}}];
     const summary = quotaSummary(group);
-    const totals = await loadClusterTotals(panel,client,summary,new AbortController().signal);
+    const totals = await loadClusterTotals(panel,client,summary,new AbortController().signal,[row]);
     const cards = quotaUsage(group,summary,{cpu:'350m', memory:'1536Mi','egress-bandwidth':'5','ephemeral-storage':'6Gi',pods:30},totals);
     assert.deepEqual(cards.map(r => r.total),[3.5, quantity('3Gi'),2000e6,quantity('30Gi'),150]);
     assert.deepEqual(cards.slice(1).map(r => r.ratio),[0.5,0,0.2,0.2]);
     assert.equal(cards[2].number,'0');
     assert.ok(summary.every(r => r.total === null));
     assert.ok(quotaRows(group,[]).every(r => r.total === null));
-    assert.deepEqual(calls,['/api/v1/nodes','/metrics/usage/disk']);
+    assert.deepEqual(calls,['/api/v1/nodes',claimPath]);
     calls.length = 0;
-    await loadClusterTotals(panel,client,summary.map(r => ({...r,total:1})),new AbortController().signal);
+    await loadClusterTotals(panel,client,summary.map(r => ({...r,total:1})),new AbortController().signal,[row]);
     assert.deepEqual(calls,[]);
+});
+
+test('overview sums PVC capacity once per namespace and name across workloads and Helm resources', async () => {
+    const {ctx, group, app, k8sproxy, panelApi, watchAppGroup} = await overviewFixture();
+    const key = 'ephemeral-storage';
+    const shared = {persistentVolumeClaim:{claimName:'shared'}};
+    app.spec.template.spec.volumes = [shared, shared, {emptyDir:{}}, {persistentVolumeClaim:{claimName:'other'}}];
+    await ctx.load();
+    ctx.resources.push({...ctx.apps[0], name:'second'}, ...collectResources([
+        {apiVersion:'v1', kind:'PersistentVolumeClaim',metadata:{name:'shared',namespace:'worker-space'}},
+        {apiVersion:'v1', kind:'PersistentVolumeClaim',metadata:{name:'shared'}},
+    ],group,[],'team'));
+    const paths = new Map([
+        ['/api/v1/namespaces/worker-space/persistentvolumeclaims/shared','1Gi'],
+        ['/api/v1/namespaces/worker-space/persistentvolumeclaims/other','512Mi'],
+        ['/api/v1/namespaces/team/persistentvolumeclaims/shared','1536Mi'],
+    ]);
+    const calls = [];
+    let cleanup;
+    k8sproxy.get = async (path, options) => {
+        if (path === '/api/v1/nodes') return {data:{items:[{status:{allocatable:{pods:110}}}]}};
+        calls.push([path, options.signal, options.noAlert]);
+        return {data:{status:{capacity:{storage:paths.get(path)}}}};
+    };
+    panelApi.get = async path => { calls.push([path]); };
+    await watchAppGroup(group, null, fn => {cleanup = fn;});
+    assert.deepEqual(calls.map(([path]) => path).sort(), [...paths.keys()].sort());
+    assert.ok(calls.every(([,signal,quiet]) => quiet && !signal.aborted));
+    ctx.liveUsage = {[key]:'768Mi'};
+    const disk = ctx.usage.find(card => card.key === key);
+    assert.equal(disk.total, quantity('3Gi'));
+    assert.equal(disk.used, quantity('768Mi'));
+    assert.equal(disk.ratio, 0.25);
+    cleanup();
+    assert.ok(calls.every(([,signal]) => signal.aborted));
+});
+
+test('StatefulSet retained claims use live capacity and exclude unrelated PVCs in the same namespace', async () => {
+    const {app, row} = fixture('StatefulSet', 0);
+    app.spec.volumeClaimTemplates = [{metadata:{name:'data'}}];
+    app.spec.template.spec.volumes = [{persistentVolumeClaim:{claimName:'data-api-1'}}];
+    const calls = [];
+    const client = {async get(path) {
+        calls.push(path);
+        return {data:{items:['data-api-0','data-api-1','data-api-1-copy','data-other-0','unrelated'].map(name =>
+            ({metadata:{name},status:{capacity:{storage:'2Gi'}}}))}};
+    }};
+    const key = 'ephemeral-storage';
+    const totals = await loadClusterTotals({},client,[{key,total:null}],undefined,[row]);
+    assert.deepEqual(calls,['/api/v1/namespaces/team/persistentvolumeclaims']);
+    assert.equal(totals[key],quantity('4Gi'));
+});
+
+test('missing or inaccessible PVCs never produce a partial total or fall back to disk metrics', async () => {
+    const key = 'ephemeral-storage';
+    const paths = [];
+    const panel = {async get(path) { paths.push(path); }};
+    const rows = ['known','unknown'].map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    for (const storage of [undefined, 'invalid', '0', 'denied']) {
+        const client = {async get(path) {
+            if (path.endsWith('/known')) return {data:{status:{capacity:{storage:'1Gi'}}}};
+            if (storage === 'denied') throw new Error('forbidden');
+            return {data:{spec:{resources:{requests:{storage:'5Gi'}}},status:{capacity:{storage}}}};
+        }};
+        const totals = await loadClusterTotals(panel,client,[{key,total:null}],undefined,rows);
+        const [card] = quotaUsage({},[{key,total:null}],{[key]:'1Mi'},totals);
+        assert.equal(card.total,null);
+        assert.equal(card.ratio,null);
+        assert.equal(card.number,'1');
+    }
+    assert.deepEqual(paths,[]);
 });
 
 test('unavailable cluster totals stay unknown and the metrics fallback converts millicores', async () => {
     const panel = {async get(path) {
-        if (path.endsWith('/disk')) return {data:{disk:{total:0}}};
         return {data:{cpu:{total:3200},memory:{total:1024}}};
     }};
     const client = {async get(){ throw new Error('forbidden'); }};

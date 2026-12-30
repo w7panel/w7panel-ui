@@ -253,7 +253,7 @@ export default {
             if (!group) return;
             const controller = new AbortController();
             onCleanup(() => controller.abort());
-            const totals = await loadClusterTotals(panelApi, k8sproxy, this.quotaSummary, controller.signal);
+            const totals = await loadClusterTotals(panelApi, k8sproxy, this.quotaSummary, controller.signal, this.resources);
             if (!controller.signal.aborted) this.clusterTotals = totals;
         },
         keyword() { this.selectedKeys = []; },
@@ -411,9 +411,9 @@ export default {
                 if (appGroup && this.editable && !lifecycle) {
                     warnings.push('无法确认应用来源，请检查安装声明和读取权限');
                 }
+                this.resources = resources;
                 this.appGroup = appGroup;
                 this.lifecycle = lifecycle;
-                this.resources = resources;
                 if (id > 1 && appGroup) this.$emit('group-info-saved', appGroup);
                 this.warning = warnings.join('，');
                 // The installation controller applies switches and resource changes asynchronously.

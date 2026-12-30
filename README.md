@@ -156,7 +156,7 @@ bash compress-ui-test.sh all
 
 安装表单识别制品启动参数类型 resource-cpu、resource-memory、resource-gpu、resource-bandwidth，集中展示资源配置。统一“不限制资源”开关首次默认开启，默认值仍展示；关闭后应用输入值，空项仍不限制。切换开关保留填写内容，沿用现有启动参数提交接口。表单按应用提交总值。新版 ZPK 生成的 Deployment 和 StatefulSet 按各自初始副本数分配 CPU、内存及带宽。DaemonSet 按节点使用整份配置，自定义业务 Job 使用自身资源。
 
-应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。计划任务浮层中的带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘的实际用量和进度条只读取 `ephemeral-storage`，以 Mi/Gi 展示。配置了 Sysbox 系统目录时，后端按目录统计，前端不使用 PVC 容量或整卷读数补缺。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
+应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。计划任务浮层中的带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘的实际用量只读取 `ephemeral-storage`，以 Mi/Gi 展示。配置了 Sysbox 系统目录时，后端按目录统计，前端不使用 PVC 容量或整卷读数补缺。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
 
 应用详情的资源概览允许有应用编辑权限的创始人修改整组配额。根据安装来源修改 Install 或 BootstrapInstall 的 `spec.scheduling.resourceLimits.resources`，清空某项时写入 `"0"`。未关联安装声明时直接修改 AppGroup，同步 `coveredResources`，清空时删除对应键。来源失效或不明确时禁止提交。default 的同名安装记录没有分组回执时，必须核对 AppGroup 保存的来源 UID，避免编辑或启停其他应用。
 
@@ -164,7 +164,9 @@ bash compress-ui-test.sh all
 
 全选后停用也只修改支持该操作的工作负载。如果 Install 或 BootstrapInstall 已通过 `spec.enabled` 停用整个应用组，需要勾选组内全部应用，再点击同一个“启动”按钮。确认框会提示启动范围包含列表以外的资源。确认后通过 JSON Patch 启用安装声明，需要相应声明的修改权限。
 
-资源概览中，未设限的 CPU、内存和副本数按节点可分配总量展示，系统盘按集群磁盘总量展示，无法读取时显示 `-`。带宽卡显示手动分配的有效限额，未分配时显示 0 Mbps，进度条上限固定为 2000 Mbps。上下行限额不同时，按“上行 / 下行 / 2000 Mbps”显示数值，在同一条进度条中依次显示蓝色上行和绿色下行。合计超过 2000 Mbps 时，两段按比例缩放至满格，数值保持原样。共用限额只计算一次。实时流量不影响带宽卡。参考总量只用于展示和计算进度。
+资源概览中，未设限的 CPU、内存和副本数按节点可分配总量展示，无法读取时显示 `-`。系统盘已设限时使用配置的限额。未设限时，汇总工作负载引用、Helm 清单声明及 StatefulSet 卷模板生成的 PVC，按命名空间和名称去重后累加 `status.capacity.storage`。无关联 PVC 或容量数据不完整时，总量显示 `-`。参考总量只用于展示和计算进度。
+
+带宽卡显示手动分配的有效限额，未分配时显示 0 Mbps，进度条上限固定为 2000 Mbps。上下行限额不同时，按“上行 / 下行 / 2000 Mbps”显示数值，在同一条进度条中依次显示蓝色上行和绿色下行。合计超过 2000 Mbps 时，两段按比例缩放至满格，数值保持原样。共用限额只计算一次。实时流量不影响带宽卡。
 
 计划任务配额浮层按受限方向显示带宽，单位为 Mbps。修改组带宽时同步更新 `egress-bandwidth` 和 `ingress-bandwidth`。单副本带宽按安装副本数换算后写入制品声明的 `resource-bandwidth` 参数，默认参数名为 `W7_RESOURCE_BANDWIDTH`。保存前仍按两个方向分别校验配额。运行 `LOCAL_MOCK=true node --test scripts/app-overview.test.mjs` 验证。
 

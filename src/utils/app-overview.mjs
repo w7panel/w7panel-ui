@@ -199,8 +199,53 @@ export function observeGroupUsage(panel, namespace, name, update, repeat = false
     };
 }
 
-// 仅为未设限的卡片读取集群容量，不将参考值写入应用组或用于准入校验。
-export async function loadClusterTotals(panel, client, summary, signal) {
+// 共享 PVC 只计一次。工作负载可以跨空间，不能只按卷名去重。
+async function associatedDiskCapacity(resources, get) {
+    const claims = new Map();
+    function add(namespace, name, template = false) {
+        if (!namespace || !name) return;
+        if (!claims.has(namespace)) claims.set(namespace, { names: new Set(), templates: new Set() });
+        const { names, templates } = claims.get(namespace);
+        if (template) templates.add(name);
+        else names.add(name);
+    }
+    for (const row of resources) {
+        if (row.api === 'v1' && row.kind === 'PersistentVolumeClaim') add(row.namespace, row.name);
+        const app = row.app;
+        if (!app) continue;
+        const namespace = app.metadata?.namespace || row.namespace;
+        for (const volume of app.spec.template.spec.volumes || []) {
+            add(namespace, volume.persistentVolumeClaim?.claimName);
+        }
+        if (row.kind === 'StatefulSet') {
+            for (const claim of app.spec.volumeClaimTemplates || []) {
+                if (claim.metadata?.name) add(namespace, claim.metadata.name + '-' + row.name, true);
+            }
+        }
+    }
+    const groups = await Promise.all(Array.from(claims, async ([namespace, { names, templates }]) => {
+        const path = '/api/v1/namespaces/' + encodeURIComponent(namespace) + '/persistentvolumeclaims';
+        if (!templates.size) return Promise.all(Array.from(names, name => get(path + '/' + encodeURIComponent(name))));
+        // StatefulSet 的卷名带副本序号。以实际存在的 PVC 为准，停用时也能统计保留的卷。
+        const items = (await get(path))?.items;
+        if (!Array.isArray(items)) return null;
+        const byName = new Map();
+        for (const pvc of items) {
+            const name = pvc.metadata?.name;
+            if (!name || (pvc.metadata.namespace && pvc.metadata.namespace !== namespace)) continue;
+            const prefix = name.match(/^(.+)-\d+$/)?.[1];
+            if (templates.has(prefix)) names.add(name);
+            if (names.has(name)) byName.set(name, pvc);
+        }
+        return Array.from(names, name => byName.get(name));
+    }));
+    const sizes = groups.flat().map(pvc => quantity(pvc?.status?.capacity?.storage));
+    // 缺失容量时不把部分卷的大小当作总量。
+    return sizes.length && sizes.every(size => size > 0) ? sizes.reduce((sum, size) => sum + size, 0) : null;
+}
+
+// 仅为未设限的卡片读取参考容量，不写入应用组或用于准入校验。
+export async function loadClusterTotals(panel, client, summary, signal, resources = []) {
     const needed = key => summary.some(row => row.key === key && row.total == null);
     const totals = {};
     const get = async (api, path) => {
@@ -228,7 +273,7 @@ export async function loadClusterTotals(panel, client, summary, signal) {
     }
     async function disk() {
         const key = 'ephemeral-storage';
-        if (needed(key)) assign(key, Number((await get(panel, '/metrics/usage/disk'))?.disk?.total));
+        if (needed(key)) assign(key, await associatedDiskCapacity(resources, path => get(client, path)));
     }
     await Promise.all([compute(), disk()]);
     return totals;
