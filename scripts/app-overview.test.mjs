@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     batchPatch, collectResources, readInstall, loadAppInstallation, loadDetailInstallRows, matchInstallConfigs, bindInstalledModules, capturedConfigs, installChanges, loadLifecycle, formatResource, perPod, previewResource,
-    observeGroupUsage, quantity, quotaRows, quotaSummary, saveInstallConfig, workloadRow,
-    loadClusterTotals, savePodResources, quotaUsage,
+    observeGroupUsage, quantity, quotaRows, quotaSummary, quotaAfterStart, podResourcePatch, saveInstallConfig, workloadRow,
+    loadClusterTotals, podSliderMaxima, loadPodQuotaContext, previewPodResources, savePodResources, quotaUsage,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, setInstallEnabled,
 } from '../src/utils/app-overview.mjs';
-import { resourceForm } from '../src/utils/workload-resources.mjs';
+import { podResourceMinima, resourceForm } from '../src/utils/workload-resources.mjs';
 
 const sellerParams = [
     {name:'PORT', title:'端口', required:true}, {name:'LOCKED', lock:true},
@@ -121,6 +121,101 @@ test('missing and disabled limits are not displayed as zero or inferred from rep
     assert.ok(quotaSummary({ spec: {} }).every(item => item.total === null));
     const limits = { coveredResources: ['memory'], resources: { cpu: '4' } };
     assert.ok(quotaSummary({ spec: { scheduling: { resourceLimits: limits } } }).every(item => item.total === null));
+});
+
+test('Pod sliders use enabled group quotas, the stricter bandwidth direction and per-resource defaults', () => {
+    const defaults = { cpu: 16, memory: quantity('64Gi'), up: 2000e6, disk: quantity('2048Gi') };
+    assert.deepEqual(podSliderMaxima({}), defaults);
+    const { group } = fixture();
+    const limits = group.spec.scheduling.resourceLimits;
+    limits.coveredResources.push('rootfs-disk-size');
+    Object.assign(limits.resources, {
+        cpu: '750m', memory: '512Mi', 'rootfs-disk-size': '10Gi', 'ingress-bandwidth': '50M',
+    });
+    assert.deepEqual(podSliderMaxima(group), { cpu: 0.75, memory: quantity('512Mi'), up: 50e6, disk: quantity('10Gi') });
+    limits.coveredResources = ['memory', 'ingress-bandwidth', 'rootfs-disk-size'];
+    Object.assign(limits.resources, { memory: '0', 'ingress-bandwidth': '3G', 'rootfs-disk-size': 'invalid' });
+    assert.deepEqual(podSliderMaxima(group), { ...defaults, up: 3e9 });
+    limits.coveredResources = ['egress-bandwidth'];
+    assert.deepEqual(podSliderMaxima(group), { ...defaults, up: 100e6 });
+});
+
+test('Pod prediction reuses the edited allocation and compares both bandwidth directions without scaling', async () => {
+    const { group, app, row } = fixture();
+    const limits = group.spec.scheduling.resourceLimits;
+    limits.coveredResources.push('pods');
+    Object.assign(limits.resources, { cpu: '8', memory: '16Gi', pods: '12', 'egress-bandwidth': '300M', 'ingress-bandwidth': '220M' });
+    group.status = { scheduling: { resources: { allocated: { cpu: '4', memory: '5Gi', pods: '2',
+        'egress-bandwidth': '60M', 'ingress-bandwidth': '60M' } } } };
+    app.spec.template.spec.containers = [];
+    app.spec.template.spec.resources = { limits: { cpu: '500m', memory: '1Gi' } };
+    const original = structuredClone(app);
+    const form = resourceForm(app.spec.template.spec.resources, app.spec.template.metadata.annotations);
+    const context = await loadPodQuotaContext(null, group, app, [row]);
+    assert.equal(context.replicaMax, 12);
+    assert.deepEqual(context.remaining, { cpu: 5, memory: quantity('13Gi'), up: 280e6, down: 200e6, pods: 12 });
+    const current = previewPodResources(context, form);
+    assert.equal(current.fields.cpu.total, 1);
+    assert.deepEqual(current.exceeded, []);
+    const fit = previewPodResources(context, form, 10);
+    assert.deepEqual(fit.exceeded, []);
+    assert.equal(fit.fields.down.status, '正常');
+    form.cpu = '400';
+    const forecast = previewPodResources(context, form, 12);
+    assert.equal(forecast.fields.memory.total, quantity('12Gi'));
+    assert.equal(forecast.fields.up.status, '正常');
+    assert.equal(forecast.fields.down.total, 240e6);
+    assert.deepEqual(forecast.exceeded, ['带宽']);
+    assert.deepEqual(forecast.actualExceeded, []);
+    assert.deepEqual(app, original);
+    assert.deepEqual(podResourcePatch(row, form, quotaRows(group, [row])), {
+        spec: { template: { spec: { resources: { limits: { cpu: '400m' } } } } },
+    });
+    form.down = '';
+    assert.match(previewPodResources(context, form).error, /大于 0 的带宽/);
+});
+
+test('Pod forecast distinguishes desired, admitted and hypothetical replicas', async () => {
+    const { group, app, row } = fixture('Deployment', 0);
+    group.spec.scheduling.resourceLimits.coveredResources.push('pods');
+    group.spec.scheduling.resourceLimits.resources.pods = '3';
+    group.status = { scheduling: {
+        items: [{ name: 'api', uid: 'id', phase: 'Queued', desiredReplicas: 2 }],
+        resources: { allocated: { memory: '5Gi', pods: '1' } },
+    } };
+    const form = resourceForm(undefined, app.spec.template.metadata.annotations);
+    const context = await loadPodQuotaContext(null, group, app, [row]);
+    assert.equal(context.remaining.memory, quantity('3Gi'));
+    assert.equal(context.replicaMax, 3);
+    assert.equal(context.remaining.pods, 2);
+    const current = previewPodResources(context, form);
+    assert.equal(current.fields.memory.total, quantity('3Gi'));
+    assert.deepEqual(current.exceeded, []);
+    assert.deepEqual(previewPodResources(context, form, 3).exceeded, ['内存', '副本']);
+    form.memory = '2';
+    const smaller = previewPodResources(context, form, 1);
+    assert.deepEqual(smaller.exceeded, []);
+    assert.deepEqual(smaller.actualExceeded, ['内存']);
+    assert.throws(() => podResourcePatch(context.row, form, quotaRows(group, [context.row])), /内存将超出配额/);
+    form.memory = '1';
+    assert.match(previewPodResources(context, form).error, /内存.*容器限制之和/);
+});
+
+test('detail quota preview reads only siblings, counts same names in other namespaces and flags an unreadable one', async () => {
+    const { group, app, other, k8sproxy, otherPath } = await selectionFixture(['app/apps/edit']);
+    const paths = [];
+    const client = { get(path, options) { paths.push(path); return k8sproxy.get(path, options); } };
+    const context = await loadPodQuotaContext(client, group, app);
+    assert.deepEqual(paths, [otherPath]);
+    assert.equal(context.remaining.cpu, 4 - perPod(other, 'cpu') * other.spec.replicas);
+    const form = resourceForm(undefined, app.spec.template.metadata.annotations);
+    const unreadable = await loadPodQuotaContext({ get() { throw new Error('forbidden'); } }, group, app);
+    assert.equal(previewPodResources(unreadable, form).unknown, true);
+    group.spec.scheduling.resourceLimits.coveredResources = [];
+    const unlimited = await loadPodQuotaContext(null, group, app, []);
+    assert.equal(unlimited.replicaMax, undefined);
+    assert.deepEqual(unlimited.remaining, {});
+    assert.deepEqual(previewPodResources(unlimited, form, 500).exceeded, []);
 });
 
 test('namespace-aware manifest, status and live services merge without duplicate rows', () => {
@@ -1304,12 +1399,15 @@ async function overviewFixture(auth = {}) {
         '@/utils/w7panel-resource':{RESOURCE_GROUP_LABEL:'w7panel.com/group-name'},
         'js-yaml':{default:await import('js-yaml')},
     };
-    const file = new URL('../src/views/app/pages/helm-detail.vue', import.meta.url);
-    const source = parse(readFileSync(file,'utf8')).descriptor.script.content;
-    const output = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}});
-    const mod = {};
-    new Function('require','exports',output.outputText)(id=>deps[id] || {},mod);
-    const component = mod.default;
+    function loadPage(name) {
+        const file = new URL('../src/views/app/pages/' + name + '.vue', import.meta.url);
+        const source = parse(readFileSync(file,'utf8')).descriptor.script.content;
+        const output = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}});
+        const mod = {};
+        new Function('require','exports',output.outputText)(id=>deps[id] || {},mod);
+        return mod.default;
+    }
+    const component = loadPage('helm-detail');
     const ctx = {
         ...component.data(), ...component.methods,
         $modal:{confirm(dialog) { ctx.dialog = dialog; }},
@@ -1318,7 +1416,15 @@ async function overviewFixture(auth = {}) {
         $router:{push:r=>routes.push(r)}, $message:{success(){},error(msg){ctx.error = msg;}}, $emit:(...args)=>events.push(args),
     };
     for (const [name,get] of Object.entries(component.computed)) Object.defineProperty(ctx,name,{get});
-    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig, detailFields};
+    async function openReplicaDrawer() {
+        const drawer = loadPage('replica-drawer');
+        const instance = { app, ...drawer.data.call({ app }), ...drawer.methods, $message: ctx.$message, $emit: ctx.$emit };
+        for (const [name,get] of Object.entries(drawer.computed)) Object.defineProperty(instance,name,{get});
+        await drawer.created.call(instance);
+        return instance;
+    }
+    return {ctx, group, app, requests, patches, routes, events, groupPath, workloadPath, k8sproxy, panelApi, setConfig, detailFields, openReplicaDrawer,
+        watchAppGroup:component.watch.appGroup.bind(ctx)};
 }
 
 test('Install quota edits preserve untouched resources and only clear unchecked limits', async () => {
@@ -1329,25 +1435,25 @@ test('Install quota edits preserve untouched resources and only clear unchecked 
     const lifecycle = await loadLifecycle(client,group);
     const form = groupQuotaForm(group, lifecycle.kind);
     const q = form.quotas;
-    assert.equal(q.memory.unit,'Mi');
-    assert.equal(q.cpu.value,'1500');
+    assert.equal(q.memory.value,'1');
+    assert.equal(q.cpu.value,'1.5');
     assert.equal(q.pods.value,'1000');
     assert.equal(q['nvidia.com/gpu'],undefined);
     assert.equal(form.splitBandwidth,false);
     await saveGroupQuotas(client,lifecycle,form);
     assert.equal(calls.length,1);
-    q.memory.value='512';
-    q.cpu.value='750';
+    q.memory.value='0.5';
+    q.cpu.value='0.75';
     q['egress-bandwidth'].value='12.5';
     q.pods.checked=false;
-    Object.assign(q['ephemeral-storage'], {checked:true,value:'20'});
+    Object.assign(q['rootfs-disk-size'], {checked:true,value:'20'});
     await saveGroupQuotas(client,lifecycle,form);
     assert.equal(calls[1].path,'/apis/addon.w7panel.com/v1alpha1/namespaces/team/installs/store-config');
     assert.equal(calls[1].options.headers['Content-Type'],'application/merge-patch+json');
     assert.deepEqual(calls[1].body,{
         metadata:{uid:'install-id',resourceVersion:'98'},
         spec:{scheduling:{resourceLimits:{resources:{
-            cpu:'750m', memory:'512Mi', 'ephemeral-storage':'20Gi', pods:'0', 'ingress-bandwidth':'12.5M', 'egress-bandwidth':'12.5M',
+            cpu:'0.75', memory:'0.5Gi', 'rootfs-disk-size':'20Gi', pods:'0', 'ingress-bandwidth':'12.5M', 'egress-bandwidth':'12.5M',
         }}}},
     });
     resources.pods = '0';
@@ -1372,12 +1478,34 @@ test('combined and split bandwidth edits preserve the other direction unless exp
     assert.deepEqual(groupQuotaChanges(split,lifecycle.kind),{resources:{'ingress-bandwidth':'100M'}});
 });
 
+test('empty split directions clear Install values and stay outside positive-only AppGroup coverage', () => {
+    const {group} = fixture();
+    const up = 'egress-bandwidth', down = 'ingress-bandwidth';
+    const limits = group.spec.scheduling.resourceLimits;
+    const form = groupQuotaForm(group, 'Install');
+    form.splitBandwidth = true;
+    form.quotas[down].value = '';
+    assert.deepEqual(groupQuotaChanges(form, 'Install'), {resources:{[down]:'0'}});
+    assert.deepEqual(groupQuotaChanges(form, 'AppGroup'), {
+        resources:{[down]:'0'}, coveredResources:limits.coveredResources.filter(key => key !== down),
+    });
+    form.quotas[down].value = '-1';
+    assert.match(groupQuotaChanges(form, 'Install').error, /非负数/);
+    limits.resources[down] = '0';
+    const install = groupQuotaForm(group, 'Install');
+    assert.equal(install.quotas[down].checked, false);
+    assert.deepEqual(groupQuotaChanges(install, 'Install'), {});
+    install.quotas[down].checked = true;
+    install.quotas[up].value = '20';
+    assert.deepEqual(groupQuotaChanges(install, 'BootstrapInstall'), {resources:{[up]:'20M',[down]:'0'}});
+});
+
 test('invalid checked quotas cannot issue a partial patch', async () => {
     const {group, client, calls} = installFixture();
     const lifecycle = await loadLifecycle(client,group);
     const form = groupQuotaForm(group, lifecycle.kind);
     form.quotas.cpu.value='5';
-    for (const [key,value] of [['pods','1.2'],['memory','-1'],['egress-bandwidth','0'],['ephemeral-storage','']]) {
+    for (const [key,value] of [['pods','1.2'],['memory','-1'],['egress-bandwidth','0'],['rootfs-disk-size','']]) {
         Object.assign(form.quotas[key], {checked:true,value});
         await assert.rejects(saveGroupQuotas(client,lifecycle,form),/大于 0|正整数/);
         form.quotas[key].checked=false;
@@ -1632,18 +1760,179 @@ test('overview shows AppGroup runtime status even if workload details are unavai
     assert.equal(ctx.groupStatus,'已停用');
 });
 
+test('only editable and scalable workloads expose replica changes in the overview', async () => {
+    const { ctx, app } = await overviewFixture();
+    await ctx.load();
+    const row = ctx.filtered[0];
+    assert.equal(ctx.canEditReplicas(row), false);
+    ctx.editable = true;
+    assert.equal(ctx.canEditReplicas(row), true);
+    assert.equal(ctx.canEditReplicas({ ...row, kind: 'StatefulSet' }), true);
+    assert.equal(ctx.canEditReplicas({ ...row, kind: 'DaemonSet' }), false);
+    assert.equal(ctx.canEditReplicas({ ...row, suspended: true }), false);
+    app.metadata.deletionTimestamp = 'deleting';
+    assert.equal(ctx.canEditReplicas(ctx.filtered[0]), false);
+    ctx.lifecycle = { enabled: false };
+    assert.equal(ctx.canEditReplicas(row), false);
+});
+
+test('replica drawer scales in the workload namespace and can cancel a queued replica target', async () => {
+    const { ctx, app, k8sproxy, workloadPath, patches, events, openReplicaDrawer } = await overviewFixture();
+    app.metadata.annotations['w7panel.com/desired-replicas'] = '6';
+    k8sproxy.get = async () => { throw { response: { status: 404 } }; };
+    const drawer = await openReplicaDrawer();
+    assert.equal(drawer.form.replicas, 2);
+    drawer.form.replicas = -1;
+    assert.equal(await drawer.submitReplicas(), false);
+    assert.match(ctx.error, /非负整数/);
+    assert.equal(patches.length, 0);
+    drawer.form.replicas = 2;
+    assert.equal(await drawer.submitReplicas(), true);
+    assert.deepEqual(patches, [{ path: workloadPath, body: {
+        metadata: { uid: 'id', resourceVersion: '12', annotations: { 'w7panel.com/desired-replicas': '2' } },
+        spec: { replicas: 2 },
+    } }]);
+    assert.deepEqual(events, [['close'], ['saved']]);
+});
+
+test('replica drawer only edits the autoscaler of the selected workload', async () => {
+    const { app, k8sproxy, patches, openReplicaDrawer } = await overviewFixture();
+    const path = '/apis/autoscaling/v2/namespaces/worker-space/horizontalpodautoscalers/api';
+    const hpa = {
+        metadata: { uid: 'hpa-id', resourceVersion: '24' },
+        spec: { minReplicas: 1, maxReplicas: 6, scaleTargetRef: { kind: 'Deployment', name: 'api' },
+            metrics: [{ type: 'Resource', resource: { name: 'memory', target: { type: 'AverageValue', averageValue: '1Gi' } } },
+                { type: 'Pods', pods: { metric: { name: 'requests' }, target: { type: 'AverageValue', averageValue: '10' } } }] },
+    };
+    k8sproxy.get = async url => { assert.equal(url, path); return { data: hpa }; };
+    const drawer = await openReplicaDrawer();
+    assert.equal(drawer.form.isAuto, true);
+    assert.equal(drawer.form.list[0].value, '1024');
+    drawer.form.max = '9';
+    assert.equal(await drawer.submitReplicas(), true);
+    assert.equal(patches[0].path, path);
+    assert.equal(patches[0].body.spec.maxReplicas, 9);
+    assert.equal(patches[0].body.spec.metrics[0].resource.target.averageValue, '1024Mi');
+    assert.deepEqual(patches[0].body.spec.metrics[1], hpa.spec.metrics[1]);
+
+    const removals = [];
+    k8sproxy.delete = async (url, { data }) => removals.push([url, data.preconditions.uid]);
+    const manual = await openReplicaDrawer();
+    manual.form.isAuto = false;
+    assert.equal(await manual.submitReplicas(), true);
+    assert.deepEqual(removals, [[path, 'hpa-id']]);
+
+    app.kind = 'StatefulSet';
+    const other = await openReplicaDrawer();
+    assert.equal(other.form.isAuto, false);
+    assert.match(other.warning, /其他工作负载/);
+    other.form.replicas = 0;
+    assert.equal(await other.submitReplicas(), true);
+    assert.equal(patches[2].path, '/apis/apps/v1/namespaces/worker-space/statefulsets/api');
+    assert.equal(patches[2].body.spec.replicas, 0);
+    assert.equal(removals.length, 1);
+});
+
 test('per-replica limits collapse only the two unrestricted values', async () => {
     const {ctx, app} = await overviewFixture();
     const limits = {};
     app.spec.template.spec.containers = [{resources:{limits}}];
-    assert.equal(ctx.limitsText({app}), '不限制');
+    await ctx.load();
+    const text = () => ctx.filtered[0].limits;
+    assert.deepEqual(text(), { total: '不限制', formula: '' });
     limits.cpu = '500m';
-    assert.equal(ctx.limitsText({app}), '0.5C/不限制 * 2 = 1C/不限制');
+    assert.deepEqual(text(), { total: '1核/不限制', formula: '0.5核/不限制 × 2' });
     limits.memory = '2Gi';
-    assert.equal(ctx.limitsText({app}), '0.5C/2Gi * 2 = 1C/4Gi');
+    assert.deepEqual(text(), { total: '1核/4Gi', formula: '0.5核/2Gi × 2' });
     delete limits.cpu;
-    assert.equal(ctx.limitsText({app}), '不限制/2Gi * 2 = 不限制/4Gi');
-    assert.equal(ctx.limitsText({app:null}), '-');
+    assert.deepEqual(text(), { total: '不限制/4Gi', formula: '不限制/2Gi × 2' });
+    ctx.apps[0].app = null;
+    assert.deepEqual(text(), { total: '-', formula: '' });
+    assert.deepEqual(podResourceMinima(app.spec.template.spec), {
+        cpu: 0, cpuRequest: 0, memory: quantity('2Gi'), memoryRequest: quantity('2Gi'),
+    });
+});
+
+test('a single container sets independent Pod request and limit floors even with existing Pod values', () => {
+    const { row, app } = fixture();
+    const spec = app.spec.template.spec;
+    spec.containers = [{ name: 'my-container', resources: {
+        requests: { cpu: '100m', memory: '2Mi' }, limits: { cpu: '100m', memory: '2Mi' },
+    } }];
+    const current = { cpu: '500m', memory: '500Mi' };
+    spec.resources = { requests: current, limits: current };
+    const form = resourceForm(spec.resources, app.spec.template.metadata.annotations);
+    assert.deepEqual(podResourceMinima(spec), {
+        cpu: 0.1, cpuRequest: 0.1, memory: quantity('2Mi'), memoryRequest: quantity('2Mi'),
+    });
+    assert.equal(podResourcePatch(row, form, []), null);
+    form.cpuRequest = '99';
+    assert.throws(() => podResourcePatch(row, form, []), /CPU 预留.*0\.1 核/);
+    form.cpuRequest = '100';
+    form.memoryRequest = '1';
+    assert.throws(() => podResourcePatch(row, form, []), /内存 预留.*2 Mi/);
+    form.memoryRequest = '2';
+    spec.containers[0].resources.limits.memory = '8Mi';
+    form.memory = '7';
+    assert.throws(() => podResourcePatch(row, form, []), /内存 上限.*8 Mi/);
+    form.memory = '8';
+    assert.deepEqual(podResourcePatch(row, form, []).spec.template.spec.resources, {
+        requests: { cpu: '100m', memory: '2Mi' }, limits: { memory: '8Mi' },
+    });
+});
+
+test('overview lists each container once and resolves CPU and memory independently per replica', async () => {
+    const { ctx, app } = await overviewFixture();
+    const spec = app.spec.template.spec;
+    spec.initContainers = [{ name: 'migrate', resources: { limits: { cpu: '250m' } } }];
+    spec.containers.push({ name: 'logs', resources: { requests: { memory: '2Gi' } } });
+    spec.resources = { limits: { cpu: '0m', memory: '0' } };
+    await ctx.load();
+    const row = ctx.apps[0];
+    assert.deepEqual(row.containerLimits, [
+        { name: 'api', text: '500毫核/1Gi' }, { name: 'proxy', text: '500毫核/512Mi' },
+        { name: 'logs', text: '不限制' }, { name: 'migrate', text: '250毫核/不限制' },
+    ]);
+    assert.deepEqual(ctx.filtered[0].limits, { total: '2500毫核/3Gi', formula: '1250毫核/1.5Gi × 2' });
+    spec.resources.limits = { cpu: '1500m' };
+    assert.deepEqual(ctx.filtered[0].limits, { total: '3000毫核/3Gi', formula: '1500毫核/1.5Gi × 2' });
+    spec.resources.limits = { cpu: '2' };
+    assert.deepEqual(ctx.filtered[0].limits, { total: '4核/3Gi', formula: '2核/1.5Gi × 2' });
+    spec.resources.limits = { memory: '4Gi' };
+    assert.deepEqual(ctx.filtered[0].limits, { total: '2.5核/8Gi', formula: '1.25核/4Gi × 2' });
+    assert.deepEqual(podResourceMinima(spec), {
+        cpu: 1.25, cpuRequest: 1, memory: quantity('1.5Gi'), memoryRequest: quantity('3.5Gi'),
+    });
+});
+
+test('Pod minimum applies to edited limits only, with no implicit writes or replica multiplication', () => {
+    const { app, row } = fixture();
+    const { spec, metadata } = app.spec.template;
+    spec.containers[0].resources.limits.cpu = '100m';
+    spec.containers[0].resources.requests.cpu = '50m';
+    spec.containers[1].resources.limits.cpu = '200m';
+    spec.containers[1].resources.requests = { cpu: '50m' };
+    const form = resourceForm(undefined, metadata.annotations);
+    assert.equal(podResourcePatch(row, form, []), null);
+    form.down = '10';
+    assert.deepEqual(podResourcePatch(row, form, []).spec.template, {
+        metadata: { annotations: { 'kubernetes.io/ingress-bandwidth': '10M' } },
+    });
+    form.cpu = '0.299';
+    assert.throws(() => podResourcePatch(row, form, []), /CPU.*0\.3 核/);
+    form.cpu = '0.3';
+    form.cpuRequest = '0.1';
+    form.memoryDw = 'Mi';
+    form.memory = '1535';
+    assert.throws(() => podResourcePatch(row, form, []), /内存.*1\.5 Gi/);
+    form.memory = '1536';
+    assert.deepEqual(podResourcePatch(row, form, []).spec.template.spec.resources, {
+        requests: { cpu: '0.1' }, limits: { cpu: '0.3', memory: '1536Mi' },
+    });
+    spec.resources = { limits: { cpu: '1' } };
+    const clear = resourceForm(spec.resources, metadata.annotations);
+    clear.cpu = '';
+    assert.deepEqual(podResourcePatch(row, clear, []).spec.template.spec.resources, { limits: { cpu: null } });
 });
 
 test('overview loads and edits the cluster group, keeps the release namespace and opens remote workloads', async () => {
@@ -1674,7 +1963,14 @@ test('overview loads and edits the cluster group, keeps the release namespace an
     app.metadata.labels['w7panel.com/group-name'] = 'store';
     await ctx.load();
     assert.equal(ctx.apps[0].app, null);
+    app.metadata.annotations['w7panel.com/group-name'] = 'team.store';
+    await ctx.load();
+    assert.equal(ctx.apps[0].app, app);
     app.metadata.labels['w7panel.com/group-name'] = 'team.store';
+    app.metadata.annotations['w7panel.com/group-name'] = 'team.other';
+    await ctx.load();
+    assert.equal(ctx.apps[0].app, null);
+    delete app.metadata.annotations['w7panel.com/group-name'];
     app.metadata.annotations['meta.helm.sh/release-namespace'] = 'someone-else';
     await ctx.load();
     assert.equal(ctx.apps[0].app, null);
@@ -1997,32 +2293,234 @@ test('the shared 2000 Mbps meter stacks both configured limits without using liv
     assert.equal(usage()[2].directions[1].ratio, 0);
 });
 
-test('unlimited cards use allocatable cluster capacity without adding quota or changing admission', async () => {
+test('overview rounds usage and limits to two decimals after unit conversion without rounding progress', async () => {
+    const {ctx, group} = await overviewFixture();
+    const resources = {'egress-bandwidth':'80.125M', 'ingress-bandwidth':'120.124M'};
+    group.spec.scheduling.resourceLimits = {coveredResources:Object.keys(resources), resources};
+    await ctx.load();
+    ctx.clusterTotals = {cpu:7.875, memory:quantity('16001Mi'), 'rootfs-disk-size':quantity('100.125Gi'), pods:110};
+    ctx.liveUsage = {cpu:'2125m', memory:'1025Mi', 'rootfs-disk-size':'1.2349Gi', pods:5};
+    const cards = ctx.usage;
+    assert.deepEqual(cards.map(card => ctx.displayQuota(card.key, card.total)),
+        ['7.88 核', '15.63 Gi', '2000 Mbps', '100.13 Gi', '110 个']);
+    assert.deepEqual(cards[2].directions.map(line => line.number), ['80.13', '120.12']);
+    assert.deepEqual([cards[0].number, cards[1].number, cards[3].number, cards[4].number], ['2.13', '1', '1.23', '5']);
+    assert.equal(cards[0].ratio, 2.125 / 7.875);
+    assert.equal(cards[1].ratio, 1025 / 16001);
+    assert.equal(ctx.displayQuota('cpu', quantity('1005m')), '1.01 核');
+    assert.equal(ctx.displayQuota('cpu', quantity('1m')), '0 核');
+});
+
+test('unlimited cards use node and PVC capacities without adding quota or changing admission', async () => {
     const group = {spec:{}};
     const calls = [];
+    const claimPath = '/api/v1/namespaces/team/persistentvolumeclaims/shared';
     const client = {async get(path) {
         calls.push(path);
+        if (path === claimPath) return {data:{spec:{resources:{requests:{storage:'50Gi'}}},status:{capacity:{storage:'30Gi'}}}};
         return {data:{items:[{cpu:'1500m',memory:'2Gi',pods:'110'}, {cpu:'2',memory:'1024Mi',pods:'40'}]
             .map(allocatable => ({status:{allocatable}}))}};
     }};
-    const panel = {async get(path) { calls.push(path); return {data:{disk:{total:quantity('30Gi')}}}; }};
+    const panel = {async get(path) { calls.push(path); }};
+    const {app, row} = fixture();
+    app.spec.template.spec.volumes = [{persistentVolumeClaim:{claimName:'shared'}}];
     const summary = quotaSummary(group);
-    const totals = await loadClusterTotals(panel,client,summary,new AbortController().signal);
-    const cards = quotaUsage(group,summary,{cpu:'350m', memory:'1536Mi','egress-bandwidth':'5','ephemeral-storage':'6Gi',pods:30},totals);
+    const totals = await loadClusterTotals(panel,client,summary,new AbortController().signal,[row]);
+    const cards = quotaUsage(group,summary,{cpu:'350m', memory:'1536Mi','egress-bandwidth':'5','rootfs-disk-size':'6Gi',pods:30},totals);
     assert.deepEqual(cards.map(r => r.total),[3.5, quantity('3Gi'),2000e6,quantity('30Gi'),150]);
     assert.deepEqual(cards.slice(1).map(r => r.ratio),[0.5,0,0.2,0.2]);
     assert.equal(cards[2].number,'0');
     assert.ok(summary.every(r => r.total === null));
     assert.ok(quotaRows(group,[]).every(r => r.total === null));
-    assert.deepEqual(calls,['/api/v1/nodes','/metrics/usage/disk']);
+    assert.deepEqual(calls,['/api/v1/nodes',claimPath]);
     calls.length = 0;
-    await loadClusterTotals(panel,client,summary.map(r => ({...r,total:1})),new AbortController().signal);
+    await loadClusterTotals(panel,client,summary.map(r => ({...r,total:1})),new AbortController().signal,[row]);
     assert.deepEqual(calls,[]);
+});
+
+test('overview sums PVC capacity once per namespace and name across workloads and Helm resources', async () => {
+    const {ctx, group, app, k8sproxy, panelApi, watchAppGroup} = await overviewFixture();
+    const key = 'rootfs-disk-size';
+    const shared = {persistentVolumeClaim:{claimName:'shared'}};
+    app.spec.template.spec.volumes = [shared, shared, {emptyDir:{}}, {persistentVolumeClaim:{claimName:'other'}}];
+    await ctx.load();
+    ctx.resources.push({...ctx.apps[0], name:'second'}, ...collectResources([
+        {apiVersion:'v1', kind:'PersistentVolumeClaim',metadata:{name:'shared',namespace:'worker-space'}},
+        {apiVersion:'v1', kind:'PersistentVolumeClaim',metadata:{name:'shared'}},
+    ],group,[],'team'));
+    const paths = new Map([
+        ['/api/v1/namespaces/worker-space/persistentvolumeclaims/shared','1Gi'],
+        ['/api/v1/namespaces/worker-space/persistentvolumeclaims/other','512Mi'],
+        ['/api/v1/namespaces/team/persistentvolumeclaims/shared','1536Mi'],
+    ]);
+    const calls = [];
+    let cleanup;
+    k8sproxy.get = async (path, options) => {
+        if (path === '/api/v1/nodes') return {data:{items:[{status:{allocatable:{pods:110}}}]}};
+        calls.push([path, options.signal, options.noAlert]);
+        return {data:{status:{capacity:{storage:paths.get(path)}}}};
+    };
+    panelApi.get = async path => { calls.push([path]); };
+    await watchAppGroup(group, null, fn => {cleanup = fn;});
+    assert.deepEqual(calls.map(([path]) => path).sort(), [...paths.keys()].sort());
+    assert.ok(calls.every(([,signal,quiet]) => quiet && !signal.aborted));
+    ctx.liveUsage = {[key]:'768Mi', 'ephemeral-storage':'1Gi'};
+    const disk = ctx.usage.find(card => card.key === key);
+    assert.equal(disk.total, quantity('3Gi'));
+    assert.equal(disk.used, quantity('768Mi'));
+    assert.equal(disk.ratio, 0.25);
+    cleanup();
+    assert.ok(calls.every(([,signal]) => signal.aborted));
+});
+
+test('StatefulSet retained claims use live capacity and exclude unrelated PVCs in the same namespace', async () => {
+    const {app, row} = fixture('StatefulSet', 0);
+    app.spec.volumeClaimTemplates = [{metadata:{name:'data'}}];
+    app.spec.template.spec.volumes = [{persistentVolumeClaim:{claimName:'data-api-1'}}];
+    const calls = [];
+    const client = {async get(path) {
+        calls.push(path);
+        return {data:{items:['data-api-0','data-api-1','data-api-1-copy','data-other-0','unrelated'].map(name =>
+            ({metadata:{name},status:{capacity:{storage:'2Gi'}}}))}};
+    }};
+    const key = 'rootfs-disk-size';
+    const totals = await loadClusterTotals({},client,[{key,total:null}],undefined,[row]);
+    assert.deepEqual(calls,['/api/v1/namespaces/team/persistentvolumeclaims']);
+    assert.equal(totals[key],quantity('4Gi'));
+});
+
+test('missing or inaccessible PVCs never produce a partial total or fall back to disk metrics', async () => {
+    const key = 'rootfs-disk-size';
+    const paths = [];
+    const panel = {async get(path) { paths.push(path); }};
+    const rows = ['known','unknown'].map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    for (const storage of [undefined, 'invalid', '0', 'denied']) {
+        const client = {async get(path) {
+            if (path.endsWith('/known')) return {data:{status:{capacity:{storage:'1Gi'}}}};
+            if (storage === 'denied') throw new Error('forbidden');
+            return {data:{spec:{resources:{requests:{storage:'5Gi'}}},status:{capacity:{storage}}}};
+        }};
+        const totals = await loadClusterTotals(panel,client,[{key,total:null}],undefined,rows);
+        const [card] = quotaUsage({},[{key,total:null}],{[key]:'1Mi'},totals);
+        assert.equal(card.total,null);
+        assert.equal(card.ratio,null);
+        assert.equal(card.number,'1');
+    }
+    assert.deepEqual(paths,[]);
+});
+
+function localPathFixture() {
+    const key = 'rootfs-disk-size';
+    const names = ['data', 'mirror', 'db', 'remote'];
+    const rows = names.map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    const pvs = {
+        'pv-data': {hostPath:{path:'/srv/data/app'}},
+        'pv-mirror': {hostPath:{path:'/mirror/cache'}},
+        'pv-db': {local:{path:'/srv/data/db'},nodeAffinity:{required:{nodeSelectorTerms:[
+            {matchExpressions:[{key:'kubernetes.io/hostname',operator:'In',values:['node-b']}]},
+        ]}}},
+    };
+    const client = {async get(path) {
+        const name = path.split('/').at(-1);
+        if (path.startsWith('/api/v1/persistentvolumes/')) {
+            if (!pvs[name]) throw new Error('forbidden');
+            return {data:{metadata:{name},spec:pvs[name]}};
+        }
+        if (!path.startsWith('/api/v1/namespaces/team/persistentvolumeclaims/')) throw new Error(path);
+        const annotations = ['data','mirror'].includes(name) ? {'volume.kubernetes.io/selected-node':'node-a'} : {};
+        return {data:{metadata:{name,namespace:'team',annotations},
+            spec:{storageClassName:name === 'remote' ? 'longhorn' : 'local-path', volumeName:'pv-' + name},
+            status:{phase:'Bound',capacity:{storage:name === 'remote' ? '2Gi' : '1Gi'}}}};
+    }};
+    const calls = [];
+    const sample = (instance, mountpoint, device, size) => ({
+        metric:{instance,mountpoint,device,fstype:'ext4',job:'default/w7panel-metrics-node-exporter'},
+        values:[[Math.floor(Date.now()/1000), String(quantity(size))]],
+    });
+    const result = [
+        sample('node-a', '/', '/dev/vda', '90Gi'),
+        sample('node-a', '/srv/data', '/dev/vdb', '8Gi'),
+        sample('node-a', '/mirror', '/dev/vdb', '8Gi'),
+        sample('node-b', '/srv', '/dev/vdb', '16Gi'),
+        sample('node-b', '/srv/dat', '/dev/vdc', '99Gi'),
+    ];
+    const panel = {async get(path, options) {
+        calls.push([path, options?.params?.query]);
+        if (path === '/metrics/query-range') return {data:{data:{resultType:'matrix',result}}};
+        throw new Error(path);
+    }};
+    const load = async () => (await loadClusterTotals(panel,client,[{key,total:null}],new AbortController().signal,rows))[key];
+    return {load, calls, pvs, result};
+}
+
+test('local-path uses the longest matching mount per node, counts each device once and adds Longhorn capacity', async () => {
+    const {load, calls} = localPathFixture();
+    assert.equal(await load(), quantity('26Gi'));
+    assert.deepEqual(calls.map(([path]) => path), ['/metrics/query-range', '/metrics/query-range']);
+    for (const node of ['node-a', 'node-b']) {
+        assert.ok(calls.some(([,query]) => query.includes('node_filesystem_size_bytes') && query.includes(`instance="${node}"`)));
+    }
+});
+
+test('custom local-path classes can be identified from the PVC or PV and share the node root filesystem', async () => {
+    const key = 'rootfs-disk-size';
+    const rows = ['one', 'two'].map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    const client = {async get(path) {
+        const name = path.split('/').at(-1);
+        if (path.startsWith('/api/v1/persistentvolumes/')) {
+            const annotations = name === 'pv-two' ? {'pv.kubernetes.io/provisioned-by':'rancher.io/local-path'} : {};
+            return {data:{metadata:{annotations},spec:{hostPath:{path:'/opt/local-path-provisioner/' + name}}}};
+        }
+        const annotations = {'volume.kubernetes.io/selected-node':'node-a'};
+        if (name === 'one') annotations['volume.kubernetes.io/storage-provisioner'] = 'rancher.io/local-path';
+        return {data:{metadata:{name,annotations},spec:{storageClassName:'custom',volumeName:'pv-' + name},
+            status:{phase:'Bound',capacity:{storage:'1Gi'}}}};
+    }};
+    const root = {metric:{instance:'node-a',mountpoint:'/',device:'/dev/vda'},values:[[1,'1024'],[2,String(quantity('80Gi'))]]};
+    const panel = {async get() {return {data:{data:{result:[root]}}};}};
+    const totals = await loadClusterTotals(panel, client, [{key,total:null}], undefined, rows);
+    assert.equal(totals[key], quantity('80Gi'));
+});
+
+test('unresolved local-path filesystems never substitute PVC capacity, a partial total or cluster disk metrics', async () => {
+    for (const unavailable of ['metrics', 'PV', 'node', 'rebound', 'bad sample']) {
+        const {load, calls, pvs, result} = localPathFixture();
+        if (unavailable === 'metrics') result.length = 0;
+        if (unavailable === 'PV') delete pvs['pv-db'];
+        if (unavailable === 'node') result.splice(3);
+        if (unavailable === 'rebound') pvs['pv-data'].claimRef = {name:'other',namespace:'team'};
+        if (unavailable === 'bad sample') result[1].values[0][1] = 'NaN';
+        assert.equal(await load(), undefined, unavailable);
+        assert.ok(!calls.some(([path]) => path === '/metrics/usage/disk'));
+    }
+});
+
+test('Longhorn uses bound capacity even with a custom storage class and does not require node metrics', async () => {
+    const key = 'rootfs-disk-size';
+    const rows = [{name:'data',namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}];
+    const pvc = {
+        metadata:{annotations:{'volume.kubernetes.io/storage-provisioner':'driver.longhorn.io'}},
+        spec:{storageClassName:'custom-longhorn',volumeName:'pv-data',resources:{requests:{storage:'20Gi'}}},
+        status:{phase:'Bound',capacity:{storage:'12Gi'}},
+    };
+    const paths = [];
+    const client = {async get(path) {paths.push(path); return {data:pvc};}};
+    const load = total => loadClusterTotals(client,client,[{key,total}],undefined,rows);
+    assert.deepEqual(await load(quantity('6Gi')), {});
+    assert.deepEqual(paths, []);
+    assert.deepEqual(await load(null), {[key]:quantity('12Gi')});
+    assert.deepEqual(paths, ['/api/v1/namespaces/team/persistentvolumeclaims/data']);
+    paths.length = 0;
+    delete pvc.metadata.annotations;
+    pvc.spec.storageClassName = 'disk-default';
+    assert.deepEqual(await load(null), {[key]:quantity('12Gi')});
+    assert.deepEqual(paths, ['/api/v1/namespaces/team/persistentvolumeclaims/data']);
+    pvc.status.phase = 'Pending';
+    assert.deepEqual(await load(null), {});
 });
 
 test('unavailable cluster totals stay unknown and the metrics fallback converts millicores', async () => {
     const panel = {async get(path) {
-        if (path.endsWith('/disk')) return {data:{disk:{total:0}}};
         return {data:{cpu:{total:3200},memory:{total:1024}}};
     }};
     const client = {async get(){ throw new Error('forbidden'); }};
@@ -2037,11 +2535,13 @@ test('unavailable cluster totals stay unknown and the metrics fallback converts 
 
 test('overview compares measured system directory bytes with the disk limit without changing allocations', async () => {
     const {ctx, group} = await overviewFixture();
-    const key = 'ephemeral-storage';
+    const key = 'rootfs-disk-size';
     group.spec.scheduling.resourceLimits = {coveredResources:[key], resources:{[key]:'2Gi'}};
     group.status.scheduling = {resources:{allocated:{[key]:'128Mi'}}};
     await ctx.load();
     const disk = () => ctx.usage.find(row => row.key === key);
+    assert.equal(ctx.displayQuota(key, disk().used), '-');
+    ctx.liveUsage = { 'ephemeral-storage': '1Gi' };
     assert.equal(ctx.displayQuota(key, disk().used), '-');
     ctx.liveUsage = {[key]:'1536Mi'};
     assert.equal(ctx.displayQuota(key, disk().used), '1.5 Gi');
@@ -2621,8 +3121,8 @@ test('overview uses per-field addon fallbacks and only patches the instance titl
 test('direct group changes can update coverage alone without deleting values or unknown fields', async () => {
     const {group} = fixture();
     const limits = group.spec.scheduling.resourceLimits;
-    limits.coveredResources.push('nvidia.com/gpu','ephemeral-storage','pods');
-    Object.assign(limits.resources,{'nvidia.com/gpu':'2','ephemeral-storage':'1024Mi',pods:'6'});
+    limits.coveredResources.push('nvidia.com/gpu','rootfs-disk-size','pods');
+    Object.assign(limits.resources,{'nvidia.com/gpu':'2','rootfs-disk-size':'1024Mi',pods:'6'});
     const form = groupQuotaForm(group,'AppGroup');
     assert.deepEqual(quotaSummary(group).slice(-2).map(q => [q.name,formatResource(q.key,q.total)]),[['系统盘','1 GB'],['并发数','6 个']]);
     form.quotas.pods.checked=false;
@@ -2818,6 +3318,9 @@ test('the detail resource editor checks siblings and targets only the matching n
     await assert.rejects(savePodResources(k8sproxy, group, other, form), /超出配额/);
     assert.deepEqual(patches, []);
     form.cpu = '0.5';
+    await assert.rejects(savePodResources(k8sproxy, group, other, form), /CPU.*容器限制之和/);
+    assert.deepEqual(patches, []);
+    form.cpu = '1';
     assert.equal(await savePodResources(k8sproxy, group, other, form), true);
     assert.equal(patches[0].path, otherPath);
     assert.equal(patches[0].body.metadata.uid, 'other-id');
@@ -2932,4 +3435,47 @@ test('suspended applications cannot be cloned or manually resumed, and an empty 
     ctx.confirmBatch('copy');
     await ctx.dialog.onOk();
     assert.match(ctx.error, /复制失败.*other\/api/);
+});
+
+test('system disk reads only the rootfs annotation, independently of container temporary storage', () => {
+    const { row: { app } } = installFixture();
+    const template = app.spec.template;
+    template.spec.containers[0].resources = {limits: {'ephemeral-storage': '4Gi'}};
+    assert.equal(perPod(app, 'rootfs-disk-size'), 0);
+    template.metadata.annotations = {'sysrunc.io/rootfs-disk-size':'2Gi'};
+    assert.equal(perPod(app, 'rootfs-disk-size'), quantity('2Gi'));
+    assert.equal(perPod(app, 'ephemeral-storage'), quantity('4Gi'));
+});
+
+test('system disk preflight charges the largest claim across replicas, starts and edits', async () => {
+    const { resourceForm } = await import('../src/utils/workload-resources.mjs');
+    const key = 'rootfs-disk-size';
+    const { group } = fixture();
+    group.spec.scheduling.resourceLimits = { coveredResources: [key], resources: { [key]: '16Gi' } };
+    const workload = (size, volume, replicas = 2) => {
+        const { row } = fixture('Deployment', replicas);
+        Object.assign(row.app.spec.template.metadata.annotations, {
+            'sysrunc.io/rootfs-disk-size': size, 'sysrunc.io/rootfs-disk-volume': volume,
+        });
+        return row;
+    };
+    const shared = workload('10Gi', 'pvc-a');
+    const apps = [shared, { ...workload('8Gi', 'pvc-a'), name: 'worker' }, { ...workload('2Gi', ''), name: 'unshared' }];
+    const quota = quotaRows(group, apps).find(q => q.key === key);
+    assert.equal(quota.computed, quantity('14Gi'));
+    assert.equal(quota.allocated, quantity('14Gi'));
+    const targets = [workload('12Gi', 'pvc-a', 0), workload('11Gi', 'pvc-a', 0)];
+    assert.equal(quotaAfterStart(quota, targets), quantity('16Gi'));
+    assert.equal(quotaAfterStart(quota, [workload('3Gi', 'pvc-b', 0)]), quantity('17Gi'));
+    const form = resourceForm(undefined, shared.app.spec.template.metadata.annotations);
+    Object.assign(form, {disk:'12', diskDw:'Gi'});
+    const context = await loadPodQuotaContext(null, group, shared.app, apps);
+    assert.equal(context.remaining.disk, quantity('12Gi'));
+    const forecast = previewPodResources(context, form, 8);
+    assert.equal(forecast.fields.disk.total, quantity('12Gi'));
+    assert.deepEqual(forecast.exceeded, []);
+    assert.ok(podResourcePatch(shared, form, [quota]));
+    form.disk = '13';
+    assert.deepEqual(previewPodResources(context, form, 8).exceeded, ['系统盘']);
+    assert.throws(() => podResourcePatch(shared, form, [quota]), /系统盘将超出配额/);
 });

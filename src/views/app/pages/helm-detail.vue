@@ -28,19 +28,18 @@
                 </header>
                 <div class="quota-grid">
                     <div class="quota-item" v-for="item in usage" :key="item.key">
-                        <div class="quota-title">
-                            <span>{{ item.key === 'pods' ? '副本数' : item.name }}</span>
-                            <div v-if="item.directions" class="legend">
-                                <span v-for="line in item.directions" :key="line.key" :class="line.key">
-                                    {{ line.key === 'egress-bandwidth' ? '上行' : '下行' }}
-                                </span>
-                            </div>
-                        </div>
+                        <div>{{ item.key === 'pods' ? '副本数' : item.name }}</div>
                         <div class="amount">
                             <template v-if="item.directions">
-                                <strong class="egress-bandwidth">{{ item.directions[0].number }}</strong>
+                                <span class="bandwidth-value">
+                                    <strong>{{ item.directions[0].number }}</strong>
+                                    <icon-arrow-up class="egress-bandwidth" role="img" aria-label="上行" />
+                                </span>
                                 <span>/</span>
-                                <strong class="ingress-bandwidth">{{ item.directions[1].number }}</strong>
+                                <span class="bandwidth-value">
+                                    <strong>{{ item.directions[1].number }}</strong>
+                                    <icon-arrow-down class="ingress-bandwidth" role="img" aria-label="下行" />
+                                </span>
                             </template>
                             <span v-else class="used"><strong>{{ item.number }}</strong> {{ item.key === 'egress-bandwidth' ? '' : item.unit }}</span>
                             <span class="total">/ {{ displayQuota(item.key, item.total) }}</span>
@@ -96,22 +95,42 @@
                         <template #cell="{record}">
                             <div v-if="record.isApp" class="resource-title">
                                 <button class="resource-name" @click="navigate(record,'detail')">{{ record.name }}</button>
-                                <a-badge :status="statusColor(record.status)" :text="record.status || '未知'" />
+                                <a-badge v-if="record.status" :status="statusColor(record.status)" :text="record.status" />
+                                <span v-else>-</span>
                             </div>
                             <span v-else>{{ record.name }}</span>
                             <small>{{ workloadKinds[record.kind] || record.kind }}{{record.namespace !== namespace ? ' · ' + record.namespace : ''}}</small>
                         </template>
                     </a-table-column>
-                    <a-table-column title="就绪" :width="84">
+                    <a-table-column title="副本状态" :width="144">
                         <template #cell="{record}">
-                            <span v-if="record.app" :title="record.stopped ? '启动时将恢复 ' + record.targetReplicas + ' 个副本' : undefined">{{ record.ready }} / {{ record.targetReplicas }}</span>
-                            <span v-else>—</span>
+                            <template v-if="record.app">
+                                <span :title="record.stopped ? '启动时将恢复 ' + record.targetReplicas + ' 个副本' : undefined">{{ record.ready }} / {{ record.targetReplicas }}</span>
+                                <a-link v-if="canEditReplicas(record)" class="ml-10" aria-label="修改副本数量"
+                                    :disabled="loading || batching" @click="editReplicas=record.app">修改</a-link>
+                            </template>
+                            <span v-else>-</span>
                         </template>
                     </a-table-column>
-                    <a-table-column title="资源限制（单副本资源 * 副本数量）" :width="380">
+                    <a-table-column title="资源限制" :width="320">
                         <template #cell="{record}">
-                            {{ limitsText(record) }}
-                            <a-link v-if="editable && appGroup && record.app" class="ml-10" :disabled="loading || batching" @click="openPod(record)">修改</a-link>
+                            {{ record.limits.total }}
+                            <a-link v-if="editable && appGroup && record.app" class="ml-10" aria-label="修改资源限制"
+                                :disabled="loading || batching" @click="openPod(record)">修改</a-link>
+                            <small v-if="record.limits.formula || record.containerLimits?.length > 1" class="limit-formula">
+                                {{ record.limits.formula }}
+                                <a-popover v-if="record.containerLimits?.length > 1" position="bottom" :trigger="['hover', 'focus']">
+                                    <span class="container-count" tabindex="0">等{{ record.containerLimits.length }}个容器</span>
+                                    <template #content>
+                                        <div class="container-limits">
+                                            <div v-for="item in record.containerLimits" :key="item.name">
+                                                <span>{{ item.name }}</span>
+                                                <span>{{ item.text }}</span>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </a-popover>
+                            </small>
                         </template>
                     </a-table-column>
                     <a-table-column title="操作" :width="176" fixed="right">
@@ -130,8 +149,10 @@
                 </template>
             </a-table>
         </section>
-        <resource-quota-modal v-if="editQuota && canEditQuota" :edit="editQuota" :save="saveQuota" @cancel="editQuota=null" />
-        <pod-resource-modal v-if="editPod && editable && appGroup" :app="editPod" :group="appGroup" :apps="apps"
+        <resource-quota-modal v-if="editQuota && canEditQuota" :edit="editQuota" :save="saveQuota" @cancel="editQuota=null"
+            warning="启用相关配额后，请及时修改应用资源限制，未限制的会在下次启动时被拒绝准入。" />
+        <replica-drawer v-if="editReplicas && editable" :app="editReplicas" @close="editReplicas=null" @saved="load()" />
+        <pod-resource-modal v-if="editPod && editable && appGroup" :app="editPod" :group="appGroup" :apps="apps" :cluster-pods="clusterTotals.pods"
             @close="editPod=null" @saved="load()" />
         <a-modal v-if="editInfo" visible title="编辑应用名称" :on-before-ok="saveInfo" @cancel="editInfo=null"
             :ok-button-props="{disabled: !editInfo.title.trim() || editInfo.title.trim() === info.应用名称}">
@@ -154,10 +175,11 @@ import jsyaml from 'js-yaml';
 import yamlDrawer from '@/components/yaml-drawer.vue';
 import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
 import PodResourceModal from './pod-resource-modal.vue';
+import ReplicaDrawer from './replica-drawer.vue';
 import { getUserInfo, getPermission, getWebshell, getFileEditor, getK8sinfo } from '@/utils/auth';
 import { RESOURCE_GROUP_LABEL } from '@/utils/w7panel-resource';
 import { hasAppGroupAttribute, filterAppGroupWorkloadItems, appGroupRuntimeStatus, getOverviewTitle, getAppGroupApi, logicalGroupName, helmReleaseName } from '@/utils/appgroup';
-import { collectResources, readGroupWorkloads, workloadKinds, quotaSummary, quotaRows, quantity, formatQuotaValue, perPod,
+import { collectResources, readGroupWorkloads, workloadKinds, quotaSummary, quotaRows, quantity, formatOverviewQuota, quotaAfterStart,
     groupQuotaForm, groupQuotaChanges, saveGroupQuotas, observeGroupUsage, loadClusterTotals, quotaUsage, workloadLimitsText, copyWorkload,
     loadLifecycle, setInstallEnabled, supportsBatch, batchPatch, patchWorkload } from '@/utils/app-overview.mjs';
 
@@ -165,7 +187,7 @@ export default {
     props: {groupIdentity: {type: Object, required: true}},
     emits: ['group-info-saved'],
     components: {
-        yamlDrawer, ResourceQuotaModal, PodResourceModal,
+        yamlDrawer, ResourceQuotaModal, PodResourceModal, ReplicaDrawer,
         SitePanel: defineAsyncComponent(() => import('./site-panel.vue')),
     },
     data() {
@@ -173,7 +195,7 @@ export default {
         return {
             liveUsage: {}, clusterTotals: {}, stopUsage: null, resources: [], keyword: '', filter: 'apps', workloadKinds,
             loading: false, batching: false, warning: '', request: 0, apis: {},
-            selectedKeys: [], appGroup: null, lifecycle: null, editInfo: null, editPod: null, tool: null, yamlData: null,
+            selectedKeys: [], appGroup: null, lifecycle: null, editInfo: null, editPod: null, editReplicas: null, tool: null, yamlData: null,
             failedIcon: '', editQuota: null, isFounder: getK8sinfo()?.['w7.cc/role'] === 'founder',
             debug: getUserInfo()?.['w7.cc/debug'] === 'true',
             permissions, editable: permissions.includes('app/apps/edit'),
@@ -244,7 +266,7 @@ export default {
             const text = this.keyword.trim().toLowerCase();
             return this.resources.filter(r => (this.filter === 'all' || (this.filter === 'apps' ? r.isApp : this.filter === r.kind))
                 && [r.name, r.kind, workloadKinds[r.kind]].some(v => v?.toLowerCase().includes(text)))
-                .map(row => row.app && !row.app.metadata.deletionTimestamp ? row : { ...row, disabled: true });
+                .map(row => ({ ...row, limits: workloadLimitsText(row), disabled: !row.app || !!row.app.metadata.deletionTimestamp }));
         },
     },
     watch: {
@@ -253,7 +275,7 @@ export default {
             if (!group) return;
             const controller = new AbortController();
             onCleanup(() => controller.abort());
-            const totals = await loadClusterTotals(panelApi, k8sproxy, this.quotaSummary, controller.signal);
+            const totals = await loadClusterTotals(panelApi, k8sproxy, this.quotaSummary, controller.signal, this.resources);
             if (!controller.signal.aborted) this.clusterTotals = totals;
         },
         keyword() { this.selectedKeys = []; },
@@ -262,6 +284,7 @@ export default {
             this.liveUsage = {};
             if (this.stopUsage) this.startUsage();
             this.editQuota = null;
+            this.editReplicas = null;
             this.failedIcon = '';
             this.appGroup = this.lifecycle = this.editInfo = this.editPod = this.tool = this.yamlData = null;
             this.resources = [];
@@ -293,13 +316,17 @@ export default {
             const { namespace, groupName } = this.groupIdentity;
             this.stopUsage = observeGroupUsage(panelApi, namespace, groupName, data => { this.liveUsage = data; }, true);
         },
-        displayQuota: formatQuotaValue,
+        displayQuota: formatOverviewQuota,
         statusColor(status) {
             if (status === '运行中') return 'success';
             if (['未就绪','未全部就绪','启动中','停用中','等待准入'].includes(status)) return 'warning';
             return 'normal';
         },
-        limitsText: workloadLimitsText,
+        canEditReplicas(row) {
+            return this.editable && !!this.appGroup && !this.appGroup.metadata.deletionTimestamp
+                && this.lifecycle?.enabled !== false && !row.suspended && !row.disabled
+                && ['Deployment', 'StatefulSet'].includes(row.kind);
+        },
         openPod(row) {
             if (!this.editable || !this.appGroup || !row.app || this.loading || this.batching) return;
             this.editPod = row.app;
@@ -411,15 +438,15 @@ export default {
                 if (appGroup && this.editable && !lifecycle) {
                     warnings.push('无法确认应用来源，请检查安装声明和读取权限');
                 }
+                this.resources = resources;
                 this.appGroup = appGroup;
                 this.lifecycle = lifecycle;
-                this.resources = resources;
                 if (id > 1 && appGroup) this.$emit('group-info-saved', appGroup);
                 this.warning = warnings.join('，');
                 // The installation controller applies switches and resource changes asynchronously.
                 if (rechecks > 0 && (pending ? pending() : ['启动中', '停用中'].includes(this.groupStatus))) {
                     this.lifecycleTimer = setTimeout(() => {
-                        if (this.request === id && !this.selectedKeys.length && !this.batching && !this.editInfo && !this.editQuota && !this.editPod && !this.yamlData) {
+                        if (this.request === id && !this.selectedKeys.length && !this.batching && !this.editInfo && !this.editQuota && !this.editPod && !this.editReplicas && !this.yamlData) {
                             this.load(rechecks - 1, pending);
                         }
                     }, 2500);
@@ -540,9 +567,7 @@ export default {
                             await this.checkQuotas();
                             for (const quota of this.quotas) {
                                 if (quota.total == null) continue;
-                                const increase = targets.reduce((sum, row) =>
-                                    sum + perPod(row.app, quota.key) * row.targetReplicas, 0);
-                                const after = Math.max(quota.computed, quota.allocated) + increase;
+                                const after = quotaAfterStart(quota, targets);
                                 if (!Number.isFinite(after)) throw new Error('无法确认可用配额，请刷新后再试');
                                 if (after > quota.total + 1e-9) throw new Error('启动后' + quota.name + '将超出配额');
                             }
@@ -692,23 +717,25 @@ h4 { font-size: 16px; font-weight: 400; }
 .description { margin: 8px 0 0; overflow-wrap: anywhere; }
 .app-info { display: grid; grid-template-columns: 60px minmax(0,1fr); gap: 20px; align-content: start; }
 .app-icon { width: 60px; height: 60px; object-fit: contain; border-radius: 10%; }
-.app-info :deep(.arco-badge) { margin-right: 6px; }
+.app-info :deep(.arco-badge) { display: inline-flex; align-items: center; margin-right: 6px; }
 .quota-card { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--color-border-2); }
 .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 166px), 1fr)); gap: 16px; margin-top: 12px; }
 .quota-item { display: grid; grid-template-rows: auto 1fr auto; gap: 10px; min-width: 0; padding: 10px; border: 1px solid var(--color-border-2); border-radius: 4px; color: var(--color-text-2); font-size: 12px; }
-.quota-title,.legend,.legend span { display: flex; align-items: center; }
-.quota-title { justify-content: space-between; }
-.legend { gap: 12px; }
-.legend span::before { content: ''; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--direction-color); }
+.bandwidth-value { display: inline-flex; align-items: center; gap: 2px; }
+.bandwidth-value .arco-icon { color: var(--direction-color); }
 .bandwidth-meter { display: flex; height: 4px; overflow: hidden; border-radius: 100px; background: var(--color-fill-3); }
 .bandwidth-meter span { background: var(--direction-color); }
 .egress-bandwidth { --direction-color: rgb(var(--primary-6)); }
 .ingress-bandwidth { --direction-color: rgb(var(--green-6)); }
 .amount { display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; gap: 0 4px; font-size: 12px; font-weight: 400; }
 .used,.total { white-space: nowrap; }
-.amount strong { font-size: 16px; color: var(--direction-color, var(--color-text-1)); font-weight: 600; }
+.amount strong { font-size: 16px; color: var(--color-text-1); font-weight: 600; }
 .resource-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .resource-title :deep(.arco-badge) { white-space: nowrap; }
+.limit-formula { display: flex; flex-direction: column; align-items: flex-start; row-gap: 4px; }
+.container-count { color: rgb(var(--primary-6)); cursor: help; }
+.container-limits { max-width: 80vw; max-height: 50vh; overflow: auto; }
+.container-limits > div { display: flex; justify-content: space-between; gap: 20px; white-space: nowrap; line-height: 24px; }
 .batch { margin-left: auto; }
 .batch .arco-btn-status-danger { color: rgb(var(--danger-6)); background-color: var(--color-danger-light-1); }
 .batch .arco-btn-status-danger:hover { background-color: var(--color-danger-light-2); }

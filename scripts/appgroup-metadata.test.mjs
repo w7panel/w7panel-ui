@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupNetworkStatus, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
+import { applyPodSettings, podSettings } from '../src/utils/workload-form.mjs';
+import { clusterGroupName, getSchedulingGroup, resolveManualReplicaPatch, manualReplicaPatch, GROUP_NAMESPACE_LABEL, logicalGroupName, getAppGroupApi, groupPath, getAppGroupTitle, filterAppGroupWorkloadItems, getAppGroupIdentifie, listAppGroupsByType, getAppGroupNetworkStatus, getAppGroupAnnotation, getAppGroupApplicationType, hasAppGroupAttribute } from '../src/utils/appgroup.ts';
 
 test('AppGroup metadata reads only migrated keys', () => {
     const group = { metadata: { labels: {}, annotations: {
@@ -249,12 +250,60 @@ test('manual scale explicitly cancels queued targets even when actual replicas a
             });
         }
     }
-    const ordinary = { metadata: { labels: { 'w7panel.com/group-name': 'suite' } } };
+    const ordinary = { metadata: { labels: { app: 'suite' } } };
     assert.deepEqual(manualReplicaPatch(ordinary, 2), { spec: { replicas: 2 } });
-    const detail = readFileSync('src/views/app/pages/detail-content.vue', 'utf8');
-    assert.match(detail, /resolveManualReplicaPatch\(k8sproxy, this.data, replicas\)/);
+    const drawer = readFileSync('src/views/app/pages/replica-drawer.vue', 'utf8');
+    assert.match(drawer, /resolveManualReplicaPatch\(k8sproxy, this.app, replicas\)/);
 });
 
+
+test('new application form writes the full group label only on the workload', () => {
+    const source = readFileSync(new URL('../src/components/app-form.vue', import.meta.url), 'utf8');
+    const method = source.match(/^        formTodata\(\)\{[\s\S]*?^        \},/m)[0];
+    const page = runInNewContext('({' + method + '})', { clusterGroupName, applyPodSettings });
+    const key = 'w7panel.com/group-name';
+    for (const kind of ['deployments', 'statefulsets', 'daemonsets']) {
+        const vm = {
+            namespaceActive: 'team', form: {name: 'web-abcdefgh', kind},
+            settings: podSettings(null, 'apps'),
+            data: {metadata: {}, spec: {selector: {matchLabels: {}}, template: {metadata: {labels: {}}, spec: {}}}},
+        };
+        const app = page.formTodata.call(vm);
+        assert.equal(app.metadata.labels[key], 'team.web-abcdefgh');
+        assert.equal(app.spec.template.metadata.annotations?.[key], undefined);
+        assert.equal(getSchedulingGroup(app, 'team'), 'team.web-abcdefgh');
+        vm.groupname = 'team.parent';
+        assert.equal(page.formTodata.call(vm).metadata.labels[key], 'team.parent');
+    }
+});
+
+test('application labels bind manual scaling to the actual group, independently of Pod annotations', async () => {
+    const key = 'w7panel.com/group-name';
+    const workload = {
+        kind: 'Deployment', metadata: { uid: 'web', namespace: 'team', labels: { [key]: 'team.q' } },
+        spec: { replicas: 2, template: { metadata: { annotations: { [key]: 'team.old' } } } },
+    };
+    for (const kind of ['Deployment', 'StatefulSet', 'DaemonSet']) {
+        assert.equal(getSchedulingGroup(workload, 'team', kind), 'team.q');
+    }
+    for (const kind of ['Pod', 'Job', 'CronJob', 'Service']) {
+        assert.equal(getSchedulingGroup({ metadata: workload.metadata }, 'team', kind), '');
+    }
+    const client = {get: async path => {
+        assert.equal(path, getAppGroupApi('team.q'));
+        return {data: {metadata: {name: 'team.q', labels: {[GROUP_NAMESPACE_LABEL]: 'team'}}}};
+    }};
+    const patch = await resolveManualReplicaPatch(client, workload, 2);
+    assert.equal(patch.metadata.annotations['w7panel.com/desired-replicas'], '2');
+    client.get = async () => { throw {response: {status: 404}}; };
+    assert.deepEqual(await resolveManualReplicaPatch(client, workload, 2), {spec: {replicas: 2}});
+    workload.metadata.annotations = { [key]: 'team.explicit' };
+    assert.equal(getSchedulingGroup(workload, 'team'), 'team.explicit');
+    workload.metadata.annotations = { 'w7panel.com/skip-appgroup-scheduling': 'true' };
+    assert.equal(getSchedulingGroup(workload, 'team'), '');
+    workload.metadata.annotations = { 'meta.helm.sh/release-name': 'web', 'meta.helm.sh/release-namespace': 'other' };
+    assert.equal(getSchedulingGroup(workload, 'team'), '');
+});
 
 test('existing Helm release can cancel queued expansion without writing targets to unrelated releases', async () => {
     const workload = {

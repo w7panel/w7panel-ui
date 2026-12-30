@@ -3,9 +3,10 @@
     <div class="bg-white padding-20">
       <a-table :data="rows" :loading="loading" row-key="name" :pagination="false" :bordered="false" :scroll="{ x: 1250 }">
         <template #columns>
-          <a-table-column title="分组名称" :width="156">
+          <a-table-column title="分组名称" :width="184">
             <template #cell="{record}">
               <a-link @click="$emit('open', record.name)">{{ record.title }}</a-link>
+              <a-tag v-if="isSystemBatchGroup(record.group)" class="ml-4" color="blue" size="small">系统任务</a-tag>
               <div class="hint" v-if="record.title !== record.name">{{ record.name }}</div>
             </template>
           </a-table-column>
@@ -119,7 +120,7 @@
   import { IMAGE_BUILD_GROUP, clusterGroupName, getAppGroupTitle, getAppGroupApi, newBatchGroup, isBatchGroup, isSystemBatchGroup, hasAppGroupAttribute } from '@/utils/appgroup';
   import yamlDrawer from '@/components/yaml-drawer.vue';
   import nodeSelect from '@/components/node/node-select.vue';
-  import { quotaFields, quantity } from '@/utils/resource-quota.mjs';
+  import { quotaFields, quantity, rootfsDisk } from '@/utils/resource-quota.mjs';
   import ResourceQuotaModal from '@/components/resource-quota-modal.vue';
   import { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue } from '@/utils/app-overview.mjs';
   import { useNamespaceStore } from '@/store';
@@ -173,6 +174,7 @@
     deactivated() { this.stopUsage?.(); },
     beforeUnmount() { this.stopUsage?.(); },
     methods: {
+      isSystemBatchGroup,
       showUsage(group, visible) {
         const key = group.metadata.uid || group.metadata.name;
         if (!visible && key !== this.usageGroup) return;
@@ -181,7 +183,7 @@
         this.usageGroup = visible ? key : '';
         if (!visible) return;
         const keys = group.spec.scheduling.resourceLimits.coveredResources;
-        const repeat = keys.some(key => ['ingress-bandwidth', 'egress-bandwidth', 'ephemeral-storage'].includes(key));
+        const repeat = keys.some(key => ['ingress-bandwidth', 'egress-bandwidth', rootfsDisk].includes(key));
         if (!repeat && !keys.includes('cpu') && !keys.includes('memory')) return;
         this.stopUsage = observeGroupUsage(panelApi, this.namespaceActive, group.metadata.name, data => { this.liveUsage = data; }, repeat);
       },
@@ -219,7 +221,7 @@
       quotaText(group) {
         const { coveredResources: keys, resources } = group.spec.scheduling.resourceLimits;
         const result = [];
-        const order = ['cpu', 'memory', 'egress-bandwidth', 'ingress-bandwidth', 'ephemeral-storage', 'pods'];
+        const order = ['cpu', 'memory', 'egress-bandwidth', 'ingress-bandwidth', rootfsDisk, 'pods'];
         for (const key of new Set([...order, ...keys])) {
           if (!keys.includes(key)) continue;
           const value = resources?.[key];
@@ -242,7 +244,7 @@
           const bandwidth = name === 'egress-bandwidth' || name === 'ingress-bandwidth';
           const display = value => {
             if (value == null) return '-';
-            if (bandwidth || name === 'ephemeral-storage') return formatQuotaValue(name, quantity(value));
+            if (bandwidth || name === rootfsDisk) return formatQuotaValue(name, quantity(value));
             return value;
           };
           return {

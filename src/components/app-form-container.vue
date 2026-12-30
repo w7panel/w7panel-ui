@@ -10,236 +10,110 @@
                     <span v-else>{{ form.name }}</span>
                 </template>
                 
-                <a-form-item
-                    row-class="ac-form-item"
-                    label="容器名称"
-                    field="customName"
-                    :help="testName(form.customName)?'':'最长63个字符，只能包含小写字母、数字及分隔符(-)，且不能以分隔符开头或结尾'"
-                    :validate-status="testName(form.customName)?'':'error'"
+                <div
+                    v-for="({ fields, showToggle }, section) in settingGroups(form, index)"
+                    :key="section"
+                    v-show="section === 'common' || (showExtra && fields.size > 0)"
+                    :class="{ 'mt-20': section === 'advanced' }"
                 >
-                    <a-input v-if="!selectAppContainer.show" v-model="form.customName" placeholder='最长63个字符，只能包含小写字母、数字及分隔符(-)，且不能以分隔符开头或结尾' style="width:500px;" @change="form.name = (testName(form.customName)?form.customName:form.name)"></a-input>
-                    
-                    <select-container v-if="selectAppContainer.show && !isTemplate" @complete="(v)=>selectAppContainer[index]=v" ></select-container>
+                    <a-form-item
+                        v-if="fields.has('name')"
+                        row-class="ac-form-item"
+                        label="容器名称"
+                        field="customName"
+                        :help="testName(form.customName)?'':'最长63个字符，只能包含小写字母、数字及分隔符(-)，且不能以分隔符开头或结尾'"
+                        :validate-status="testName(form.customName)?'':'error'"
+                    >
+                        <a-input v-if="!selectAppContainer.show" v-model="form.customName" placeholder='最长63个字符，只能包含小写字母、数字及分隔符(-)，且不能以分隔符开头或结尾' style="width:500px;" @change="form.name = (testName(form.customName)?form.customName:form.name)"></a-input>
 
-                    <span v-if="!selectAppContainer.show && !isTemplate" class="ml-20 cursor c-blue" @click="selectAppContainer.show=true;selectAppContainer[index]=null;">复用已创建应用</span>
-                    <div v-else-if="!isTemplate" class="df ai-c ml-20">
-                        <a-button type="primary" @click="selectAppContainer[index]?handleSelectContainer(selectAppContainer[index],index):$message.warning('请选择应用容器');">确定</a-button>
-                        <a-button @click="selectAppContainer.show=false;" class="ml-10">取消</a-button>
-                    </div>
+                        <select-container v-if="selectAppContainer.show && !isTemplate" @complete="(v)=>selectAppContainer[index]=v" ></select-container>
 
-                </a-form-item>
-                
-                <div v-if="layout=='cronjob'" >
-                    <!-- <a-form-item label="选择容器">
-                        <select-container @complete="(v)=>handleSelectContainer(v,index)" ></select-container>
-                    </a-form-item> -->
-                    <a-form-item label="环境变量" prop="env" row-class="ac-form-item">
-                        <div class="df df-c ai-s" style="flex:1;">
-                            <a-button type="primary" @click="openEnvEdit(form)">批量编辑</a-button>
-                            <table class="com-table mt-10 ftable" ><tbody>
-                                <tr class="thead"><td>类型</td><td>名称</td><td>默认值</td><td>基数单位</td><td>操作</td></tr>
-                                <tr><td colspan="5" style="box-sizing:border-box; cursor:pointer;background:var(--color-neutral-1);" @click="form.env.push({name:'',value:'', type:'custom'})">
+                        <span v-if="!selectAppContainer.show && !isTemplate" class="ml-20 cursor c-blue" @click="selectAppContainer.show=true;selectAppContainer[index]=null;">复用已创建应用</span>
+                        <div v-else-if="!isTemplate" class="df ai-c ml-20">
+                            <a-button type="primary" @click="selectAppContainer[index]?handleSelectContainer(selectAppContainer[index],index):$message.warning('请选择应用容器');">确定</a-button>
+                            <a-button @click="selectAppContainer.show=false;" class="ml-10">取消</a-button>
+                        </div>
+
+                    </a-form-item>
+
+                    <a-form-item v-if="fields.has('image')" label="应用镜像" field="image" row-class="ac-form-item">
+                        <a-input type="text" size="large" v-model="form.image" @input="testImage(index)" :spellcheck="false" style="width:500px;" placeholder="应用镜像"></a-input>
+
+                        <span v-if="!isTemplate && buildGroupEnabled" class="ml-20 cursor c-blue" @click="openBuildImage(form)">代码包构建</span>
+                    </a-form-item>
+
+                    <a-form-item v-if="fields.has('imagePullSecrets')" label="镜像仓库" row-class="ac-form-item">
+                        <a-select v-model="form.imagePullSecrets" :options="mirror" placeholder="请选择" style="width:500px;">
+                            <template #label="{ data }">
+                                <span>{{data?.label+(data.namespace?'/':'')+data.namespace}}</span>
+                            </template>
+                            <template #option="{data}">
+                                <div class="df ai-c jc-b">
+                                    <span class="custom-label" :class="{'lh-1':data.value}">{{ data.label+(data.namespace?'/':'')+data.namespace }}</span>
+                                    <span>
+                                        <span v-if="data.value" class="df-s0 ml-10 c-blue cursor"  @click.stop="$emit('editMirror',data.value)">编辑</span>
+                                        <span v-if="data.value" class="df-s0 ml-10 c-blue cursor" @click.stop="$emit('delMirror',data.value);(form.imagePullSecrets==data.value) && (form.imagePullSecrets='');">删除</span>
+                                    </span>
+                                </div>
+                            </template>
+                        </a-select>
+                        <span class="ml-20 cursor c-blue" @click="$emit('editMirror','')">新建</span>
+                    </a-form-item>
+
+                    <a-form-item v-if="fields.has('imagePullPolicy')" label="镜像拉取策略" row-class="ac-form-item">
+                        <a-select v-model="form.imagePullPolicy" size="large" placeholder="请选择" style="width:500px;">
+                            <a-option label="总是拉取镜像" value="Always"></a-option>
+                            <a-option label="本地有不拉取" value="IfNotPresent"></a-option>
+                            <a-option label="不拉取" value="Never"></a-option>
+                        </a-select>
+                    </a-form-item>
+
+                    <a-form-item v-if="fields.has('volumeMounts')" label="挂载点" row-class="ac-form-item">
+                        <div style="flex:1;">
+                            <table class="com-table ftable mt-10"><tbody>
+                                <tr class="thead">
+                                    <td style="width:200px;">数据卷</td>
+                                    <td>目标路径</td>
+                                    <td>数据卷子路径</td>
+                                    <td>权限</td>
+                                    <td>操作</td>
+                                </tr>
+                                <tr><td colspan="5" style="box-sizing:border-box; cursor:pointer;background:var(--color-neutral-1);" @click="form.volumeMounts.push({name:'',mountPath:'',subPath:'',readOnly:false})">
                                     <div class="df ai-c jc-c">
                                         <icon-plus :size="14" class="c-99" />
-                                        <span class="c-99 lh-1" style="margin-left:6px;">添加环境变量</span>
+                                        <span class="c-99 lh-1" style="margin-left:6px;">添加挂载点</span>
                                     </div>
                                 </td></tr>
-                                <tr v-for="(item,index) in form.env" :key="index" style="background:var(--color-neutral-1);">
+                                <tr v-for="(item,index) in form.volumeMounts" :key="index" style="background:var(--color-neutral-1);">
                                     <td>
-                                        <a-select v-model="item.type" :disabled="item.disabled" style="width:120px" size="large" @change="item.value=''">
-                                            <a-option v-if="item.originalValueFrom" label="原引用（保留）" value="preserved"></a-option>
-                                            <a-option label="自定义" value="custom"></a-option>
-                                            <a-option label="Field" value="field"></a-option>
-                                            <a-option label="ResourceField" value="resource_field"></a-option>
-                                            <a-option v-if="item.type==='reference'" label="引用" value="reference"></a-option>
+                                        <a-select v-model="item.name" placeholder="请选择">
+                                            <a-option v-for="(v,vid) in volumes" :key="vid" :label="v.name" :value="v.name"></a-option>
+                                            <a-option v-for="(v,vid) in volumeClaimTemplates" :key="vid+volumes.length" :label="v.metadata.name" :value="v.metadata.name"></a-option>
                                         </a-select>
                                     </td>
                                     <td>
-                                        <a-input v-model="item.name" :disabled="item.disabled" @paste="envPaste($event,index,form)" size="large" style="width:170px;" placeholder="变量名" />
+                                        <a-input v-model="item.mountPath" placeholder="容器内路径，如 /mnt" @focus="item.mpFocus=true" @blur="item.mpFocus=false"></a-input>
+                                        <span v-if="item.mpFocus" class="fs-12 c-red">目标路径不能为空</span>
                                     </td>
                                     <td>
-                                        <span v-if="item.type=='preserved'">{{ item.originalValueFrom.secretKeyRef ? 'Secret 引用' : 'ConfigMap / 其他引用' }}（保留原配置，切换类型会替换引用）</span>
-                                        <a-input v-if="item.type=='custom'" :disabled="item.disabled" v-model="item.value" size="large" style="width:170px;" placeholder="变量值" />
-                                        <span v-if="item.type==='reference'">{{ item.valueFrom?.secretKeyRef ? 'Secret ' + item.valueFrom.secretKeyRef.name + '/' + item.valueFrom.secretKeyRef.key : item.valueFrom?.configMapKeyRef ? 'ConfigMap ' + item.valueFrom.configMapKeyRef.name + '/' + item.valueFrom.configMapKeyRef.key : '引用值' }}</span>
-                                        
-                                        <!-- <a-select v-if="item.type=='field'" :disabled="item.disabled" v-model="item.value" size="large" placeholder="请选择" style="width:170px;">
-                                            <a-option value="metadata.name" label="metadata.name"></a-option>
-                                            <a-option value="metadata.namespace" label="metadata.namespace"></a-option>
-                                            <a-option value="spec.serviceAccountName" label="spec.serviceAccountName"></a-option>
-                                            <a-option value="status.hostIP" label="status.hostIP"></a-option>
-                                            <a-option value="status.podIP" label="status.podIP"></a-option>
-                                            <a-option value="status.podIPs" label="status.podIPs"></a-option>
-                                            <a-option value="spec.nodeName" label="spec.nodeName"></a-option>
-                                        </a-select> -->
-                                        <a-auto-complete
-                                            v-if="item.type=='field'"
-                                            :disabled="item.disabled"
-                                            :data="fieldData"
-                                            v-model="item.value"
-                                            size="large"
-                                            placeholder="请输入"
-                                            style="width:170px;"
-                                            @search="v=>fieldData=v?fieldList.filter(i=>i.startsWith(v)):fieldList"
-                                        />
-
-                                        <a-select v-if="item.type=='resource_field'" :disabled="item.disabled" @change="v=>item.divisorAppend=(v=='limits.cpu'||v=='requests.cpu')?'':'Gi'" v-model="item.value" placeholder="请选择" size="large" style="width:170px;">
-                                            <a-option value="limits.cpu" label="limits.cpu"></a-option>
-                                            <a-option value="limits.memory" label="limits.memory"></a-option>
-                                            <a-option value="limits.ephemeral-storage" label="limits.ephemeral-storage"></a-option>
-                                            <a-option value="requests.cpu" label="requests.cpu"></a-option>
-                                            <a-option value="requests.memory" label="requests.memory"></a-option>
+                                        <a-input v-model="item.subPath" placeholder="数据卷的子路径（选填）" @focus="item.spFocus=true" @blur="item.spFocus=false"></a-input>
+                                        <span v-if="item.spFocus" class="fs-12 c-red">仅挂载选中数据卷中的子路径或单一文件</span>
+                                    </td>
+                                    <td>
+                                        <a-select v-model="item.readOnly">
+                                            <a-option label="只读" :value="true"></a-option>
+                                            <a-option label="读写" :value="false"></a-option>
                                         </a-select>
                                     </td>
                                     <td>
-                                        <span v-if="item.type!=='resource_field'">-</span>
-                                        <a-input v-else v-model="item.divisor" style="width:180px;" placeholder="请输入">
-                                            <!-- <template #prepend>divisor</template> -->
-                                            <template #append>
-                                                <a-select v-model="item.divisorAppend" style="width:70px;">
-                                                    <a-option v-if="item.value=='limits.cpu'||item.value=='requests.cpu'" value="m" label="毫核"></a-option>
-                                                    <a-option v-if="item.value=='limits.cpu'||item.value=='requests.cpu'" value="" label="核"></a-option>
-                                                    <a-option v-if="item.value!='limits.cpu'&&item.value!='requests.cpu'" value="Gi" label="Gi"></a-option>
-                                                    <a-option v-if="item.value!='limits.cpu'&&item.value!='requests.cpu'" value="Mi" label="Mi"></a-option>
-                                                </a-select>
-                                            </template>
-                                        </a-input>
-                                    </td>
-                                    <td>
-                                        <span v-if="!item.disabled" class="c-blue cursor lh-1" style="text-wrap:nowrap;" @click="form.env.splice(index,1);">删除</span>
+                                        <span class="c-blue cursor" @click="form.volumeMounts.splice(index,1);" style="text-wrap:nowrap;">删除</span>
                                     </td>
                                 </tr>
                             </tbody></table>
-                            <div class="fs-12 mt-10 df ai-c jc-b">
-                                <span style="color:#bbbbbb;">变量名为空时，在变量名称中粘贴一行或多行 key=value 的键值对可以实现快速批量输入</span>
-                            </div>
                         </div>
                     </a-form-item>
 
-                    <a-form-item label="运行命令" row-class="ac-form-item">
-                        <div class="df df-c ftable " style="flex:1;">
-                            <div class="df ai-c mb-10" style="height:32px;">
-                                <span class="mr-10">简易模式</span>
-                                
-                                <a-switch :model-value="form.easyCmd" @change="v=>toggleEasyCmd(form,v)"></a-switch>
-                            </div>
-                            <div v-if="form.easyCmd">
-                                <a-textarea v-model="form.command[2]" placeholder="请输入命令" style="height:80px;width:760px;" :spellcheck="false" allow-clear/>
-                            </div>
-                            <div v-else style="width:760px;">
-                                <div v-for="(item,index) in form.command" :key="index" class="df ai-c" style="margin-bottom:10px;">
-                                    <a-textarea v-model="form.command[index]" placeholder="请输入命令" style="height:80px;" :spellcheck="false" allow-clear/>
-                                    <icon-close class="ml-20 cursor fs-20" @click="form.command.splice(index,1)" />
-                                </div>
-                                <a-button type="outline" style="width:100%;margin-top:10px;" @click="form.command.push('')">新增</a-button>
-                            </div>
-                        </div>
-                    </a-form-item>
-                </div>
-
-
-                <!-- cronjob高级设置按钮 -->
-                <div v-if="layout=='cronjob'" class="df jc-c mb-20">
-                    <a-button type="text" @click="showExtra=!showExtra">
-                        <span>高级设置</span>
-                        <icon-up v-if="showExtra" class="fs-16 ml-4" />
-                        <icon-down v-else class="fs-16 ml-4" />
-                    </a-button>
-                </div>
-
-                <!-- cronjob 高级配置 -->
-                <div v-show="showExtra || layout!='cronjob'">
-
-                <a-form-item label="应用镜像" field="image" row-class="ac-form-item">
-                    <a-input type="text" size="large" v-model="form.image" @input="testImage(index)" :spellcheck="false" style="width:500px;" placeholder="应用镜像"></a-input>
-                    
-                    <span v-if="!isTemplate && buildGroupEnabled" class="ml-20 cursor c-blue" @click="openBuildImage(form)">代码包构建</span>
-                </a-form-item>
-
-                <a-form-item v-if="!isTemplate" label="镜像仓库" row-class="ac-form-item">
-                    <a-select v-model="form.imagePullSecrets" :options="mirror" placeholder="请选择" style="width:500px;">
-                        <template #label="{ data }">
-                            <span>{{data?.label+(data.namespace?'/':'')+data.namespace}}</span>
-                        </template>
-                        <template #option="{data}">
-                            <div class="df ai-c jc-b">
-                                <span class="custom-label" :class="{'lh-1':data.value}">{{ data.label+(data.namespace?'/':'')+data.namespace }}</span>
-                                <span>
-                                    <span v-if="data.value" class="df-s0 ml-10 c-blue cursor"  @click.stop="$emit('editMirror',data.value)">编辑</span>
-                                    <span v-if="data.value" class="df-s0 ml-10 c-blue cursor" @click.stop="$emit('delMirror',data.value);(form.imagePullSecrets==data.value) && (form.imagePullSecrets='');">删除</span>
-                                </span>
-                            </div>
-                        </template>
-                    </a-select>
-                    <span class="ml-20 cursor c-blue" @click="$emit('editMirror','')">新建</span>
-                </a-form-item>
-
-                <a-form-item label="镜像拉取策略" row-class="ac-form-item">
-                    <a-select v-model="form.imagePullPolicy" size="large" placeholder="请选择" style="width:500px;">
-                        <a-option label="总是拉取镜像" value="Always"></a-option>
-                        <a-option label="本地有不拉取" value="IfNotPresent"></a-option>
-                        <a-option label="不拉取" value="Never"></a-option>
-                    </a-select>
-                </a-form-item>
-
-                
-                <a-form-item label="挂载点" row-class="ac-form-item">
-                    <div style="flex:1;">
-                        <table class="com-table ftable mt-10"><tbody>
-                            <tr class="thead">
-                                <td style="width:200px;">数据卷</td>
-                                <td>目标路径</td>
-                                <td>数据卷子路径</td>
-                                <td>权限</td>
-                                <td>操作</td>
-                            </tr>
-                            <tr><td colspan="5" style="box-sizing:border-box; cursor:pointer;background:var(--color-neutral-1);" @click="form.volumeMounts.push({name:'',mountPath:'',subPath:'',readOnly:false})">
-                                <div class="df ai-c jc-c">
-                                    <icon-plus :size="14" class="c-99" />
-                                    <span class="c-99 lh-1" style="margin-left:6px;">添加挂载点</span>
-                                </div>
-                            </td></tr>
-                            <tr v-for="(item,index) in form.volumeMounts" :key="index" style="background:var(--color-neutral-1);">
-                                <td>
-                                    <a-select v-model="item.name" placeholder="请选择">
-                                        <a-option v-for="(v,vid) in volumes" :key="vid" :label="v.name" :value="v.name"></a-option>
-                                        <a-option v-for="(v,vid) in volumeClaimTemplates" :key="vid+volumes.length" :label="v.metadata.name" :value="v.metadata.name"></a-option>
-                                    </a-select>
-                                </td>
-                                <td>
-                                    <a-input v-model="item.mountPath" placeholder="容器内路径，如 /mnt" @focus="item.mpFocus=true" @blur="item.mpFocus=false"></a-input>
-                                    <span v-if="item.mpFocus" class="fs-12 c-red">目标路径不能为空</span>
-                                </td>
-                                <td>
-                                    <a-input v-model="item.subPath" placeholder="数据卷的子路径（选填）" @focus="item.spFocus=true" @blur="item.spFocus=false"></a-input>
-                                    <span v-if="item.spFocus" class="fs-12 c-red">仅挂载选中数据卷中的子路径或单一文件</span>
-                                </td>
-                                <td>
-                                    <a-select v-model="item.readOnly">
-                                        <a-option label="只读" :value="true"></a-option>
-                                        <a-option label="读写" :value="false"></a-option>
-                                    </a-select>
-                                </td>
-                                <td>
-                                    <span class="c-blue cursor" @click="form.volumeMounts.splice(index,1);" style="text-wrap:nowrap;">删除</span>
-                                </td>
-                            </tr>
-                        </tbody></table>
-                    </div>
-                </a-form-item>
-                
-                <!-- 高级设置 -->
-                 <div v-if="layout!='cronjob'" class="df jc-c">
-                     <a-button type="text" @click="showExtra=!showExtra">
-                         <span>高级设置</span>
-                         <icon-up v-if="showExtra" class="fs-16 ml-4" />
-                         <icon-down v-else class="fs-16 ml-4" />
-                     </a-button>
-                 </div>
-
-                
-                <div v-show="showExtra || layout=='cronjob'" :class="{'mt-20':layout!='cronjob'}">
-                    
-                    <a-form-item label="资源限制" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('resources')" label="资源限制" row-class="ac-form-item">
                         <workload-resources :form="form" :limits-only="layout === 'cronjob' || !!isPlugin">
                             <div v-if="gpuSupport || isPlugin || form.gpuConfigured" class="resource-row">
                                 <span>GPU支持状态</span>
@@ -257,7 +131,7 @@
                         </workload-resources>
                     </a-form-item>
 
-                    <a-form-item v-if="layout!='cronjob'" label="环境变量" prop="env" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('env')" label="环境变量" prop="env" row-class="ac-form-item">
                         <div class="df df-c ai-s" style="flex:1;">
                             <a-button type="primary" @click="openEnvEdit(form)">批量编辑</a-button>
                             <table class="com-table mt-10 ftable" ><tbody>
@@ -285,7 +159,7 @@
                                         <span v-if="item.type=='preserved'">{{ item.originalValueFrom.secretKeyRef ? 'Secret 引用' : 'ConfigMap / 其他引用' }}（保留原配置，切换类型会替换引用）</span>
                                         <a-input v-if="item.type=='custom'" :disabled="item.disabled" v-model="item.value" size="large" style="width:170px;" placeholder="变量值" />
                                         <span v-if="item.type==='reference'">{{ item.valueFrom?.secretKeyRef ? 'Secret ' + item.valueFrom.secretKeyRef.name + '/' + item.valueFrom.secretKeyRef.key : item.valueFrom?.configMapKeyRef ? 'ConfigMap ' + item.valueFrom.configMapKeyRef.name + '/' + item.valueFrom.configMapKeyRef.key : '引用值' }}</span>
-                                        
+
                                         <!-- <a-select v-if="item.type=='field'" :disabled="item.disabled" v-model="item.value" size="large" placeholder="请选择" style="width:170px;">
                                             <a-option value="metadata.name" label="metadata.name"></a-option>
                                             <a-option value="metadata.namespace" label="metadata.namespace"></a-option>
@@ -339,7 +213,7 @@
                         </div>
                     </a-form-item>
 
-                    <a-form-item v-if="layout!='cronjob' && !isPlugin && !isTemplate" label="环境变量来源" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('envFrom')" label="环境变量来源" row-class="ac-form-item">
                         <div style="flex:1;">
                             <table class="com-table ftable"><tbody>
                                 <tr class="thead"><td>类型</td><td>资源名称</td><td>变量前缀</td><td>可选引用</td><td>操作</td></tr>
@@ -373,8 +247,8 @@
                             </tbody></table>
                         </div>
                     </a-form-item>
-                    
-                    <a-form-item  label="暴露端口" prop="ports" row-class="ac-form-item">
+
+                    <a-form-item v-if="fields.has('ports')" label="暴露端口" prop="ports" row-class="ac-form-item">
                         <div style="flex:1;">
                             <a-checkbox v-if="form.kind=='statefulsets'" disabled v-model="form.headless" class="mt-6">支持无头服务</a-checkbox>
                             <table class="com-table ftable mt-10"><tbody>
@@ -411,11 +285,11 @@
                         </div>
                     </a-form-item>
 
-                    <a-form-item v-if="layout!='cronjob'" label="运行命令" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('command')" label="运行命令" row-class="ac-form-item">
                         <div class="df df-c ftable " style="flex:1;">
                             <div class="df ai-c mb-10" style="height:32px;">
                                 <span class="mr-10">简易模式</span>
-                                
+
                                 <a-switch :model-value="form.easyCmd" @change="v=>toggleEasyCmd(form,v)"></a-switch>
                             </div>
                             <div v-if="form.easyCmd">
@@ -431,7 +305,7 @@
                         </div>
                     </a-form-item>
 
-                    <a-form-item v-if="!form.easyCmd" label="运行参数" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('args')" label="运行参数" row-class="ac-form-item">
                         <div class="df df-c ftable">
                             <div v-for="(item,index) in form.args" :key="index" class="df ai-c" style="margin-bottom:10px;">
                                 <a-textarea v-model="form.args[index]" placeholder="请输入命令" style="height:80px;" :spellcheck="false" allow-clear/>
@@ -440,8 +314,8 @@
                             <a-button type="outline" style="width:760px;margin-top:10px;" @click="form.args.push('')">新增</a-button>
                         </div>
                     </a-form-item>
-                    
-                    <a-form-item v-if="!form.isInitContainers" label="生命周期" prop="" row-class="ac-form-item">
+
+                    <a-form-item v-if="fields.has('lifecycle')" label="生命周期" prop="" row-class="ac-form-item">
                         <div style=" padding: 20px; background: var(--color-neutral-1);flex:1;">
                             <div class="df">
                                 <div class="" style="width:100px;line-height:32px;">启动后执行</div>
@@ -472,22 +346,21 @@
                         </div>
                     </a-form-item>
 
-                    <a-form-item v-if="!form.isInitContainers" label="容器健康检查" prop="" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('healthProbe')" label="容器健康检查" prop="" row-class="ac-form-item">
                         <health-probe :data="form.defaultHealthProbeInit" @returnData="v=>form.healthProbeInit = v"></health-probe>
                     </a-form-item>
 
-                    <!-- v-if="!fl.find(i=>i.isInitContainers) || form.isInitContainers" -->
-                    <a-form-item v-if="!isTemplate || index !== 0" label="初始化容器" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('init')" label="初始化容器" row-class="ac-form-item">
                         <a-switch :model-value="form.isInitContainers" @change="v=>toggleInitContainer(form,v)" />
                         <span class="fs-12 c-99 ml-20 lh-1">容器标识为init containers</span>
                     </a-form-item>
 
-                    <a-form-item label="特权容器" prop="" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('privileged')" label="特权容器" prop="" row-class="ac-form-item">
                         <a-switch v-model="form.privileged" />
                         <span class="fs-12 c-99 ml-20 lh-1">容器开启特权级，将拥有宿主机的root权限</span>
                     </a-form-item>
 
-                    <a-form-item v-if="!form.privileged" label="容器权限细化" prop="" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('capabilities')" label="容器权限细化" prop="" row-class="ac-form-item">
                         <div style=" padding: 20px; background: var(--color-neutral-1);flex:1;">
                             <div class="df">
                                 <div class="" style="width:100px;line-height:32px;">drop</div>
@@ -516,19 +389,20 @@
                         </div>
                     </a-form-item>
 
-                    <!-- <a-form-item label="挂载文件用户">
-                        <a-input v-model="form.fsGroup" placeholder="文件组ID"></a-input>
-                    </a-form-item> -->
-
-                    <a-form-item label="运行用户" row-class="ac-form-item">
+                    <a-form-item v-if="fields.has('user')" label="运行用户" row-class="ac-form-item">
                         <!-- <a-checkbox v-model="form.allowPrivilegeEscalation" :disabled="form.privileged" >特权升级</a-checkbox> -->
                          <a-checkbox v-model="form.runAsNonRoot">禁用root用户</a-checkbox>
                         <a-input v-model="form.runAsUser" type="number" class="ml-10" style="width:200px;" placeholder="用户id" />
                         <a-input v-model="form.runAsGroup" type="number" class="ml-10" style="width:200px;" placeholder="用户组id（选填）" />
                     </a-form-item>
-                </div>
 
-                <!-- cronjob 高级配置 -->
+                    <div v-if="showToggle" class="df jc-c">
+                        <a-button type="text" :aria-expanded="showExtra" @click="showExtra=!showExtra">
+                            <span>高级设置</span>
+                            <icon-up v-if="showExtra" class="fs-16 ml-4" />
+                            <icon-down v-else class="fs-16 ml-4" />
+                        </a-button>
+                    </div>
                 </div>
             </a-tab-pane>
         </a-tabs>
@@ -572,7 +446,7 @@ import selectContainer from '@/components/select-container.vue'
 import { applyTemplateAppEdit } from '@/utils/template-app-edit.mjs';
 
 export default{
-    props: ['data','volumes','volumeClaimTemplates','mirror','isPlugin','isTemplate','pluginData','layout'],
+    props: ['resourceNamespace','data','volumes','volumeClaimTemplates','mirror','isPlugin','isTemplate','pluginData','layout','commonSettings'],
     data(){
         return {
             namespaceActive: 'default',
@@ -627,7 +501,7 @@ export default{
         }else{
             this.token = getToken();
         }
-        this.namespaceActive = useNamespaceStore().namespace;
+        this.namespaceActive = this.resourceNamespace || useNamespaceStore().namespace;
         getImageBuildGroup(k8sproxy, this.namespaceActive)
             .then(group => { this.buildGroupEnabled = Boolean(group); })
             .catch(() => { this.buildGroupEnabled = false; });
@@ -656,6 +530,30 @@ export default{
         }
     },
     methods: {
+        // 分组只影响展示，收起时保留输入和子组件状态。布局仍决定可用字段与保存规则。
+        settingGroups(form, index){
+            const defaults = this.layout === 'cronjob'
+                ? ['name', 'env', 'command']
+                : ['name', 'image', 'imagePullSecrets', 'imagePullPolicy', 'volumeMounts'];
+            const commonKeys = Array.isArray(this.commonSettings) ? this.commonSettings : defaults;
+            const available = [
+                'name', 'image', !this.isTemplate && 'imagePullSecrets', 'imagePullPolicy', 'volumeMounts',
+                'resources', 'env', this.layout !== 'cronjob' && !this.isPlugin && !this.isTemplate && 'envFrom',
+                'ports', 'command', !form.easyCmd && 'args',
+                !form.isInitContainers && 'lifecycle', !form.isInitContainers && 'healthProbe',
+                (!this.isTemplate || index !== 0) && 'init', 'privileged', !form.privileged && 'capabilities', 'user',
+            ];
+            const common = new Set(), advanced = new Set();
+            for (const key of available) {
+                if (!key) continue;
+                if (commonKeys.includes(key)) common.add(key);
+                else advanced.add(key);
+            }
+            return {
+                common: { fields: common, showToggle: advanced.size > 0 },
+                advanced: { fields: advanced },
+            };
+        },
         toggleInitContainer(form, checked){
             const original=form.originalContainer || {};
             const nativeSidecar=original.restartPolicy==='Always';
@@ -1139,7 +1037,7 @@ export default{
                 let form = this.containerToForm(containers);
                 this.fl.push(form);
             })
-            this.formToData(true);
+            this.initialPullSecrets = this.formToData(true).imagePullSecrets;
             this.activeIndex = this.fl?.[0]?.keyid;
         },
 
@@ -1333,9 +1231,12 @@ export default{
                 }
             })
 
-            imagePullSecrets = [...new Set(imagePullSecrets)];
-            imagePullSecrets = Array.from(new Set(imagePullSecrets));
-            imagePullSecrets = imagePullSecrets.map(i=>({name:i}));
+            imagePullSecrets = [...new Set(imagePullSecrets)].map(name => ({name}));
+            if (this.layout === 'cronjob' && !captureBaseline && this.initialPullSecrets) {
+                // 任务整体提交，保留无法匹配到具体镜像的仓库凭据。
+                imagePullSecrets = applyTemplateAppEdit(this.data?.spec?.template?.spec?.imagePullSecrets,
+                    this.initialPullSecrets, imagePullSecrets);
+            }
 
             return {
                 initContainers,

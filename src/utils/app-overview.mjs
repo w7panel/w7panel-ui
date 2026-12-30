@@ -1,5 +1,7 @@
-import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity } from './resource-quota.mjs';
-import { applyPodResources, resourceError } from './workload-resources.mjs';
+import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity, rootfsDisk } from './resource-quota.mjs';
+import { associatedDiskCapacity } from './overview-disk.mjs';
+import { applyPodResources, containerTotal, podContainers, podMinimumError, podResourceMinima, resourceError,
+    resourceForm, resourceUnitFactor, resourceUnitLabel } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { isResourceParam, resourceParamError, resourceParamValue } from './app-install-resources.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
@@ -14,16 +16,17 @@ export const workloadKinds = {
 const gpu = 'nvidia.com/gpu';
 const ingress = 'ingress-bandwidth';
 const egress = 'egress-bandwidth';
+const diskVolume = app => app.spec.template.metadata?.annotations?.['sysrunc.io/rootfs-disk-volume'];
 const bandwidthScale = 2000e6; // 资源概览以 2000 Mbps 为满刻度，Kubernetes 带宽单位为 bit/s。
 const names = { cpu: 'CPU', memory: '内存', [gpu]: 'GPU', [ingress]: '带宽',
-    [egress]: '带宽', pods: '副本', 'ephemeral-storage': '系统盘' };
+    [egress]: '带宽', pods: '副本', [rootfsDisk]: '系统盘' };
 const desiredKey = 'w7panel.com/desired-replicas';
 const pausedKey = 'w7panel.com/replicas-before-stop';
 const MB = 1024 ** 2;
 const isBandwidth = key => key === ingress || key === egress;
 
 export function displayUnit(key, value) {
-    if (key === 'memory' || key === 'ephemeral-storage') {
+    if (key === 'memory' || key === rootfsDisk) {
         return value >= 1024 * MB ? ['GB', 1024 * MB] : ['MB', MB];
     }
     if (isBandwidth(key)) return ['Mbps', 1e6];
@@ -38,8 +41,18 @@ export function formatResource(key, value) {
     return text + ' ' + unit;
 }
 
+const withBinaryUnits = text => text.replace(/([GM])B$/, '$1i');
+
 export function formatQuotaValue(key, value) {
-    return formatResource(key, value).replace(/([GM])B$/, '$1i');
+    return withBinaryUnits(formatResource(key, value));
+}
+
+const overviewNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false });
+
+export function formatOverviewQuota(key, value) {
+    if (!Number.isFinite(value)) return '-';
+    const [unit, factor] = displayUnit(key, value);
+    return overviewNumber.format(value / factor) + ' ' + withBinaryUnits(unit);
 }
 
 export function collectResources(manifest, group, services, namespace, microApps = []) {
@@ -74,19 +87,17 @@ export function collectResources(manifest, group, services, namespace, microApps
     return [...rows.values()].sort((a, b) => Number(b.isApp) - Number(a.isApp));
 }
 
-function containerTotal(containers, key) {
-    return containers.reduce((sum, c) => sum + quantity(c.resources?.limits?.[key]), 0);
-}
-
 export function perPod(app, key) {
     const template = app.spec.template;
     if (isBandwidth(key)) return quantity(template.metadata?.annotations?.['kubernetes.io/' + key]);
     if (key === 'pods') return 1;
-    if (key === 'ephemeral-storage') return quantity(template.metadata?.annotations?.['sysrunc.io/rootfs-disk-size']);
+    if (key === rootfsDisk) return quantity(template.metadata?.annotations?.['sysrunc.io/rootfs-disk-size']);
     // A pod-level CPU or memory limit already covers all of its containers.
-    const shared = template.spec.resources?.limits?.[key];
-    if ((key === 'cpu' || key === 'memory') && shared != null) return quantity(shared);
-    return containerTotal(template.spec.containers, key) + containerTotal(template.spec.initContainers || [], key);
+    if (key === 'cpu' || key === 'memory') {
+        const shared = quantity(template.spec.resources?.limits?.[key]);
+        if (shared !== 0) return shared;
+    }
+    return containerTotal(podContainers(template.spec), key);
 }
 
 export function workloadStatus(row, group, namespace = group?.metadata?.labels?.[GROUP_NAMESPACE_LABEL] || 'default') {
@@ -112,7 +123,10 @@ export function workloadRow(row, app, group, namespace) {
     const status = waiting ? '等待准入' : workloadStatus(row, group, namespace);
     const saved = Number(app.metadata.annotations?.[pausedKey]);
     const targetReplicas = stopped && !suspended ? (Number.isInteger(saved) && saved > 0 ? saved : 1) : target;
-    return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended };
+    const containerLimits = podContainers(app.spec.template?.spec).map(({ name, resources }) => ({
+        name, text: computeLimitsText(quantity(resources?.limits?.cpu), quantity(resources?.limits?.memory), resourceForm(resources).cpuDw),
+    }));
+    return { ...row, app, replicas, targetReplicas, ready, stopped, status, daemon, admission, suspended, containerLimits };
 }
 
 export function readGroupWorkloads(client, records, appGroup, namespace, groupName, signal) {
@@ -121,8 +135,8 @@ export function readGroupWorkloads(client, records, appGroup, namespace, groupNa
         try {
             const { data } = await client.get(row.path, { noAlert: true, signal });
             const ownerNamespace = data.metadata.annotations?.['meta.helm.sh/release-namespace'];
-            const owner = data.metadata.labels?.[RESOURCE_GROUP_LABEL]
-                || getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind);
+            const owner = getSchedulingGroup(data, ownerNamespace || row.namespace, row.kind)
+                || data.metadata.labels?.[RESOURCE_GROUP_LABEL];
             if ((!ownerNamespace || ownerNamespace === namespace) && (!owner || owner === groupName)) {
                 return workloadRow(row, data, appGroup, namespace);
             }
@@ -144,6 +158,21 @@ function configuredLimits(group) {
     return Array.from(keys, key => {
         return { key, name: names[key] || key, total: active.get(key) ?? null };
     });
+}
+
+// 滑条使用组内已启用的总配额。保存时仍按副本数和其他工作负载的占用校验。
+export function podSliderMaxima(group) {
+    const limits = new Map(configuredLimits(group)
+        .filter(({ total }) => Number.isFinite(total) && total > 0)
+        .map(({ key, total }) => [key, total]));
+    // 合并设置同时写入上下行，单向限额也应生效。
+    const bandwidth = Math.min(limits.get(egress) ?? Infinity, limits.get(ingress) ?? Infinity);
+    return {
+        cpu: limits.get('cpu') ?? 16,
+        memory: limits.get('memory') ?? 64 * 1024 ** 3,
+        up: Number.isFinite(bandwidth) ? bandwidth : bandwidthScale,
+        disk: limits.get(rootfsDisk) ?? 2048 * 1024 ** 3,
+    };
 }
 
 // Keep the five visible quota fields separate from scheduling and per-pod limits.
@@ -189,12 +218,13 @@ export function observeGroupUsage(panel, namespace, name, update, repeat = false
     };
 }
 
-// 仅为未设限的卡片读取集群容量，不将参考值写入应用组或用于准入校验。
-export async function loadClusterTotals(panel, client, summary, signal) {
+// 仅为未设限的卡片读取参考容量，不写入应用组或用于准入校验。
+export async function loadClusterTotals(panel, client, summary, signal, resources = []) {
     const needed = key => summary.some(row => row.key === key && row.total == null);
     const totals = {};
-    const get = async (api, path) => {
-        try { return (await api.get(path, { noAlert: true, signal }))?.data; }
+    const get = async (api, path, options) => {
+        if (signal?.aborted) return null;
+        try { return (await api.get(path, { ...options, noAlert: true, signal }))?.data; }
         catch { return null; }
     };
     const assign = (key, value) => {
@@ -217,8 +247,10 @@ export async function loadClusterTotals(panel, client, summary, signal) {
         }
     }
     async function disk() {
-        const key = 'ephemeral-storage';
-        if (needed(key)) assign(key, Number((await get(panel, '/metrics/usage/disk'))?.disk?.total));
+        if (!needed(rootfsDisk)) return;
+        const bytes = await associatedDiskCapacity(resources, path => get(client, path),
+            params => get(panel, '/metrics/query-range', { params, timeout: 5000 }));
+        assign(rootfsDisk, bytes);
     }
     await Promise.all([compute(), disk()]);
     return totals;
@@ -237,7 +269,7 @@ export function quotaUsage(group, summary = quotaSummary(group), measured = {}, 
         const total = bandwidth ? bandwidthScale : row.total ?? cluster[row.key] ?? null;
         const amount = bandwidth ? row.total ?? (group ? 0 : NaN) : measuredAmount(row.key);
         const ratio = total > 0 && Number.isFinite(amount) ? amount / total : null;
-        const [number, unit] = formatQuotaValue(row.key, amount).split(' ');
+        const [number, unit] = formatOverviewQuota(row.key, amount).split(' ');
         return { ...row, used: amount, total, ratio, number, unit };
     }
     return summary.filter(row => row.key !== ingress).map(row => {
@@ -250,29 +282,73 @@ export function quotaUsage(group, summary = quotaSummary(group), measured = {}, 
     });
 }
 
-export function workloadLimitsText({ app, targetReplicas }) {
-    if (!app) return '-';
-    const cpu = perPod(app, 'cpu');
-    const memory = perPod(app, 'memory');
+function computeLimitsText(cpu, memory, cpuUnit, count = 1) {
     if (!Number.isFinite(cpu) || !Number.isFinite(memory)) return '-';
     if (!cpu && !memory) return '不限制';
     const compact = (value, unit) => Number(value.toPrecision(8)) + unit;
-    const pair = count => {
-        const bytes = memory * count;
-        const size = bytes >= 1024 * MB ? compact(bytes / (1024 * MB), 'Gi') : compact(bytes / MB, 'Mi');
-        return [cpu ? compact(cpu * count, 'C') : '不限制', memory ? size : '不限制'].join('/');
+    const bytes = memory * count;
+    const size = bytes >= 1024 * MB ? compact(bytes / (1024 * MB), 'Gi') : compact(bytes / MB, 'Mi');
+    const cores = compact(cpu * count / resourceUnitFactor(cpuUnit), resourceUnitLabel(cpuUnit));
+    return [cpu ? cores : '不限制', memory ? size : '不限制'].join('/');
+}
+
+export function workloadLimitsText({ app, targetReplicas }) {
+    if (!app) return { total: '-', formula: '' };
+    const cpu = perPod(app, 'cpu'), memory = perPod(app, 'memory');
+    const cpuUnit = resourceForm(app.spec.template.spec.resources).cpuDw;
+    const replicas = targetReplicas ?? app.spec.replicas ?? 1;
+    const total = computeLimitsText(cpu, memory, cpuUnit, replicas);
+    const formula = total === '-' || total === '不限制' ? '' : computeLimitsText(cpu, memory, cpuUnit) + ' × ' + replicas;
+    return { total, formula };
+}
+
+// 编辑时可复用本应用的额度。目标副本和已准入副本可能不同，须分别扣除后再比较。
+function otherPodUsage(quota, row) {
+    const volume = quota.key === rootfsDisk && diskVolume(row.app);
+    if (volume) {
+        const size = volumes => new Map(volumes).get(volume) ?? 0;
+        return Math.max(0, quota.computed - size(quota.volumes), quota.allocated - size(quota.admittedVolumes));
+    }
+    const current = perPod(row.app, quota.key);
+    return Math.max(0, quota.computed - current * row.replicas, quota.allocated - current * admittedReplicas(row));
+}
+
+const podQuotaKeys = { cpu: 'cpu', memory: 'memory', up: egress, down: ingress, disk: rootfsDisk, pods: 'pods' };
+
+export async function loadPodQuotaContext(client, group, app, apps, signal) {
+    const { name, namespace } = app.metadata;
+    const row = workloadRow({ name, namespace, kind: app.kind }, app, group);
+    const remaining = {};
+    if (!group.spec?.scheduling?.resourceLimits?.coveredResources?.length) return { row, remaining };
+    const sibling = item => item.kind !== row.kind || item.name !== name || item.namespace !== namespace;
+    // 概览有完整快照（含 Helm 清单），详情页只补读同组的其他工作负载。
+    const groupNs = group.metadata ? groupNamespace(group) : namespace;
+    const siblings = apps ? apps.filter(sibling) : await readGroupWorkloads(client,
+        collectResources([], group, [], groupNs).filter(sibling), group, groupNs, group.metadata?.name, signal);
+    const quotas = quotaRows(group, [...siblings, row]);
+    for (const [field, key] of Object.entries(podQuotaKeys)) {
+        const quota = quotas.find(item => item.key === key);
+        if (quota?.total == null) continue;
+        remaining[field] = Math.max(0, quota.total - otherPodUsage(quota, row));
+    }
+    const pods = quotas.find(item => item.key === 'pods')?.total;
+    const replicaMax = Number.isFinite(pods) ? Math.max(1, Math.floor(pods)) : undefined;
+    return { row, remaining, replicaMax };
+}
+
+function editedPodTemplate(original, form) {
+    const resources = original.spec.resources;
+    const next = {
+        ...original,
+        metadata: { annotations: { ...original.metadata?.annotations } },
+        spec: { ...original.spec, resources: { limits: { ...resources?.limits }, requests: { ...resources?.requests } } },
     };
-    const count = targetReplicas ?? app.spec.replicas ?? 1;
-    return pair(1) + ' * ' + count + ' = ' + pair(count);
+    applyPodResources(next, form);
+    return next;
 }
 
 // 只更新 Pod 表单中变化的字段。合并补丁用 null 清除原值，保留容器和其他资源声明。
-export function podResourcePatch(row, form, quotas) {
-    const error = resourceError(form);
-    if (error) throw new Error(error);
-    const original = row.app.spec.template;
-    const next = JSON.parse(JSON.stringify(original));
-    applyPodResources(next, form);
+function podTemplateChanges(original, next) {
     const changes = (before, after) => {
         const result = {};
         for (const key of new Set([...Object.keys(before || {}), ...Object.keys(after || {})])) {
@@ -291,15 +367,60 @@ export function podResourcePatch(row, form, quotas) {
     }
     const annotations = changes(original.metadata?.annotations, next.metadata?.annotations);
     if (Object.keys(annotations).length) template.metadata = { annotations };
+    return template;
+}
+
+export function previewPodResources({ row, remaining }, form, replicas = row.targetReplicas) {
+    const original = row.app.spec.template;
+    const template = editedPodTemplate(original, form);
+    const changes = podTemplateChanges(original, template);
+    const shared = !!diskVolume(row.app);
+    const fields = {};
+    const exceeded = new Set();
+    const actualExceeded = new Set();
+    let error = resourceError(form) || podMinimumError(changes.spec?.resources, podResourceMinima(original.spec));
+    let unknown = false;
+    for (const [field, key] of Object.entries(podQuotaKeys)) {
+        if (field === 'disk' && !form.hasDisk) continue;
+        const value = perPod({ spec: { template } }, key);
+        const once = field === 'disk' && shared;
+        const count = once ? 1 : replicas;
+        const total = value * count;
+        const available = remaining[field];
+        const invalid = !Number.isFinite(total) || (available != null && !Number.isFinite(available));
+        const over = available != null && total > available + 1e-9;
+        if (invalid) unknown = true;
+        else if (available != null) {
+            if (!value && perPod(row.app, key)) error ||= '请设置大于 0 的' + names[key] + '限制';
+            if (over) exceeded.add(names[key]);
+            if (value * (once ? 1 : row.targetReplicas) > available + 1e-9) actualExceeded.add(names[key]);
+        }
+        fields[field] = { value, total, count, status: invalid ? '待确认' : over ? '超出' : available == null ? '未设限' : '正常' };
+    }
+    return { fields, exceeded: [...exceeded], actualExceeded: [...actualExceeded], error, unknown, shared };
+}
+
+export function podResourcePatch(row, form, quotas) {
+    const error = resourceError(form);
+    if (error) throw new Error(error);
+    const original = row.app.spec.template;
+    const next = editedPodTemplate(original, form);
+    const template = podTemplateChanges(original, next);
     if (!Object.keys(template).length) return null;
+    // 仅校验本次设置的预留和上限。清空后沿用容器合计，不改写无关配置。
+    const minimumError = podMinimumError(template.spec?.resources, podResourceMinima(original.spec));
+    if (minimumError) throw new Error(minimumError);
     for (const quota of quotas) {
         if (quota.total == null) continue;
         const current = perPod(row.app, quota.key);
         const value = perPod({ spec: { template: next } }, quota.key);
         if (value === current) continue;
         if (!(value > 0)) throw new Error('请设置大于 0 的' + quota.name + '限制');
-        const after = Math.max(0, quota.computed - current * row.replicas,
-            quota.allocated - current * admittedReplicas(row)) + value * row.targetReplicas;
+        const shared = quota.key === rootfsDisk && diskVolume(row.app);
+        if (shared && value < current) continue;
+        const after = shared
+            ? quotaAfterStart(quota, [{ ...row, app: { spec: { template: next } } }])
+            : otherPodUsage(quota, row) + value * row.targetReplicas;
         if (!Number.isFinite(after)) throw new Error('无法确认资源用量，请刷新后重试');
         if (after > quota.total + 1e-9) throw new Error(quota.name + '将超出配额');
     }
@@ -354,7 +475,7 @@ export function groupQuotaChanges(form, kind) {
         const enabled = next.coveredResources.includes(key);
         const previouslyEnabled = initial.coveredResources.includes(key);
         if (!direct && !enabled) {
-            if (previouslyEnabled) resources[key] = '0';
+            if (previouslyEnabled || (form.quotas[key].checked && next.resources[key] === '0')) resources[key] = '0';
         } else if (next.resources[key] !== initial.resources[key]) {
             resources[key] = next.resources[key] ?? null;
         }
@@ -393,12 +514,49 @@ export async function saveGroupQuotas(client, record, form) {
     return response;
 }
 
+// 共享盘按卷名只计最大声明。扩容和批量启动只增加超出已有声明的部分。
+function diskDemand(rows, replicas, baseline) {
+    const volumes = new Map(baseline);
+    let amount = 0;
+    for (const row of rows) {
+        if (!row.app) return { amount: NaN };
+        const count = replicas(row);
+        if (count === 0) continue;
+        const size = perPod(row.app, rootfsDisk);
+        const name = diskVolume(row.app);
+        if (!name) {
+            amount += size * count;
+            continue;
+        }
+        const previous = volumes.get(name) ?? 0;
+        amount += Math.max(0, size - previous);
+        volumes.set(name, Math.max(previous, size));
+    }
+    return { amount, volumes: [...volumes].sort(([a], [b]) => a.localeCompare(b)) };
+}
+
+export function quotaAfterStart(quota, targets) {
+    const count = row => row.targetReplicas;
+    if (quota.key === rootfsDisk) {
+        return Math.max(quota.computed + diskDemand(targets, count, quota.volumes).amount,
+            quota.allocated + diskDemand(targets, count, quota.admittedVolumes).amount);
+    }
+    const increase = targets.reduce((sum, row) => sum + perPod(row.app, quota.key) * count(row), 0);
+    return Math.max(quota.computed, quota.allocated) + increase;
+}
+
 // Keep workload and scheduling calculations separate for validation on edit and start.
 export function quotaRows(group, apps) {
     const declared = group?.status?.scheduling?.resources?.allocated;
     // 界面合并显示，准入仍要分别核对两个方向的分配量和配额。
     return configuredLimits(group).map(limit => {
         const { key } = limit;
+        if (key === rootfsDisk) {
+            const desired = diskDemand(apps, row => row.replicas);
+            const admitted = diskDemand(apps, admittedReplicas);
+            return { ...limit, computed: desired.amount, volumes: desired.volumes, admittedVolumes: admitted.volumes,
+                allocated: declared?.[key] != null ? quantity(declared[key]) : admitted.amount };
+        }
         const sum = replicas => apps.reduce((n, row) => n + (row.app ? perPod(row.app, key) * replicas(row) : NaN), 0);
         const computed = sum(row => row.replicas);
         const allocated = declared?.[key] != null ? quantity(declared[key]) : sum(admittedReplicas);

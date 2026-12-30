@@ -2,16 +2,19 @@
     <div class="values">
         <div v-for="(value, i) in values" :key="i" class="resource-value">
             <span v-if="labels" class="field-label"><slot name="label" :index="i">{{ labels[i] }}</slot></span>
-            <a-input :model-value="value" :disabled="disabled?.[i]" size="large" type="number"
-                :placeholder="labels ? '' : placeholder"
-                :input-attrs="{ 'aria-label': labels ? label + ' ' + labels[i] : label, min: 0, step: 'any' }"
-                @update:model-value="$emit('input', $event, i)" @change="$emit('change')" />
+            <a-input :model-value="value" :disabled="disabled?.[i]" size="large" type="number" :append="append"
+                :placeholder="minima?.[i] ? String(minima[i]) : labels ? splitPlaceholder : placeholder"
+                :input-attrs="{ 'aria-label': labels ? label + ' ' + labels[i] : label, min: minima?.[i] || 0, step: 'any' }"
+                @update:model-value="$emit('input', $event, i)" @change="$emit('change', i)" />
         </div>
     </div>
 </template>
 
 <script setup>
-defineProps({ values: Array, labels: Array, label: String, placeholder: String, disabled: Array });
+defineProps({
+    values: Array, labels: Array, label: String, placeholder: String, splitPlaceholder: String,
+    append: String, disabled: Array, minima: Array,
+});
 defineEmits(['input', 'change']);
 </script>
 

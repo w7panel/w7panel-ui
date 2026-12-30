@@ -87,7 +87,7 @@ function formatMetricNumber(number) {
 
 export function formatPodMetric(value, key, scale = 1) {
     const sample = Array.isArray(value) ? value.at(-1) : value;
-    if (sample == null || !Number.isFinite(Number(sample))) return '—';
+    if (sample == null || !Number.isFinite(Number(sample))) return '-';
     const number = Number(sample) * scale;
     if (key !== 'bandwidth') return formatMetricNumber(number);
     if (number >= 1e6) return formatMetricNumber(number / 1e6) + ' Mbps';

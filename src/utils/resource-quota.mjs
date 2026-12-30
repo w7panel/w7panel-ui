@@ -13,32 +13,32 @@ export function quantity(raw) {
   return Number(number) * factors[suffix];
 }
 
+export const rootfsDisk = 'rootfs-disk-size';
 export const quotaFields = [
-  { key: 'cpu', label: 'CPU', units: ['核', 'm'] },
-  { key: 'memory', label: '内存', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
-  { key: 'egress-bandwidth', label: '带宽' },
-  { key: 'ephemeral-storage', label: '系统盘', units: ['Gi', 'Mi', 'G', 'M', 'Ki', 'Ti', 'B'] },
+  { key: 'cpu', label: 'CPU', unit: '核' },
+  { key: 'memory', label: '内存', unit: 'Gi' },
+  { key: 'egress-bandwidth', label: '带宽', unit: 'Mbps' },
+  { key: rootfsDisk, label: '系统盘', unit: 'Gi' },
   { key: 'pods', label: '并发数', unit: '个' },
 ];
 export const quotaKeys = [
   ...quotaFields.map((item) => item.key),
   'ingress-bandwidth',
 ];
-// Keep the Kubernetes quantity intact, including decimal vs binary units.
-// A quantity without a suffix is bytes for memory/disk and bits/s for bandwidth.
-function quotaInput(key, raw = '', checked = false) {
-  // Kubernetes 可能把 1000 个 Pod 规范化为 1k，输入框统一显示实际个数。
-  if (key === 'pods' && raw !== '' && Number.isFinite(quantity(raw))) raw = String(quantity(raw));
-  const units = quotaFields.find((field) => field.key === key)?.units;
-  const match = String(raw).match(/^(\d+(?:\.\d+)?)([a-zA-Z]*)$/);
-  const value = match ? match[1] : String(raw);
-  let unit = match?.[2] || '';
-  if (key.includes('bandwidth') && value === '') unit = 'M';
-  if (units && !unit) unit = value === '' ? units[0] : key === 'cpu' ? '核' : 'B';
-  return {
-    checked, value, unit,
-    units: units && !units.includes(unit) ? [...units, unit] : units,
-  };
+
+function quotaSuffix(key) {
+  if (key === 'memory' || key === rootfsDisk) return 'Gi';
+  if (key.endsWith('-bandwidth')) return 'M';
+  return '';
+}
+
+// 输入框只显示固定单位。无后缀的容量、带宽仍按字节、bit/s 换算。
+const decimal = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 20 });
+function quotaValue(key, raw) {
+  if (raw == null || raw === '') return '';
+  const value = quantity(raw) / quantity('1' + quotaSuffix(key));
+  if (!Number.isFinite(value)) return String(raw);
+  return decimal.format(key === 'cpu' ? Number(value.toPrecision(15)) : value);
 }
 
 export function createQuotaForm(limits = {}) {
@@ -46,11 +46,15 @@ export function createQuotaForm(limits = {}) {
   const covered = limits.coveredResources || [];
   const quotas = {};
   for (const key of quotaKeys) {
-    quotas[key] = quotaInput(key, values[key], covered.includes(key));
+    quotas[key] = { checked: covered.includes(key), value: quotaValue(key, values[key]) };
   }
-  const splitBandwidth =
-    covered.includes('ingress-bandwidth') !== covered.includes('egress-bandwidth') ||
-    values['ingress-bandwidth'] !== values['egress-bandwidth'];
+  const up = quotas['egress-bandwidth'], down = quotas['ingress-bandwidth'];
+  const splitBandwidth = up.checked !== down.checked || values['ingress-bandwidth'] !== values['egress-bandwidth'];
+  // YAML 中未启用方向的历史值不应被误作当前限额，原值留在 limits，未编辑时不更新。
+  if (up.checked !== down.checked) {
+    const inactive = up.checked ? down : up;
+    inactive.value = '';
+  }
   return { quotas, splitBandwidth };
 }
 
@@ -61,25 +65,23 @@ export function buildQuotaLimits(form, limits = {}) {
   for (const key of quotaKeys) {
     const row = form.quotas[key];
     if (key === 'ingress-bandwidth' && !form.splitBandwidth) continue;
-    if (row.checked) covered.add(key);
+    const split = form.splitBandwidth && key.endsWith('-bandwidth');
+    const value = split && row.checked && row.value === '' ? '0' : row.value;
+    // AppGroup 仅允许正数加入 coveredResources。空方向保留 0，不限制该方向。
+    if (row.checked && Number(value) > 0) covered.add(key);
     else covered.delete(key);
-    const suffix = ['核', 'B'].includes(row.unit) ? '' : row.unit;
-    const input = row.value + suffix;
-    const changed = input !== String(values[key] ?? '');
-    // 未选中的合法输入也要保存。禁用空输入时不清空已有值。
-    if (!row.checked && (!row.value || !changed)) continue;
-    if (key === 'pods' && (!/^\d+$/.test(row.value) || Number(row.value) < 1 || !Number.isSafeInteger(Number(row.value)))) {
+    if (key === 'pods' && (!/^\d+$/.test(value) || Number(value) < 1 || !Number.isSafeInteger(Number(value)))) {
       if (!row.checked) continue;
       return { error: '并发数必须为正整数' };
     }
-    // Preserve the source spelling of an unchanged canonical count, e.g. 1k.
-    if (key === 'pods' && Number(row.value) === quantity(values[key])) continue;
-    if (!changed && row.value && quantity(input) > 0) continue;
-    if (!/^\d+(\.\d+)?$/.test(row.value) || !Number.isFinite(Number(row.value)) || Number(row.value) <= 0) {
+    if (!/^\d+(\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || (!split && Number(value) === 0)) {
       if (!row.checked) continue;
-      return { error: '请填写大于 0 的配额值' };
+      return { error: split ? '上下行带宽必须为非负数' : '请填写大于 0 的配额值' };
     }
-    values[key] = input;
+    // 回显未改动时保留 YAML 原始值及精度，禁用的有效输入仍可单独保存。
+    if (value !== quotaValue(key, values[key])) {
+      values[key] = Number(value) === 0 ? '0' : value + quotaSuffix(key);
+    }
   }
   if (!form.splitBandwidth) {
     if (covered.has('egress-bandwidth')) covered.add('ingress-bandwidth');

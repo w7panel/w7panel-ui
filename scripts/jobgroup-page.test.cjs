@@ -7,7 +7,11 @@ const quotaApi = require('../src/utils/resource-quota.mjs');
 const { quantity } = quotaApi;
 const { groupQuotaForm, saveGroupQuotas, observeGroupUsage, formatQuotaValue } = require('../src/utils/app-overview.mjs');
 const panelApi = { post: async () => ({ data: [['ce'], ['shi']] }) };
-const resourcesApi = require('../src/utils/workload-resources.mjs');
+const resourcesApi = {
+  ...require('../src/utils/workload-resources.mjs'),
+  ...require('../src/utils/workload-form.mjs'),
+  ...require('../src/utils/template-app-edit.mjs'),
+};
 
 const page = fs.readFileSync('src/views/app/cronjob/jobgroup.vue', 'utf8');
 const script = page.match(/<script>([\s\S]*?)<\/script>/)[1]
@@ -99,7 +103,7 @@ test('group advanced settings start collapsed on each open without resetting sav
 });
 
 test('queue switch writes only queueingStrategy and preserves StrictFIFO on edit', async () => {
-  const existing = group({ queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: ['pods','ephemeral-storage'], resources: {pods:'2','ephemeral-storage':'5Gi'} } });
+  const existing = group({ queueingStrategy: 'StrictFIFO', resourceLimits: { coveredResources: ['pods','rootfs-disk-size'], resources: {pods:'2','rootfs-disk-size':'5Gi'} } });
   const { model } = pageModel(existing);
   model.editGroup(existing);
   await model.saveGroup();
@@ -169,30 +173,35 @@ test('unchecking a quota removes coverage and preserves its value', async () => 
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { pods: '2', cpu: '1' });
 });
 
-test('editing a migrated group retains quantity units and one-way bandwidth', async () => {
-  const resources = { 'ephemeral-storage': '512Mi', 'example.com/custom': '2', cpu: '250m', memory: '512M', 'egress-bandwidth': '2G' };
+test('migrated groups display fixed units and preserve untouched quantities and one-way bandwidth', async () => {
+  const resources = { 'rootfs-disk-size': '512Mi', 'example.com/custom': '2', cpu: '250m', memory: '512M', 'egress-bandwidth': '2G' };
   const existing = group({ resourceLimits: { coveredResources: Object.keys(resources), resources } });
   const model = quotaModel(existing);
-  assert.equal(model.editQuota.form.quotas.memory.unit, 'M');
-  assert.equal(model.editQuota.form.quotas['ephemeral-storage'].unit, 'Mi');
+  assert.equal(model.editQuota.form.quotas.cpu.value, '0.25');
+  assert.equal(model.editQuota.form.quotas.memory.value, '0.476837158203125');
+  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].value, '0.5');
+  assert.equal(model.editQuota.form.quotas['egress-bandwidth'].value, '2000');
   assert.equal(model.editQuota.form.splitBandwidth, true);
   requestPath = '';
   await model.saveQuota();
   assert.equal(requestPath, '');
   model.openQuota(model.rows[0].group);
-  model.editQuota.form.quotas.memory.value = '768';
-  model.editQuota.form.quotas['ephemeral-storage'].unit = 'Gi';
-  model.editQuota.form.quotas['ephemeral-storage'].value = '1';
+  model.editQuota.form.quotas.memory.value = '0.75';
+  model.editQuota.form.quotas['rootfs-disk-size'].value = '1';
   await model.saveQuota();
-  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '768M', 'ephemeral-storage': '1Gi' });
+  assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, { ...resources, memory: '0.75Gi', 'rootfs-disk-size': '1Gi' });
+  assert.deepEqual(saved.spec.scheduling.resourceLimits.coveredResources, Object.keys(resources));
 });
 
 test('raw byte quantities, uncommon suffixes and disabled limits survive edits', async () => {
-  const resources = { cpu: '100u', memory: '536870912', 'ephemeral-storage': '1e9', 'ingress-bandwidth': '2000000', 'egress-bandwidth': '2000000' };
-  const existing = group({ resourceLimits: { coveredResources: ['cpu', 'memory', 'ephemeral-storage', 'ingress-bandwidth'], resources } });
+  const resources = { cpu: '100u', memory: '536870912', 'rootfs-disk-size': '1e9', 'ingress-bandwidth': '2000000', 'egress-bandwidth': '2000000' };
+  const existing = group({ resourceLimits: { coveredResources: ['cpu', 'memory', 'rootfs-disk-size', 'ingress-bandwidth'], resources } });
   const model = quotaModel(existing);
-  assert.equal(model.editQuota.form.quotas.memory.unit, 'B');
-  assert.ok(model.editQuota.form.quotas.cpu.units.includes('u'));
+  assert.equal(model.editQuota.form.quotas.memory.value, '0.5');
+  assert.equal(model.editQuota.form.quotas.cpu.value, '0.0001');
+  assert.equal(model.editQuota.form.quotas['rootfs-disk-size'].value, '0.9313225746154785');
+  assert.equal(model.editQuota.form.quotas['ingress-bandwidth'].value, '2');
+  assert.equal(model.editQuota.form.quotas['egress-bandwidth'].value, '');
   requestPath = '';
   await model.saveQuota();
   assert.equal(requestPath, '');
@@ -200,13 +209,13 @@ test('raw byte quantities, uncommon suffixes and disabled limits survive edits',
 
 test('new quotas default to Gi and Mbps and reject empty quantities', async () => {
   const model = quotaModel(group({}));
-  for (const key of ['memory', 'ephemeral-storage', 'egress-bandwidth']) {
+  for (const key of ['memory', 'rootfs-disk-size', 'egress-bandwidth']) {
     model.editQuota.form.quotas[key].checked = true;
     model.editQuota.form.quotas[key].value = '2';
   }
   await model.saveQuota();
   assert.deepEqual(saved.spec.scheduling.resourceLimits.resources, {
-    memory: '2Gi', 'ephemeral-storage': '2Gi', 'egress-bandwidth': '2M', 'ingress-bandwidth': '2M',
+    memory: '2Gi', 'rootfs-disk-size': '2Gi', 'egress-bandwidth': '2M', 'ingress-bandwidth': '2M',
   });
   model.openQuota(saved);
   model.editQuota.form.quotas.memory.value = '';
@@ -307,7 +316,7 @@ test('group page loads usage only when the popover opens', async t => {
 
 test('system disk alone loads system directory usage and refreshes only while open', async t => {
   const { model } = pageModel();
-  const disk = 'ephemeral-storage';
+  const disk = 'rootfs-disk-size';
   const current = group({ resourceLimits: { coveredResources: [disk], resources: { [disk]: '2Gi' } } });
   global.document = new EventTarget();
   t.mock.timers.enable({apis: ['setTimeout']});
@@ -454,11 +463,15 @@ test('new Job and CronJob round-trip through the group list before status arrive
   assert.equal(saved.metadata.name, 'team.batch');
   for (const runtype of ['1', '2']) {
     const form = vueMethods('views/app/cronjob/cronjob-drawer', api);
-    form.form.runtype = runtype;
+    form.type = runtype === '1' ? 'cronjob' : 'job';
     form.group = batch;
     form.createName = () => 'demo';
-    form.$refs = { appformcontainer: { formToData: () => ({ containers: [{ image: 'demo' }] }) } };
+    await form.getData();
+    assert.equal(form.form.name, 'demo');
+    form.form.name = 'custom-id';
+    form.$refs = { editor: { formToData: () => ({ containers: [{ image: 'demo' }] }) } };
     const task = form.formTodata();
+    assert.equal(task.metadata.name, 'custom-id');
     assert.equal(task.metadata.annotations['w7panel.com/group-name'], 'team.batch');
     assert.equal(task.metadata.annotations['w7panel.com/jobgroup'], undefined);
     if (runtype === '1') assert.equal(task.spec.jobTemplate.metadata.annotations['w7panel.com/group-name'], 'team.batch');
@@ -790,8 +803,8 @@ test('running a Job again retains application resources and discards the old con
   const form = vueMethods('views/app/cronjob/cronjob-drawer', api);
   form.id = 'old';
   form.data = old;
-  form.form.runtype = '2';
-  form.$refs = { appformcontainer: { formToData: () => old.spec.template.spec } };
+  form.form.kind = 'jobs';
+  form.$refs = { editor: { formToData: () => old.spec.template.spec } };
   assert.deepEqual(form.formTodata().spec.template.metadata, { labels: migrated, annotations });
 });
 
@@ -799,11 +812,11 @@ test('only new tasks in the resource group form opt in to same-node placement', 
   const key = 'w7panel.com/group-name';
   for (const runtype of ['1', '2']) {
     const drawer = vueMethods('views/app/cronjob/cronjob-drawer', api);
-    drawer.form.runtype = runtype;
+    drawer.form.kind = runtype === '1' ? 'cronjobs' : 'jobs';
     drawer.group = groupsApi.newBatchGroup('default', 'suite');
     const template = item => (item.spec.jobTemplate?.spec || item.spec).template;
     const inputs = { containers: [{ image: 'demo' }] };
-    drawer.$refs = { appformcontainer: { formToData: () => inputs } };
+    drawer.$refs = { editor: { formToData: () => inputs } };
     drawer.group.spec.scheduling = {placementStrategy:'spread'};
     const spread = template(drawer.formTodata());
     assert.equal(spread.spec.affinity, undefined);
@@ -829,14 +842,14 @@ test('only new tasks in the resource group form opt in to same-node placement', 
 
 test('new CronJobs and Jobs get a deadline, but only CronJobs get a concurrency policy', () => {
   const drawer = vueMethods('views/app/cronjob/cronjob-drawer', api);
-  drawer.$refs = {appformcontainer:{formToData:()=>({containers:[]})}};
+  drawer.$refs = {editor:{formToData:()=>({containers:[]})}};
   const cron = drawer.formTodata();
   assert.equal(cron.spec.concurrencyPolicy, 'Forbid');
   assert.equal(cron.spec.jobTemplate.spec.activeDeadlineSeconds, 300);
   assert.equal('backoffLimit' in JSON.parse(JSON.stringify(cron)).spec.jobTemplate.spec, false);
   drawer.form.backoffLimit = 0;
   assert.equal(drawer.formTodata().spec.jobTemplate.spec.backoffLimit, 0);
-  drawer.form.runtype = '2';
+  drawer.form.kind = 'jobs';
   const job = drawer.formTodata();
   assert.equal(job.kind, 'Job');
   assert.equal(job.spec.activeDeadlineSeconds, 300);
@@ -861,7 +874,7 @@ test('editing a CronJob title preserves concurrency, scheduling and Job settings
   drawer.getData();
   await Promise.resolve();
   drawer.form.title = 'updated';
-  drawer.$refs = {appformcontainer:{formToData:()=>({containers:spec.containers})}};
+  drawer.$refs = {editor:{formToData:()=>({containers:spec.containers})}};
   const result = drawer.formTodata();
   assert.equal(result.spec.concurrencyPolicy, 'Replace');
   assert.equal(result.spec.schedule, '0 12 * * *');
@@ -889,7 +902,7 @@ test('ordinary Job form preserves an explicit zero retry limit', async () => {
   drawer.visible = true;
   drawer.getData();
   await Promise.resolve();
-  drawer.$refs = { appformcontainer: { formToData: () => ({ containers: [] }) } };
+  drawer.$refs = { editor: { formToData: () => ({ containers: [] }) } };
   assert.equal(drawer.formTodata().spec.backoffLimit, 0);
 });
 
@@ -928,12 +941,49 @@ test('resource group warns about explicit cleanup and reports over-quota status'
 });
 
 const plannedPage = 'views/app/cronjob/cronjob';
+
+function renderColumn(source, title, methods = {}) {
+  const { compile, createSSRApp } = require('vue');
+  const { renderToString } = require('vue/server-renderer');
+  const column = source.split('title="' + title + '"')[1].split('</a-table-column>')[0];
+  const cell = column.match(/<template #cell="[^"]+">([\s\S]*?)<\/template>/)[1];
+  const render = compile(cell, { isCustomElement: tag => tag.startsWith('a-') });
+  return record => renderToString(createSSRApp({ render, methods, data: () => ({ record }) }));
+}
+
+test('task list shows the last run under the schedule without separate source or last-run columns', async () => {
+  const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
+  assert.doesNotMatch(source, /title="来源"|title="上次执行时间"/);
+  const show = renderColumn(source, '执行周期');
+  global.window = { formatDate: value => value };
+  const view = vueMethods(plannedPage, {});
+  view.currentGroup = groupsApi.newBatchGroup('team', 'backup');
+  const cron = (name, lastScheduleTime) => ({
+    metadata: { name, uid: name, labels: { 'w7panel.com/group-name': 'team.backup' } },
+    spec: { schedule: '0 1 * * *' },
+    status: { lastScheduleTime },
+  });
+  view.setTasks([], [cron('new'), cron('daily', '2026-12-29 01:00:00')]);
+  assert.match(await show(view.list[0]), /上次执行 -/);
+  assert.match(await show(view.list[1]), /每天 01:00:00 执行<\/div>\s*<div class="subtext">上次执行 2026-12-29 01:00:00/);
+});
+
+test('only system batch groups show the system tag next to their title', async () => {
+  const show = renderColumn(page, '分组名称', component.methods);
+  const build = groupsApi.newBatchGroup('team', 'image-build');
+  const row = group => ({ group, name: group.metadata.name, title: groupsApi.getAppGroupTitle(group) });
+  assert.match(await show(row(build)), /镜像构建<\/a-link>\s*<a-tag[^>]*>系统任务<\/a-tag>/);
+  assert.doesNotMatch(await show(row(groupsApi.newBatchGroup('team', 'default-jobs', '默认任务'))), /系统任务/);
+  delete build.metadata.labels['w7panel.com/core-app'];
+  assert.doesNotMatch(await show(row(build)), /系统任务/);
+});
+
 test('only periodic task rows expose the policy selector, immediately before status', () => {
   const drawer = fs.readFileSync('src/' + plannedPage + '-drawer.vue', 'utf8');
   assert.doesNotMatch(drawer.split('</template>\n\n<script')[0], /label="并发策略"|label="超时（秒）"|label="失败重试次数"|form\.concurrencyPolicy/);
   const source = fs.readFileSync('src/' + plannedPage + '.vue', 'utf8');
   const columns = source.split(`<template v-if="activekey === '1'">`)[1].split('<template v-else>')[0];
-  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态">/);
+  assert.match(columns, /title="并发策略"[^>]*>\s*<template[^>]*>\s*<a-select[^]*?record\.dataItem\.spec\.concurrencyPolicy \|\| 'Allow'[^]*?changeConcurrencyPolicy\(record,value\)[^]*?<\/a-table-column>\s*<a-table-column title="状态"[^>]*>/);
 });
 
 test('policy changes patch only the current CronJob, guard permissions and retain the last saved value on error', async () => {
@@ -1243,7 +1293,7 @@ test('form uses the detail group for both task kinds, with no fallback when the 
       return {data};
     },
   });
-  view.$refs={form:{validate:fn=>fn()},appformcontainer:{formToData:()=>({containers:[{image:'busybox'}]})}};
+  view.$refs={editor:{validate:()=>true,formToData:()=>({containers:[{image:'busybox'}]})}};
   view.form.title='日报';
   const errors=[];
   view.$message={success(){},error:msg=>errors.push(msg)};
@@ -1258,7 +1308,7 @@ test('form uses the detail group for both task kinds, with no fallback when the 
   view.group=groupsApi.newBatchGroup('team', 'daily');
   for (const [tab,resource] of [['1','cronjobs'],['2','jobs']]) {
     view.visible=true;
-    view.form.runtype=tab;
+    view.form.kind=resource;
     await view.submit();
     const {path,data}=requests.at(-1);
     assert.equal(path,'/apis/batch/v1/namespaces/team/'+resource);
@@ -1307,12 +1357,12 @@ test('installer markers stay read only and Helm-only edits retain their original
   const form = vueMethods('views/app/cronjob/cronjob-drawer', {});
   form.id='task';
   form.group=groupsApi.newBatchGroup('team', 'suite');
-  form.form.runtype='2';
+  form.form.kind='jobs';
   form.data={
     metadata:{name:'task',annotations:{'meta.helm.sh/release-name':'suite'},labels:{'w7panel.com/job-source':'appgroup'}},
     spec:{template:{spec:{containers:[{image:'worker'}]}}},
   };
-  form.$refs={appformcontainer:{formToData:()=>({containers:form.data.spec.template.spec.containers})}};
+  form.$refs={editor:{formToData:()=>({containers:form.data.spec.template.spec.containers})}};
   const job=form.formTodata();
   assert.equal(job.metadata.annotations['w7panel.com/group-name'],undefined);
   assert.equal(job.metadata.annotations['w7panel.com/job-source'],'appgroup');
@@ -1370,18 +1420,18 @@ test('neither ordinary, legacy nor admin permissions can open an application by 
   }
 });
 
-test('unchecked edits retain the latest quantity and unit without enabling coverage', async () => {
+test('unchecked edits retain the latest quantity without enabling coverage', async () => {
   const existing = group({resourceLimits:{coveredResources:['pods','cpu'],resources:{pods:'2',cpu:'1'}}});
   const model = quotaModel(existing);
   const q = model.editQuota.form.quotas;
   Object.assign(q.pods, {value:'5',checked:false});
-  Object.assign(q.cpu, {value:'500',unit:'m',checked:false});
-  Object.assign(q.memory, {value:'10',unit:'Mi',checked:false});
+  Object.assign(q.cpu, {value:'0.5',checked:false});
+  Object.assign(q.memory, {value:'0.25',checked:false});
   Object.assign(q['egress-bandwidth'], {value:'10',checked:false});
   await model.saveQuota();
 
   assert.deepEqual(saved.spec.scheduling.resourceLimits, {coveredResources:[], resources:{
-    pods:'5',cpu:'500m',memory:'10Mi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
+    pods:'5',cpu:'0.5',memory:'0.25Gi','egress-bandwidth':'10M','ingress-bandwidth':'10M',
   }});
   model.openQuota(saved);
   assert.equal(model.editQuota.form.quotas.pods.checked,false);
@@ -1463,8 +1513,8 @@ test('task limits are checked per dimension on the submitted Pod spec, including
     const errors = [], sent = [];
     const view = vueMethods('views/app/cronjob/cronjob-drawer', {post: async (_, data) => { sent.push(data); }});
     view.group = group({queueingStrategy:'Disabled', resourceLimits:{coveredResources:['memory','cpu','ingress-bandwidth']}});
-    view.form.runtype = runtype;
-    view.$refs = {form:{validate:fn=>fn()},appformcontainer:editor};
+    view.form.kind = runtype === '1' ? 'cronjobs' : 'jobs';
+    view.$refs = {editor: {validate:()=>true,formToData:()=>editor.formToData()}};
     view.$message = {error: msg => errors.push(msg)};
     assert.equal(view.resourceRequired('ingress-bandwidth'), true);
     view.bandwidth[1].value = '1';
@@ -1498,7 +1548,7 @@ test('CronJob edits allow filling missing covered bandwidth without changing the
   const view = vueMethods('views/app/cronjob/cronjob-drawer', {get: async () => ({data:original})});
   Object.assign(view, {id:'old',type:'cronjob',visible:true,
     group:group({resourceLimits:{coveredResources:['egress-bandwidth','ingress-bandwidth']}}),
-    $refs:{appformcontainer:{formToData:()=>original.spec.jobTemplate.spec.template.spec}},
+    $refs:{editor:{formToData:()=>original.spec.jobTemplate.spec.template.spec}},
     $message:{error:msg=>assert.match(msg,/上行带宽/)}});
   view.getData();
   await new Promise(resolve=>setImmediate(resolve));
@@ -1514,11 +1564,11 @@ test('both task types require only covered bandwidth and write the Pod template 
   for (const runtype of ['1','2']) {
     const requests=[],errors=[];
     const view=vueMethods('views/app/cronjob/cronjob-drawer',{post:async (path,data)=>{requests.push(data); return {data}}});
-    view.$refs={form:{validate:fn=>fn()},appformcontainer:{formToData:()=>({containers:[{image:'worker'}]})}};
+    view.$refs={editor:{validate:()=>true,formToData:()=>({containers:[{image:'worker'}]})}};
     view.$message={error:msg=>errors.push(msg),success(){}};
     view.$emit=()=>{};
     view.group=groupsApi.newBatchGroup('team', 'batch');
-    view.form.runtype=runtype;
+    view.form.kind=runtype === '1' ? 'cronjobs' : 'jobs';
     view.group.spec.scheduling={resourceLimits:{coveredResources:['ingress-bandwidth'],resources:{'ingress-bandwidth':'1G'}}};
     assert.equal(view.bandwidthLimit('ingress-bandwidth'),1000);
     for (const input of ['', '0','-1','oops']) {
@@ -1557,7 +1607,7 @@ test('periodic edits preserve hidden bandwidth, single edits can change bandwidt
     const capture=method=>async(path,data)=>{requests.push({method,path,data});return {data}};
     const view=vueMethods('views/app/cronjob/cronjob-drawer',{get:async()=>({data:original}),post:capture('POST'),put:capture('PUT')});
     Object.assign(view,{id:'old',uid:'ref',visible:true,type,group:groupsApi.newBatchGroup('team', 'batch'),createName:()=> 'new',
-      $refs:{form:{validate:fn=>fn()},appformcontainer:{formToData:()=>jobSpec.template.spec}},
+      $refs:{editor:{validate:()=>true,formToData:()=>jobSpec.template.spec}},
       $message:{error:assert.fail,success(){}},$emit(){}});
     view.getData();
     await new Promise(resolve=>setImmediate(resolve));
@@ -1580,7 +1630,7 @@ test('editing a CronJob without bandwidth skips hidden requirements and resets t
   const view=vueMethods('views/app/cronjob/cronjob-drawer',{get:async()=>({data:original})});
   Object.assign(view,{id:'old',type:'cronjob',visible:true,
     scheduling:{resourceLimits:{coveredResources:['egress-bandwidth','ingress-bandwidth']}},
-    $refs:{appformcontainer:{formToData:()=>original.spec.jobTemplate.spec.template.spec}},
+    $refs:{editor:{formToData:()=>original.spec.jobTemplate.spec.template.spec}},
     $message:{error:assert.fail}});
   view.bandwidth[0].value='4';
   view.getData();
@@ -1629,4 +1679,96 @@ test('merged task bandwidth mirrors both directions and split changes stay indep
   view.splitBandwidth = false;
   view.mergeBandwidth(false);
   assert.deepEqual(view.bandwidth.map(row => row.value), ['15', '15']);
+});
+
+test('Job and CronJob submissions preserve scheduling, original units and unrelated resource fields', async () => {
+  for (const type of ['job', 'cronjob']) {
+    const retained = { key: 'team', value: 'backup', operator: 'Equal' };
+    const affinity = { podAntiAffinity: { preferredDuringSchedulingIgnoredDuringExecution: [] } };
+    const spec = {
+      containers: [{ name: 'worker', image: 'busybox' }], affinity,
+      resources: { requests: { cpu: '100m' }, limits: { cpu: '1', memory: '128Mi', custom: '7' } },
+      tolerations: [retained], nodeSelector: { os: 'linux' },
+    };
+    const job = { template: { spec } };
+    const resource = { metadata: { name: 'nightly' }, spec: type === 'job' ? job : { jobTemplate: { spec: job } } };
+    const view = vueMethods('views/app/cronjob/cronjob-drawer', { get: async () => ({ data: resource }) });
+    Object.assign(view, { type, id: 'nightly', visible: true, $refs: { editor: { formToData: () => ({ containers: spec.containers }) } } });
+    await view.getData();
+    assert.equal(view.form.name, 'nightly');
+    const pod = () => {
+      const { spec } = view.formTodata();
+      return (spec.jobTemplate?.spec || spec).template.spec;
+    };
+    assert.deepEqual(pod().resources, spec.resources);
+    view.settings.resources.cpuRequest = '250';
+    view.settings.resources.memory = '';
+    view.settings.tolerateCordon = true;
+    const nodeAffinity = { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: [
+      { matchExpressions: [{ key: 'pool', operator: 'In', values: ['batch'] }] },
+    ] } };
+    view.settings.affinity = { ...affinity, nodeAffinity };
+    const edited = pod();
+    assert.deepEqual(edited.resources, { requests: { cpu: '250m' }, limits: { cpu: '1', custom: '7' } });
+    assert.deepEqual(edited.tolerations, [retained, { key: 'node.kubernetes.io/unschedulable', operator: 'Exists', effect: 'NoSchedule' }]);
+    assert.deepEqual(edited.nodeSelector, spec.nodeSelector);
+    assert.deepEqual(edited.affinity, { ...affinity, nodeAffinity });
+    assert.deepEqual(spec.tolerations, [retained]);
+    view.settings.affinity = {};
+    assert.equal(pod().affinity, undefined);
+    view.id = '';
+    await view.getData();
+    assert.equal(view.settings.resources.cpu, '');
+    assert.equal(view.settings.tolerateCordon, false);
+    assert.equal(view.settings.affinity, undefined);
+  }
+});
+
+test('batch editor writes Pod limits alongside group and manually selected placement rules', async () => {
+  const requests = [];
+  const view = vueMethods('views/app/cronjob/cronjob-drawer', { post: async (path, data) => {
+    requests.push({ path, data });
+    return { data };
+  } });
+  const worker = { name: 'worker', image: 'busybox' };
+  const editor = { validate: () => true, formToData: () => ({ containers: [worker] }) };
+  Object.assign(view, {
+    $refs: { editor }, group: group({ placementStrategy: 'binpack', resourceLimits: { coveredResources: ['cpu'] } }),
+    $message: { error: assert.fail, success() {} }, $emit() {},
+  });
+  for (const type of ['cronjob', 'job']) {
+    view.type = type;
+    await view.getData();
+    view.form.name = 'report';
+    view.settings.resources.cpu = '2';
+    view.settings.affinity = { nodeAffinity: { preferredDuringSchedulingIgnoredDuringExecution: [] } };
+    await view.submit();
+    const { path, data } = requests.pop();
+    assert.equal(path, '/apis/batch/v1/namespaces/team/' + type + 's');
+    assert.equal(data.metadata.name, 'report');
+    const spec = (data.spec.jobTemplate?.spec || data.spec).template.spec;
+    assert.deepEqual(spec.resources, { limits: { cpu: '2' } });
+    assert.deepEqual(spec.affinity.nodeAffinity, view.settings.affinity.nodeAffinity);
+    assert.equal(spec.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution.length, 1);
+    assert.equal(view.settings.affinity.podAffinity, undefined);
+  }
+});
+
+test('batch containers can replace an image pull secret without losing unlisted secrets or resource requests', () => {
+  const editor = vueMethods('components/app-form-container', {});
+  const container = { name: 'worker', image: 'registry.example/team/worker', resources: { requests: { cpu: '100m' } } };
+  const imagePullSecrets = [{ name: 'old' }, { name: 'unlisted' }];
+  editor.layout = 'cronjob';
+  editor.mirror = [{ label: 'registry.example', namespace: 'team', value: 'old' }];
+  editor.data = { spec: { template: { spec: { imagePullSecrets } } } };
+  editor.cl = [structuredClone(container)];
+  editor.dataToForm();
+  assert.equal(editor.fl[0].imagePullSecrets, 'old');
+  assert.deepEqual(editor.formToData().imagePullSecrets, imagePullSecrets);
+  editor.fl[0].imagePullSecrets = 'new';
+  const saved = editor.formToData();
+  assert.deepEqual(saved.imagePullSecrets, [{ name: 'new' }, { name: 'unlisted' }]);
+  assert.deepEqual(saved.containers[0].resources, container.resources);
+  editor.fl[0].imagePullSecrets = '';
+  assert.deepEqual(editor.formToData().imagePullSecrets, [{ name: 'unlisted' }]);
 });

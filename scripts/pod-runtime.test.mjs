@@ -66,8 +66,8 @@ test('reads eth0 receive and transmit counters, converts bytes to bits and forma
     assert.equal(formatPodMetric(0, 'bandwidth'), '0.00 bps');
     assert.equal(formatPodMetric([0, 1600], 'bandwidth'), '1.60 Kbps');
     assert.equal(formatPodMetric(1250000, 'bandwidth'), '1.25 Mbps');
-    assert.equal(formatPodMetric(null), '—');
-    assert.equal(formatPodMetric(NaN), '—');
+    assert.equal(formatPodMetric(null, 'bandwidth'), '-');
+    assert.equal(formatPodMetric(NaN, 'bandwidth'), '-');
 });
 
 test('reads receive and transmit packet rates on eth0 without converting packets to bits', () => {
@@ -85,6 +85,7 @@ test('shows small CPU samples in millicores and retains two decimal places', () 
     assert.equal(formatPodMetric(0.00000081, 'cpu', scale), '<0.01');
     assert.equal(formatPodMetric(0, 'cpu', scale), '0.00');
     assert.equal(formatPodMetric(156.7, 'memory'), '156.70');
+    assert.equal(formatPodMetric([1, null], 'memory'), '-');
 });
 
 test('uses packets per minute for low packet rates and keeps packets per second for busier charts', () => {

@@ -13,16 +13,16 @@
             <dl class="runtime-summary">
                 <div>
                     <dt>就绪副本</dt>
-                    <dd class="replica-count">{{ podsReady ? runtime.ready : '—' }} <span>/ {{ runtime.desired ?? '—' }}</span></dd>
+                    <dd class="replica-count">{{ podsReady ? runtime.ready : '-' }} <span>/ {{ runtime.desired ?? '-' }}</span></dd>
                     <a-progress v-if="podsReady && runtime.desired > 0" :percent="Math.min(1, runtime.ready / runtime.desired)" :show-text="false" :color="runtime.pending ? 'rgb(var(--orange-6))' : 'rgb(var(--green-6))'" size="small" />
                 </div>
                 <div>
                     <dt>异常或未就绪 Pod</dt>
-                    <dd class="replica-count" :class="{ 'has-issues': podsReady && runtime.affected }">{{ podsReady ? runtime.affected : '—' }}</dd>
+                    <dd class="replica-count" :class="{ 'has-issues': podsReady && runtime.affected }">{{ podsReady ? runtime.affected : '-' }}</dd>
                 </div>
                 <div class="runtime-reason">
                     <dt>最近异常原因</dt>
-                    <dd>{{ podsReady ? (runtime.latest?.reason || '暂无异常') : '—' }}</dd>
+                    <dd>{{ podsReady ? (runtime.latest?.reason || '暂无异常') : '-' }}</dd>
                     <span v-if="podsReady && runtime.latest" class="pod-identity">{{ runtime.latest.name }}</span>
                 </div>
             </dl>
