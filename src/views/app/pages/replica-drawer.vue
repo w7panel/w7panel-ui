@@ -1,12 +1,12 @@
 <template>
-    <a-drawer visible width="min(800px, 96vw)" :title="app.metadata.name + ' · 实例副本数'"
+    <a-drawer visible width="min(800px, 96vw)" :title="app.metadata.name + ' · 副本数量'"
         :mask-closable="false" :closable="!saving" :esc-to-close="!saving" :cancel-button-props="{disabled: saving}"
         :ok-button-props="{disabled: loading}" :on-before-ok="submitReplicas" @cancel="$emit('close')">
         <a-alert v-if="warning" type="warning" class="mb-20">{{ warning }}</a-alert>
         <a-spin v-if="loading" />
         <a-form v-else :model="form" :disabled="saving" auto-label-width>
-            <a-form-item label="当前实例数量">{{app.spec.replicas}}</a-form-item>
-            <a-form-item label="实例数量">
+            <a-form-item label="当前副本数量">{{app.spec.replicas}}</a-form-item>
+            <a-form-item label="副本数量">
                 <div style="width:100%;">
                     <div class="df ai-c">
                         <a-radio-group v-model="form.isAuto">
@@ -15,8 +15,8 @@
                         </a-radio-group>
                     </div>
                     <div class="c-99">
-                        <span v-if="form.isAuto">满足任一设定条件，则自动调节实例（pod）数目</span>
-                        <span v-else>直接设定实例数量</span>
+                        <span v-if="form.isAuto">满足任一设定条件，则自动调节副本数量</span>
+                        <span v-else>直接设定副本数量</span>
                     </div>
                     <div v-if="form.isAuto" class="mt-20 padding-20" style="background:var(--color-neutral-1);">
                         <div v-if="otherMetrics.length" class="mb-10 c-99">保存时将保留其他 {{ otherMetrics.length }} 项触发策略。</div>
@@ -45,7 +45,7 @@
                             </div>
                         </div>
                         <div class="mt-20 df">
-                            <span>实例范围</span>
+                            <span>数量范围</span>
                             <div class="df ml-10">
                                 <a-input v-model="form.min" type="number" style="width:150px;" />
                                 <span style="margin:0 10px;">~</span>
@@ -54,9 +54,9 @@
                         </div>
                     </div>
                     <template v-else>
-                        <a-input-number v-model="form.replicas" :min="0" :precision="0" placeholder="请输入实例数量" mode="button" class="mt-20" style="width:200px;" />
+                        <a-input-number v-model="form.replicas" :min="0" :precision="0" placeholder="请输入副本数量" mode="button" class="mt-20" style="width:200px;" />
                         <div v-if="getSchedulingGroup(app, app.metadata.namespace)" class="mt-10 c-99">
-                            提交当前实例数量可取消排队中的扩容。
+                            提交当前副本数量可取消排队中的扩容。
                         </div>
                     </template>
                 </div>
@@ -112,7 +112,7 @@ export default {
             });
         } catch (error) {
             if (error.response?.status !== 404) {
-                this.warning = '未能读取自动调节策略，手动设置的实例数量可能会被自动调节覆盖。';
+                this.warning = '未能读取自动调节策略，手动设置的副本数量可能会被自动调节覆盖。';
             }
         } finally {
             this.loading = false;
@@ -134,7 +134,7 @@ export default {
                         noAlert: true, data: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid: this.hpa.uid } },
                     });
                 } catch (error) {
-                    if (error.response?.status !== 404) return '副本数量已提交，但自动调节策略未删除，实例数量可能发生变化。';
+                    if (error.response?.status !== 404) return '副本数量已提交，但自动调节策略未删除，可能覆盖本次设置。';
                 }
             }
         },
@@ -172,7 +172,7 @@ export default {
                 return true;
             } catch (error) {
                 this.$message.error(error.response?.status === 409 ? '配置已变化，请刷新后重试'
-                    : error.response?.data?.message || error.message || '修改副本数失败');
+                    : error.response?.data?.message || error.message || '修改副本数量失败');
                 return false;
             } finally {
                 this.saving = false;

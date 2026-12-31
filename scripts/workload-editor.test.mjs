@@ -170,7 +170,7 @@ function loadComponent(file, imports = {}) {
     new Function('require', 'exports', code)(name => name === 'vue' ? Vue : imports[name] || {}, exports);
     if (!descriptor.scriptSetup) {
         const template = compileTemplate({ source: descriptor.template.content, filename: file, id: file,
-            compilerOptions: { mode: 'function' } });
+            transformAssetUrls: false, compilerOptions: { mode: 'function' } });
         assert.deepEqual(template.errors, []);
         exports.default.render = new Function('Vue', template.code)(Vue);
     }
@@ -194,6 +194,78 @@ const renderer = Vue.createRenderer({
 const textOf = el => el.text + el.children.map(textOf).join('');
 const nodes = el => [el, ...el.children.flatMap(nodes)];
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function mountWorkloadDrawer(t, component, props) {
+    const root = node();
+    const app = renderer.createApp(component, props);
+    app.config.globalProperties.$route = { params: { kind: 'deployments', id: 'web' } };
+    app.component('a-drawer', (attrs, { slots }) => Vue.h('div', attrs, [
+        ...slots.default(), Vue.h('footer', { tag: 'footer' }, slots.footer?.()),
+    ]));
+    for (const tag of ['a-button', 'a-space', 'a-form', 'a-form-item', 'a-radio', 'a-radio-group', 'a-input-number',
+        'a-input', 'a-select', 'a-option', 'icon-close', 'a-alert', 'a-spin']) {
+        app.component(tag, (attrs, { slots }) => Vue.h('div', { ...attrs, tag }, slots.default?.()));
+    }
+    app.mount(root);
+    t.after(() => app.unmount());
+    return { root, find: tag => nodes(root).filter(el => el.tag === tag) };
+}
+
+test('YAML drawer footer discards cancelled edits and submits the uploaded configuration once', async t => {
+    const { EditorState } = await import('@codemirror/state');
+    const yaml = await import('js-yaml');
+    class EditorView {
+        constructor(config) { this.state = EditorState.create(config); }
+        dispatch(update) { this.state = this.state.update(update).state; }
+        destroy() {}
+    }
+    const writes = [];
+    const component = loadComponent('views/app/pages/detail-yaml.vue', {
+        '@/utils/api': { k8sproxy: { async put(path, data) { writes.push({ path, data }); return {}; } } },
+        'js-yaml': yaml, 'highlight.js': await import('highlight.js'),
+        codemirror: { ...await import('codemirror'), EditorView },
+        '@codemirror/lang-yaml': await import('@codemirror/lang-yaml'), '@codemirror/view': await import('@codemirror/view'),
+    });
+    const data = { metadata: { name: 'web', namespace: 'shop' }, spec: { replicas: 2 } };
+    const { root, find } = mountWorkloadDrawer(t, component, { data });
+    const buttons = () => nodes(find('footer')[0]).filter(el => el.tag === 'a-button');
+    const preview = () => nodes(root).find(el => el.innerHTML)?.innerHTML;
+    const original = preview();
+    assert.match(original, /web/);
+    const edit = async replicas => {
+        assert.deepEqual(buttons().map(textOf), ['编辑']);
+        await buttons()[0].onClick();
+        assert.deepEqual(buttons().map(textOf), ['取消', '确定']);
+        assert.equal(find('a-button').length, 2);
+        const file = new Blob([yaml.dump({ ...data, spec: { replicas } })]);
+        await nodes(root).find(el => el.type === 'file').onChange({ target: { files: [file] } });
+    };
+    await edit(3);
+    buttons()[0].onClick();
+    await Vue.nextTick();
+    assert.equal(preview(), original);
+    assert.deepEqual(writes, []);
+    await edit(4);
+    await buttons()[1].onClick();
+    assert.deepEqual(writes, [{ path: '/apis/apps/v1/namespaces/shop/deployments/web',
+        data: { metadata: data.metadata, spec: { replicas: 4 } } }]);
+});
+
+test('manual and automatic scaling use the same replica terminology', async t => {
+    const component = loadComponent('views/app/pages/replica-drawer.vue', {
+        '@/utils/api': { k8sproxy: { async get() { throw { response: { status: 404 } }; } } },
+        '@/utils/appgroup': { getSchedulingGroup: () => 'shop.web' },
+    });
+    const app = { metadata: { name: 'web', namespace: 'shop' }, spec: { replicas: 2 } };
+    const { root, find } = mountWorkloadDrawer(t, component, { app });
+    await flush();
+    assert.match(root.children[0].title, /副本数量/);
+    assert.deepEqual(find('a-form-item').map(el => el.label), ['当前副本数量', '副本数量']);
+    assert.match(textOf(root), /直接设定副本数量.*提交当前副本数量/);
+    find('a-radio-group')[0]['onUpdate:modelValue'](true);
+    await Vue.nextTick();
+    assert.match(textOf(root), /自动调节副本数量.*数量范围/);
+});
 
 function mountResourceControls(t, component, props) {
     const root = node();

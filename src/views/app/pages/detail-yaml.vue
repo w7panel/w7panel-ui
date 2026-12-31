@@ -1,35 +1,31 @@
 <template>
-    <div style="padding:10px 20px;">
-        <div class="df ai-c jc-b">
-            <div class="df ai-c">
-                <a-button v-if="!showEditYaml" type="primary" size="small" @click="initEditor();">编辑YAML</a-button>
-                <a-button v-else size="small" type="outline" @click="setYaml()">取消</a-button>
-
-                <a-button v-if="showEditYaml" type="primary" size="small" class="ml-20" @click="submit()">提交</a-button>
-            </div>
-            <div v-if="showEditYaml" class="upfile df ai-c jc-c c-blue">
-                <input type="file" class="fileinput" @change="upfile" />
-                <img src="@/assets/image/upload.png" class="icon" alt="" />
-                <span>上传配置文件</span>
-            </div>
+    <a-drawer visible width="min(800px, 96vw)" title="YAML详情" @cancel="$emit('close')">
+        <div v-if="showEditYaml" ref="editorHost" class="yaml-editor"></div>
+        <div v-else class="yaml-preview">
+            <div class="hljs df" v-html="yamlDom"></div>
         </div>
-        <div class="mt-10">
-            <div v-show="!showEditYaml" class="yamldom hljs df" v-html="yamlDom"></div>
-            <div v-show="showEditYaml">
-                <div id="editor_textarea" style="background:#fff;"></div>
-                <div class="mt-20">
-                    <a-button type="primary" @click="submit()">提交</a-button>
-                </div>
+        <template #footer>
+            <a-button v-if="!showEditYaml" type="primary" @click="initEditor">编辑</a-button>
+            <div v-else class="df ai-c jc-b">
+                <label class="upfile df ai-c jc-c c-blue">
+                    <input type="file" class="fileinput" @change="upfile" />
+                    <img src="@/assets/image/upload.png" class="icon" alt="" />
+                    <span>上传配置文件</span>
+                </label>
+                <a-space :size="12">
+                    <a-button @click="setYaml">取消</a-button>
+                    <a-button type="primary" @click="submit">确定</a-button>
+                </a-space>
             </div>
-        </div>
-    </div>
+        </template>
+    </a-drawer>
 </template>
 
 <script>
+import { markRaw } from 'vue';
 import { k8sproxy } from '@/utils/api';
 import hljs from 'highlight.js'
 import jsyaml from "js-yaml"
-import axios from "axios"
 
 import {basicSetup, EditorView} from "codemirror"
 import { yaml } from "@codemirror/lang-yaml";
@@ -39,25 +35,27 @@ import { useNamespaceStore } from '@/store'
 
 export default {
     props: ['data'],
+    emits: ['close', 'refresh'],
     data(){
         return {
-            // data: {},
             showEditYaml: false,
             yaml: '',
-            editYaml: '',
             editor: null,
             yamlDom: '',
             namespaceActive: 'default',
         }
     },
     watch:{
-        data(v,ov){
+        data(){
             this.setYaml();
         },
     },
     created(){
         this.namespaceActive = this.data?.metadata?.namespace || useNamespaceStore().namespace;
         this.setYaml();
+    },
+    beforeUnmount(){
+        this.editor?.destroy();
     },
     methods:{
         submit(){
@@ -76,39 +74,19 @@ export default {
                 },1000);
             })
         },
-        initEditor(){
+        async initEditor(){
             this.showEditYaml = true;
-            this.editYaml = this.yaml;
-            this.$nextTick(()=>{
-                if(!this.editor){
-                    document.getElementById("editor_textarea").innerHTML = "";
-                    this.editor = new EditorView({
-                        doc: "",
-                        extensions: [
-                            basicSetup,
-                            yaml(),
-                            this.createTabKeymap(),
-                        ],
-                        parent: document.getElementById("editor_textarea"),
-                    });
-    
-                    var observe=new MutationObserver(()=>{
-                        let txt = this.editor.state.doc.toString();
-                        if(txt==this.editYaml){return}
-                        this.editYaml = txt;
-                    });
-                    observe.observe(document.getElementById("editor_textarea"),{childList:true, characterData:true, subtree:true});
-                }
-
-                if(this.editYaml){
-                    let txt = this.editor.state.doc.toString();
-                    this.editor.dispatch({
-                        changes: {from: 0, to:txt?.length||0, insert:this.editYaml}
-                    });
-                }
-            })
+            await this.$nextTick();
+            if(!this.$refs.editorHost){return;}
+            this.editor = markRaw(new EditorView({
+                doc: this.yaml,
+                extensions: [basicSetup, yaml(), this.createTabKeymap()],
+                parent: this.$refs.editorHost,
+            }));
         },
         setYaml(){
+            this.editor?.destroy();
+            this.editor = null;
             this.showEditYaml = false;
             if(!this.data){return}
             let data = JSON.parse(JSON.stringify(this.data));
@@ -121,17 +99,13 @@ export default {
             this.yamlDom = `<div class="gutters">${len}</div><pre class='pre fc'><code class='language-yaml'>${this.yamlDom}</code></pre>`;
         },
         // 上传配置文件
-        upfile(file){
-            var file = file.target.files[0];
-            const reader = new FileReader();
-            reader.onload = ()=>{
-                this.editYaml = reader.result;
-                let txt = this.editor.state.doc.toString();
-                this.editor.dispatch({
-                    changes: {from:0, to:txt.length, insert:reader.result}
-                });
-            };
-            reader.readAsText(file);
+        async upfile(event){
+            const file = event.target.files[0];
+            const editor = this.editor;
+            if(!file || !editor){return;}
+            const text = await file.text();
+            if(editor !== this.editor){return;}
+            editor.dispatch({ changes: {from: 0, to: editor.state.doc.length, insert: text} });
         },
         // 定义Tab键扩展
         createTabKeymap(){
@@ -254,25 +228,19 @@ export default {
 .upfile .fileinput{width:100%; min-width:100px; position:absolute; z-index:9; left:0; right:0; top:0; bottom:0; opacity:0; cursor:pointer;}
 .upfile .fileinput::file-selector-button{display:none;}
 .upfile .icon{width:16px; height:16px; margin-right:6px; border-radius:0;}
-</style>
-
-<style>
-
-.yamldom{line-height:24px; overflow-x:auto; border:1px solid #ddd;}
-.yamldom .gutters{
+.yaml-editor, .yaml-editor :deep(.cm-editor){height:100%;}
+.yaml-preview{height:100%; overflow:auto;}
+.yaml-preview .hljs{width:max-content; min-width:100%; min-height:100%; line-height:24px;}
+.yaml-preview :deep(.gutters){
     position:sticky;
     left:0;
     font-size:12px;
     line-height:24px;
     border-right: 1px solid #ddd;
-    padding:0 10px 0 10px;
+    padding:0 10px;
     margin-right:10px;
     text-align:right;
-
-    /* background-color:#f5f5f5;
-    color:#6c6c6c; */
-    background-color:#282c34;
-    color:#abb2bf;
+    background:inherit;
 }
-.yamldom pre{margin:0;}
+.yaml-preview :deep(pre){margin:0;}
 </style>

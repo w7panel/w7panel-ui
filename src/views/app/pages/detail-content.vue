@@ -31,7 +31,7 @@
                         </span>
                     </div>
                 </a-form-item>
-                <a-form-item v-if="$route.params.kind!='daemonsets'" label="实例副本数">
+                <a-form-item v-if="$route.params.kind!='daemonsets'" label="副本数量">
                     <span>{{ form.replicas }}</span>
                     <span v-if="canEdit" class="c-blue cursor ml-10" @click="editReplicas=data">修改</span>
                 </a-form-item>

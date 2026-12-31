@@ -8,10 +8,7 @@
                 </a-space>
             </template>
         </detail-content>
-        <a-drawer :width="800" :visible="showYAML" @cancel="showYAML=false" unmountOnClose :footer="false">
-            <template #title>YAML详情</template>
-            <detail-yaml v-if="debug" :data="data" @refresh="$emit('refresh')" />
-        </a-drawer>
+        <detail-yaml v-if="debug && showYAML" :data="data" @close="showYAML=false" @refresh="$emit('refresh')" />
     </div>
 </template>
 
