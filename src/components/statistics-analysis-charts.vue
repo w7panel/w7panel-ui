@@ -4,7 +4,7 @@
       <a-tabs v-if="showTabs" :active-key="modelValue" hide-content class="statistics-analysis-tabs" @change="changeGroup">
         <a-tab-pane v-for="group in groups" :key="group.key" :title="group.title" />
       </a-tabs>
-      <a-radio-group v-else-if="selectorStyle === 'buttons'" :model-value="modelValue" type="button" @change="changeGroup">
+      <a-radio-group v-else-if="selectorStyle === 'buttons'" :model-value="modelValue" type="button" aria-label="选择指标" @change="changeGroup">
         <a-radio v-for="group in groups" :key="group.key" :value="group.key">{{ group.title }}</a-radio>
       </a-radio-group>
       <slot name="toolbar" :group="activeGroup" />
@@ -15,6 +15,7 @@
         <slot name="chart" :chart="chart" :group="activeGroup">
           <monitor-stat-chart
             :title="showChartTitle ? chart.title : ''"
+            :show-header="showChartTitle || (step ?? chart.fixedStep) == null || (pickerValue || chart.timeRange)?.length !== 2"
             :step-options="chart.stepOptions || stepOptions"
             :retention-seconds="chart.retentionSeconds || retentionSeconds"
             :allow-partial-range="allowPartialRange"
@@ -80,7 +81,8 @@ export default {
 <style scoped>
 .statistics-analysis-charts{width:100%;min-width:0;}
 .statistics-analysis-toolbar{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;min-width:0;}
-.statistics-analysis-toolbar-buttons{justify-content:flex-start;}
+.statistics-analysis-toolbar-buttons{align-items:center;flex-wrap:wrap;}
+.statistics-analysis-toolbar-buttons .arco-radio-group{flex-wrap:wrap;}
 .statistics-analysis-tabs{flex:1;min-width:0;}
 .statistics-analysis-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:20px;margin-top:20px;}
 .statistics-analysis-grid-1{grid-template-columns:minmax(0,1fr);}

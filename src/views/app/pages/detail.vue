@@ -1,6 +1,6 @@
 <template>
     <div>
-        <detail-content :data="data" :group="groupIdentity?.resource" :can-edit="canEdit" @refresh="$emit('refresh')">
+        <detail-content :data="data" :group-identity="groupIdentity" :can-edit="canEdit" @refresh="$emit('refresh')">
             <template #actions>
                 <a-space v-if="canEdit || debug" :size="12" class="mb-20">
                     <a-button v-if="canEdit" type="primary" @click="$emit('editApp')"><template #icon><icon-edit /></template>修改</a-button>

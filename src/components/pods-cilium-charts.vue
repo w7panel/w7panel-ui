@@ -1,30 +1,27 @@
 <template>
-    <div class="pod-metrics" :class="{ 'pod-metrics--overview': mode === 'overview' }">
-        <div class="pod-metrics-toolbar">
-            <a-radio-group v-if="mode === 'diagnostics'" v-model="activeType" type="button" aria-label="选择指标">
-                <a-radio v-for="metric in diagnosticKeys" :key="metric" :value="metric">{{ definitions[metric].title }}</a-radio>
-            </a-radio-group>
-            <h2 v-else class="pod-metrics-title">Pod 监控</h2>
+    <statistics-analysis-charts
+        v-model="activeType"
+        :groups="metricGroups"
+        :show-tabs="false"
+        selector-style="buttons"
+        :picker-value="timeRange"
+        :step="step"
+        :step-options="stepOptions"
+        :retention-seconds="METRIC_RETENTION_SECONDS"
+        allow-partial-range
+    >
+        <template #toolbar>
             <div class="pod-metrics-controls">
                 <a-range-picker v-model:model-value="timeRange" show-time :allow-clear="false"
                     :disabled-date="disabledMetricDate" :shortcuts="metricShortcuts" shortcuts-position="right" />
                 <a-select v-model="step" aria-label="采样步长" :options="stepOptions" style="width:120px" />
             </div>
-        </div>
-        <statistics-analysis-charts
-            :model-value="mode"
-            :groups="metricGroups"
-            :show-tabs="false"
-            :picker-value="timeRange"
-            :step="step"
-            :retention-seconds="METRIC_RETENTION_SECONDS"
-            allow-partial-range
-        />
-    </div>
+        </template>
+    </statistics-analysis-charts>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import CryptoJS from 'crypto-js';
 import dayjs from 'dayjs';
 import { panelApi } from '@/utils/api';
@@ -54,10 +51,12 @@ const definitions = {
     tcp: { title: 'TCP 标志事件', unit: '次/s', metric: 'hubble_tcp_flags_total' },
     http: { title: 'HTTP 请求', unit: '次/s', metric: 'hubble_http_requests_total' },
 };
-const diagnosticKeys = ['flow', 'drop', 'dns', 'tcp', 'http'];
-const activeType = ref('flow');
+const chartKeys = computed(() => props.mode === 'diagnostics'
+    ? ['flow', 'drop', 'dns', 'tcp', 'http']
+    : ['cpu', 'memory', 'bandwidth', 'packets']);
+const activeType = ref();
+watch(chartKeys, keys => { activeType.value = keys[0]; }, { immediate: true });
 const multiplePods = computed(() => props.list.length > 1);
-const chartKeys = computed(() => props.mode === 'overview' ? ['cpu', 'memory', 'bandwidth', 'packets'] : [activeType.value]);
 const timeRange = ref([dayjs().subtract(1, 'hour').toDate(), dayjs().toDate()]);
 const preferredStep = ref(null);
 const stepOptions = computed(() => props.mode === 'diagnostics' ? METRIC_30S_STEPS : METRIC_60S_STEPS);
@@ -70,34 +69,36 @@ const metricShortcuts = [5, 30, 60, 180, 720, 1440]
         label: minutes < 60 ? `${minutes}分钟` : minutes < 1440 ? `${minutes / 60}小时` : '1天',
         value: () => [dayjs().subtract(minutes, 'minute').toDate(), dayjs().toDate()],
     }));
-const states = ref({});
-const metricGroups = computed(() => [{
-    key: props.mode,
-    charts: chartKeys.value.map(key => {
-        const { scale, unit = definitions[key].unit } = podMetricDisplay(key, states.value[key]?.series);
-        const formatter = value => formatPodMetric(value, key, scale);
-        return {
-            key,
-            ...definitions[key],
-            ...states.value[key],
-            unit,
-            option: {
-                xAxis: { splitNumber: 4, axisLabel: { hideOverlap: true } },
-                yAxis: { axisLabel: { formatter } },
-                tooltip: {
-                    valueFormatter: value => {
-                        const formatted = formatter(value);
-                        return key === 'bandwidth' || formatted === '—' ? formatted : formatted + ' ' + unit;
-                    },
+const chartState = ref({});
+const activeChart = computed(() => {
+    const key = activeType.value;
+    const definition = definitions[key];
+    const { scale, unit = definition.unit } = podMetricDisplay(key, chartState.value.series);
+    const formatter = value => formatPodMetric(value, key, scale);
+    return {
+        key,
+        ...chartState.value,
+        unit,
+        option: {
+            xAxis: { splitNumber: 4, axisLabel: { hideOverlap: true } },
+            yAxis: { axisLabel: { formatter } },
+            tooltip: {
+                valueFormatter: value => {
+                    const formatted = formatter(value);
+                    return key === 'bandwidth' || formatted === '-' ? formatted : formatted + ' ' + unit;
                 },
-                legend: { show: multiplePods.value || props.mode !== 'overview' || Boolean(definitions[key].counter) },
             },
-            stepOptions: stepOptions.value,
-            emptyText: states.value[key]?.error ? '无法读取指标，请调整时间范围后重试。'
-                : definitions[key].emptyText || (definitions[key].metric ? '暂无观测数据' : '当前时间范围暂无指标数据'),
-        };
-    }),
-}]);
+            legend: { show: multiplePods.value || props.mode !== 'overview' || Boolean(definition.counter) },
+        },
+        emptyText: chartState.value.error ? '无法读取指标，请调整时间范围后重试。'
+            : definition.emptyText || (definition.metric ? '暂无观测数据' : '当前时间范围暂无指标数据'),
+    };
+});
+const metricGroups = computed(() => chartKeys.value.map(key => ({
+    key,
+    title: definitions[key].title,
+    charts: key === activeType.value ? [activeChart.value] : [],
+})));
 const userInfo = getUserInfo() || {};
 const isCkm = userInfo['w7.cc/is-ckm-req'] === 'true' || userInfo['w7.cc/is-cvm-req'] === 'true';
 
@@ -162,46 +163,33 @@ function disabledMetricDate(current) {
     return dayjs(current).isAfter(now, 'day') || dayjs(current).isBefore(now.subtract(METRIC_RETENTION_SECONDS, 'second'), 'day');
 }
 
-let pending;
-watch([chartKeys, timeRange, step, podContext], async ([keys, selectedRange, interval, context]) => {
-    pending?.abort();
-    const controller = new AbortController();
-    pending = controller;
+watch([activeType, timeRange, step, podContext], async ([key, selectedRange, interval, context], _, onCleanup) => {
     const range = selectedRange?.length === 2
         ? clipMetricQueryRange(dayjs(selectedRange[0]).unix(), dayjs(selectedRange[1]).unix()) : null;
     const canQuery = Boolean(range && context.names.size);
-    states.value = Object.fromEntries(keys.map(key => [key, { loading: canQuery }]));
+    chartState.value = { loading: canQuery };
     if (!canQuery) return;
 
-    await Promise.all(keys.map(async key => {
-        try {
-            const { data } = await panelApi.get('/metrics/query-range', {
-                params: { ...range, step: interval, query: getQuery(key, context), local: 1 },
-                signal: controller.signal,
-                noAlert: true,
-            });
-            if (controller.signal.aborted) return;
-            const rows = data?.data?.result || data?.result;
-            if (!Array.isArray(rows)) throw new Error('指标查询结果不可用');
-            states.value[key] = { series: chartSeries(key, rows, context.names) };
-        } catch {
-            if (!controller.signal.aborted) states.value[key] = { error: true };
-        }
-    }));
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    try {
+        const { data } = await panelApi.get('/metrics/query-range', {
+            params: { ...range, step: interval, query: getQuery(key, context), local: 1 },
+            signal: controller.signal,
+            noAlert: true,
+        });
+        if (controller.signal.aborted) return;
+        const rows = data?.data?.result || data?.result;
+        if (!Array.isArray(rows)) throw new Error('指标查询结果不可用');
+        chartState.value = { series: chartSeries(key, rows, context.names) };
+    } catch {
+        if (!controller.signal.aborted) chartState.value = { error: true };
+    }
 }, { immediate: true });
-onBeforeUnmount(() => pending?.abort());
 </script>
 
 <style scoped>
-.pod-metrics{min-width:0;}
-.pod-metrics-toolbar,.pod-metrics-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
-.pod-metrics-toolbar{justify-content:space-between;}
-.pod-metrics-title{margin:0;font-size:16px;font-weight:600;}
-.pod-metrics-controls{max-width:100%;margin-inline-start:auto;justify-content:flex-end;}
+.pod-metrics-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;max-width:100%;margin-inline-start:auto;justify-content:flex-end;}
 .pod-metrics-controls :deep(.arco-picker){max-width:100%;}
-.pod-metrics-toolbar :deep(.arco-radio-group){flex-wrap:wrap;}
-.pod-metrics--overview{container-type:inline-size;}
-.pod-metrics--overview :deep(.statistics-analysis-chart),.pod-metrics--overview :deep(.monitor-stat-chart){min-height:300px;}
-@container (min-width:840px){.pod-metrics--overview :deep(.statistics-analysis-grid){grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}}
-@media(max-width:640px){.pod-metrics-controls :deep(.arco-picker){width:100%;}.pod-metrics-toolbar{align-items:flex-start;}}
+@media(max-width:640px){.pod-metrics-controls :deep(.arco-picker){width:100%;}}
 </style>

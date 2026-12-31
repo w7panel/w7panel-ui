@@ -1,14 +1,12 @@
 <template>
-    <div class="runtime-page">
+    <div class="runtime-page" :class="{ 'runtime-page--embedded': embedded }">
         <section class="runtime-overview" aria-label="运行概览">
             <div class="runtime-heading">
                 <div>
                     <h2>运行概览</h2>
                     <a-tag :color="health.color">{{ health.label }}</a-tag>
                 </div>
-                <a-space wrap>
-                    <a-button :loading="podsLoading" @click="refresh"><template #icon><icon-refresh /></template>刷新</a-button>
-                </a-space>
+                <a-button :loading="podsLoading" @click="refresh"><template #icon><icon-refresh /></template>刷新</a-button>
             </div>
             <dl class="runtime-summary">
                 <div>
@@ -31,14 +29,12 @@
         <a-alert v-if="podsError" type="warning">{{ podsError }}</a-alert>
 
         <section v-if="podsReady && podNames.length" class="runtime-monitor" aria-label="Pod 监控">
+            <h2>Pod 监控</h2>
             <pods-cilium-charts v-if="monitorState === 'available'" :list="podNames" :namespace="namespace" />
-            <template v-else>
-                <h2>Pod 监控</h2>
-                <a-alert :type="monitorState === 'error' ? 'warning' : 'info'">
-                    {{ monitorMessage }}
-                    <router-link v-if="monitorState === 'unavailable'" :to="installMonitorRoute">安装监控</router-link>
-                </a-alert>
-            </template>
+            <a-alert v-else :type="monitorState === 'error' ? 'warning' : 'info'">
+                {{ monitorMessage }}
+                <router-link v-if="monitorState === 'unavailable'" :to="installMonitorRoute">安装监控</router-link>
+            </a-alert>
         </section>
     </div>
 </template>
@@ -52,7 +48,7 @@ import { workloadRuntime } from '@/utils/pod-runtime.mjs';
 import PodsCiliumCharts from '@/components/pods-cilium-charts.vue';
 
 defineOptions({ inheritAttrs: false });
-const props = defineProps({ data: Object });
+const props = defineProps({ data: Object, embedded: Boolean });
 const namespaceStore = useNamespaceStore();
 const namespace = computed(() => props.data?.metadata?.namespace || namespaceStore.namespace || 'default');
 const podScope = computed(() => [namespace.value, props.data?.metadata?.uid, props.data?.spec?.selector]);
@@ -149,26 +145,25 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.runtime-page{flex:1;min-width:0;min-height:0;overflow:auto;padding:20px;display:grid;gap:16px;align-content:start;}
-.runtime-overview,.runtime-monitor{min-width:0;padding:18px;background:var(--color-bg-2);border:1px solid var(--color-border-2);border-radius:8px;}
+.runtime-page{padding:20px;display:grid;grid-template-columns:minmax(0,1fr);gap:32px;}
 .runtime-heading,.runtime-heading>div:first-child{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
 .runtime-heading{justify-content:space-between;}
 .runtime-page h2{margin:0;font-size:16px;font-weight:600;}
-.runtime-summary{margin:16px 0 0;display:grid;grid-template-columns:1fr 1fr 1.5fr;background:var(--color-fill-1);border:1px solid var(--color-border-2);border-radius:6px;}
+.runtime-summary{margin:16px 0 0;display:grid;grid-template-columns:1fr 1fr 1.5fr;background:var(--color-fill-1);border-radius:6px;}
 .runtime-summary>div{min-width:0;padding:14px 16px;}
 .runtime-summary>div+div{border-left:1px solid var(--color-border-2);}
 .runtime-summary dt{color:var(--color-text-2);}
-.runtime-summary dd{margin:6px 0;line-height:1.35;}
+.runtime-summary dd{margin:6px 0;line-height:1.35;overflow-wrap:anywhere;}
 .replica-count{font-size:28px;font-weight:650;font-variant-numeric:tabular-nums;}
 .replica-count span{font-size:18px;color:var(--color-text-3);}
 .has-issues{color:rgb(var(--orange-7));}
 .pod-identity{font-family:ui-monospace,monospace;overflow-wrap:anywhere;}
-.runtime-monitor h2{margin-bottom:12px;}
+.runtime-monitor h2{margin-bottom:16px;}
 @media(max-width:640px){
-    .runtime-page{padding:10px;gap:10px;}
-    .runtime-overview,.runtime-monitor{padding:12px;}
+    .runtime-page{padding:12px;gap:24px;}
     .runtime-summary{grid-template-columns:1fr 1fr;}
     .runtime-summary>div{padding:10px;}
     .runtime-summary .runtime-reason{grid-column:1/-1;border-left:0;border-top:1px solid var(--color-border-2);}
 }
+.runtime-page--embedded{padding:0;}
 </style>

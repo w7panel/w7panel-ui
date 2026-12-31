@@ -1,6 +1,6 @@
 <template>
     <div>
-        <div class="padding-20">
+        <div :class="{ 'padding-20': !embedded }">
             <!-- <route-breadcrumb :data="{id:title}" /> -->
             <div class="bg-white">
                 <table class="com-table"><tbody>
@@ -105,7 +105,8 @@ import diffTxt from '@/components/diff-txt.vue';
 import { getUserInfo } from '@/utils/auth';
 
 export default {
-    props: ['data','title'],
+    props: { data: Object, title: String, embedded: Boolean },
+    emits: ['refresh'],
     data(){
         return {
             namespaceActive: '',
@@ -155,6 +156,7 @@ export default {
             }).then(res=>{
                 this.$message.success('操作成功');
                 this.getList();
+                this.$emit('refresh');
             })
         },
         getList(){

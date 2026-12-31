@@ -50,7 +50,7 @@
     <pod-resource-modal v-if="editPod && canEdit && group" :app="editPod" :group="group"
         @close="editPod=null" @saved="$emit('refresh')" />
 
-    <detail-env :data="data" :group="group" :can-edit="canEdit" class="detail-section">
+    <detail-env :data="data" :group-identity="groupIdentity" :can-edit="canEdit" class="detail-section" @refresh="$emit('refresh')">
         <a-form :model="form" label-suffix="" auto-label-width label-align="left" class="detail-resources">
             <div class="form-title">数据卷（Volumes）</div>
             <app-form-volumes :data="data" :readonly="true"></app-form-volumes>
@@ -379,7 +379,7 @@ import CryptoJS  from 'crypto-js';
 import appFormVolumes from '@/components/app-form-volumes.vue';
 
 export default {
-    props: ['data', 'canEdit', 'group'],
+    props: ['data', 'canEdit', 'groupIdentity'],
     emits: ['refresh'],
     data(){
         return {
@@ -430,6 +430,9 @@ export default {
         }
     },
     computed:{
+        group(){
+            return this.groupIdentity?.resource;
+        },
         scheduling(){
             return schedulingSummary(this.data?.spec?.template?.spec);
         },
@@ -587,7 +590,7 @@ export default {
             });
         },
         getPodList(){
-            if(!Object.keys(this.data)?.length){return}
+            if(!this.form.headless){return}
             let selector = this.data?.spec?.selector?.matchLabels || {};
             let label = Object.keys(selector).map(key=>`${key}=${selector[key]}`).join(',');
             k8sproxy.get("/api/v1/namespaces/"+ this.namespaceActive +"/pods",{

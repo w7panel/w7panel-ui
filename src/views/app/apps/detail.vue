@@ -101,18 +101,6 @@
                                     <template #icon><icon-cloud /></template>
                                     域名管理
                                 </a-menu-item>
-                                <a-menu-item key="app-detail-job" class="app-detail-native-menu-item">
-                                    <template #icon><icon-code-square /></template>
-                                    执行脚本
-                                </a-menu-item>
-                                <a-menu-item key="app-detail-version" class="app-detail-native-menu-item">
-                                    <template #icon><icon-select-all /></template>
-                                    历史版本
-                                </a-menu-item>
-                                <a-menu-item key="app-detail-moniter" class="app-detail-native-menu-item">
-                                    <template #icon><icon-bar-chart /></template>
-                                    运行状态
-                                </a-menu-item>
                             </template>
                             <a-menu-item v-if="webshell" key="app-detail-pod-webshell" class="app-detail-native-menu-item">
                                 <template #icon><icon-code-square /></template>

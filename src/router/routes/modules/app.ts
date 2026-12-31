@@ -318,8 +318,8 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                         name: 'app-detail-moniter',
                         component: () => import('@/views/app/pages/moniter.vue'),
                         meta: {
-                            locale: '监控',
-                            routekey: 'app-detail-moniter',
+                            locale: '运行状态',
+                            routekey: 'app-detail-detail',
                             hideInMenu: true,
                             requiresAuth: true,
                             roles: ['*'],
@@ -414,7 +414,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                         component: () => import('@/views/app/pages/version.vue'),
                         meta: {
                             locale: '历史版本',
-                            routekey: 'app-detail-version',
+                            routekey: 'app-detail-detail',
                             hideInMenu: true,
                             requiresAuth: true,
                             roles: ['*'],
@@ -450,7 +450,7 @@ const DASHBOARD: AppRouteRecordRaw[] = [
                         component: () => import('@/views/app/pages/job.vue'),
                         meta: {
                             locale: '执行脚本',
-                            routekey:'app-detail-job',
+                            routekey: 'app-detail-detail',
                             hideInMenu: true,
                             requiresAuth: true,
                             roles: ['*'],

@@ -2133,6 +2133,63 @@ test('overview rounds usage and limits to two decimals after unit conversion wit
     assert.equal(ctx.displayQuota('cpu', quantity('1m')), '0 核');
 });
 
+const layerKey = 'sysbox/rootfs-rw-layer';
+const diskSizeKey = 'sysrunc.io/rootfs-disk-size';
+
+function rootfsLayers(...volumes) {
+    return JSON.stringify(volumes.map((volumeName, i) => ({name:['api','proxy'][i], volumeName, path:volumeName + '/system'})));
+}
+
+function diskRow(name, {claim, size} = {}) {
+    const {app, group} = fixture();
+    app.metadata.name = name;
+    const {metadata, spec} = app.spec.template;
+    if (size) metadata.annotations[diskSizeKey] = size;
+    if (claim) {
+        metadata.annotations[layerKey] = rootfsLayers('system-rootfs');
+        spec.volumes = [{name:'system-rootfs',persistentVolumeClaim:{claimName:claim}}];
+    }
+    return workloadRow(collectResources([app], group, [], 'team')[0], app, group);
+}
+
+test('overview ignores ordinary volumes and Helm PVCs without a matching rootfs layer', async () => {
+    const key = 'rootfs-disk-size';
+    const {app, row} = fixture('StatefulSet');
+    app.spec.volumeClaimTemplates = [{metadata:{name:'cache'}}];
+    app.spec.template.spec.volumes = [{name:'data',persistentVolumeClaim:{claimName:'data'}}];
+    const rows = [row, {name:'data',namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}];
+    const calls = [];
+    const client = {async get(path) { calls.push(path); }};
+    for (const layers of [undefined, 'invalid', '{}', '[]', rootfsLayers('unrelated')]) {
+        app.spec.template.metadata.annotations[layerKey] = layers;
+        const totals = await loadClusterTotals(client,client,[{key,total:null}],undefined,rows);
+        assert.deepEqual(totals, {});
+    }
+    assert.deepEqual(calls, []);
+});
+
+test('overview leaves system disk capacity unknown when only size annotations exist', async () => {
+    const key = 'rootfs-disk-size';
+    const rows = [diskRow('web', {size:'2Gi'}), diskRow('api', {size:'512Mi'})];
+    const calls = [];
+    const client = {async get(path) { calls.push(path); }};
+    const totals = await loadClusterTotals(client,client,[{key,total:null}],undefined,rows);
+    assert.deepEqual(totals, {});
+    assert.deepEqual(calls, []);
+});
+
+test('overview uses rootfs PVC capacity without capping it or falling back to size annotations', async () => {
+    const key = 'rootfs-disk-size';
+    const rows = [diskRow('web', {claim:'small',size:'7Gi'}), diskRow('api', {claim:'large',size:'1Gi'})];
+    const client = {async get(path) {
+        return {data:{status:{capacity:{storage:path.endsWith('/small') ? '1Gi' : '8Gi'}}}};
+    }};
+    const load = () => loadClusterTotals(client,client,[{key,total:null}],undefined,rows);
+    assert.deepEqual(await load(), {[key]:quantity('9Gi')});
+    client.get = async () => { throw new Error('forbidden'); };
+    assert.deepEqual(await load(), {});
+});
+
 test('unlimited cards use node and PVC capacities without adding quota or changing admission', async () => {
     const group = {spec:{}};
     const calls = [];
@@ -2144,8 +2201,7 @@ test('unlimited cards use node and PVC capacities without adding quota or changi
             .map(allocatable => ({status:{allocatable}}))}};
     }};
     const panel = {async get(path) { calls.push(path); }};
-    const {app, row} = fixture();
-    app.spec.template.spec.volumes = [{persistentVolumeClaim:{claimName:'shared'}}];
+    const row = diskRow('api', {claim:'shared'});
     const summary = quotaSummary(group);
     const totals = await loadClusterTotals(panel,client,summary,new AbortController().signal,[row]);
     const cards = quotaUsage(group,summary,{cpu:'350m', memory:'1536Mi','egress-bandwidth':'5','rootfs-disk-size':'6Gi',pods:30},totals);
@@ -2160,16 +2216,17 @@ test('unlimited cards use node and PVC capacities without adding quota or changi
     assert.deepEqual(calls,[]);
 });
 
-test('overview sums PVC capacity once per namespace and name across workloads and Helm resources', async () => {
+test('overview sums only rootfs PVC capacity once per namespace and name across workloads', async () => {
     const {ctx, group, app, k8sproxy, panelApi, watchAppGroup} = await overviewFixture();
     const key = 'rootfs-disk-size';
-    const shared = {persistentVolumeClaim:{claimName:'shared'}};
-    app.spec.template.spec.volumes = [shared, shared, {emptyDir:{}}, {persistentVolumeClaim:{claimName:'other'}}];
+    app.spec.template.metadata.annotations[layerKey] = rootfsLayers('root','proxy-root');
+    app.spec.template.spec.volumes = [
+        {name:'root',persistentVolumeClaim:{claimName:'shared'}},
+        {name:'proxy-root',persistentVolumeClaim:{claimName:'other'}},
+        {name:'data',persistentVolumeClaim:{claimName:'unrelated'}},
+    ];
     await ctx.load();
-    ctx.resources.push({...ctx.apps[0], name:'second'}, ...collectResources([
-        {apiVersion:'v1', kind:'PersistentVolumeClaim',metadata:{name:'shared',namespace:'worker-space'}},
-        {apiVersion:'v1', kind:'PersistentVolumeClaim',metadata:{name:'shared'}},
-    ],group,[],'team'));
+    ctx.resources.push(diskRow('web', {claim:'shared'}));
     const paths = new Map([
         ['/api/v1/namespaces/worker-space/persistentvolumeclaims/shared','1Gi'],
         ['/api/v1/namespaces/worker-space/persistentvolumeclaims/other','512Mi'],
@@ -2197,12 +2254,12 @@ test('overview sums PVC capacity once per namespace and name across workloads an
 
 test('StatefulSet retained claims use live capacity and exclude unrelated PVCs in the same namespace', async () => {
     const {app, row} = fixture('StatefulSet', 0);
-    app.spec.volumeClaimTemplates = [{metadata:{name:'data'}}];
-    app.spec.template.spec.volumes = [{persistentVolumeClaim:{claimName:'data-api-1'}}];
+    app.spec.volumeClaimTemplates = [{metadata:{name:'data'}}, {metadata:{name:'cache'}}];
+    app.spec.template.metadata.annotations[layerKey] = rootfsLayers('data');
     const calls = [];
     const client = {async get(path) {
         calls.push(path);
-        return {data:{items:['data-api-0','data-api-1','data-api-1-copy','data-other-0','unrelated'].map(name =>
+        return {data:{items:['data-api-0','data-api-1','data-api-1-copy','data-other-0','cache-api-0','unrelated'].map(name =>
             ({metadata:{name},status:{capacity:{storage:'2Gi'}}}))}};
     }};
     const key = 'rootfs-disk-size';
@@ -2215,7 +2272,7 @@ test('missing or inaccessible PVCs never produce a partial total or fall back to
     const key = 'rootfs-disk-size';
     const paths = [];
     const panel = {async get(path) { paths.push(path); }};
-    const rows = ['known','unknown'].map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    const rows = ['known','unknown'].map(claim => diskRow(claim, {claim}));
     for (const storage of [undefined, 'invalid', '0', 'denied']) {
         const client = {async get(path) {
             if (path.endsWith('/known')) return {data:{status:{capacity:{storage:'1Gi'}}}};
@@ -2233,9 +2290,8 @@ test('missing or inaccessible PVCs never produce a partial total or fall back to
 
 test('local-path uses the bound PVC capacity without querying the PV or node metrics', async () => {
     const key = 'rootfs-disk-size';
-    const {app, row} = fixture('Deployment', 1);
-    app.metadata.namespace = 'default';
-    app.spec.template.spec.volumes = [{name:'system-rootfs',persistentVolumeClaim:{claimName:'default-volume'}}];
+    const row = diskRow('api', {claim:'default-volume'});
+    row.app.metadata.namespace = 'default';
     const pvc = {
         metadata:{annotations:{'volume.kubernetes.io/storage-provisioner':'rancher.io/local-path'}},
         spec:{storageClassName:'local-path',volumeName:'pv-default',resources:{requests:{storage:'20Gi'}}},
@@ -2250,7 +2306,7 @@ test('local-path uses the bound PVC capacity without querying the PV or node met
 
 test('mixed local-path, custom and Longhorn volumes count each distinct PVC once', async () => {
     const key = 'rootfs-disk-size';
-    const rows = ['data','data','cache','remote'].map(name => ({name,namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}));
+    const rows = ['data','data','cache','remote'].map((claim, i) => diskRow('app-' + i, {claim}));
     const claims = {
         data:{spec:{storageClassName:'local-path',volumeName:'pv-data'},status:{phase:'Bound',capacity:{storage:'1Gi'}}},
         cache:{spec:{storageClassName:'custom',volumeName:'pv-cache'},status:{phase:'Bound',capacity:{storage:'512Mi'}}},
@@ -2273,7 +2329,7 @@ test('mixed local-path, custom and Longhorn volumes count each distinct PVC once
 
 test('Longhorn uses bound capacity even with a custom storage class and does not require node metrics', async () => {
     const key = 'rootfs-disk-size';
-    const rows = [{name:'data',namespace:'team',api:'v1',kind:'PersistentVolumeClaim'}];
+    const rows = [diskRow('api', {claim:'data'})];
     const pvc = {
         metadata:{annotations:{'volume.kubernetes.io/storage-provisioner':'driver.longhorn.io'}},
         spec:{storageClassName:'custom-longhorn',volumeName:'pv-data',resources:{requests:{storage:'20Gi'}}},

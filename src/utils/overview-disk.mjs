@@ -1,5 +1,13 @@
 import { quantity } from './resource-quota.mjs';
 
+function rootfsVolumeNames(template) {
+    const raw = template.metadata?.annotations?.['sysbox/rootfs-rw-layer'];
+    if (!raw) return;
+    let layers;
+    try { layers = JSON.parse(raw); } catch { return; }
+    if (Array.isArray(layers)) return new Set(layers.map(layer => layer?.volumeName).filter(Boolean));
+}
+
 // 共享 PVC 只计一次。工作负载可以跨空间，不能只按卷名去重。
 async function associatedClaims(resources, get) {
     const claims = new Map();
@@ -11,16 +19,17 @@ async function associatedClaims(resources, get) {
         else names.add(name);
     }
     for (const row of resources) {
-        if (row.api === 'v1' && row.kind === 'PersistentVolumeClaim') add(row.namespace, row.name);
         const app = row.app;
-        if (!app) continue;
+        if (!app?.spec?.template) continue;
+        const rootfs = rootfsVolumeNames(app.spec.template);
+        if (!rootfs?.size) continue;
         const namespace = app.metadata?.namespace || row.namespace;
-        for (const volume of app.spec.template.spec.volumes || []) {
-            add(namespace, volume.persistentVolumeClaim?.claimName);
+        for (const volume of app.spec.template.spec?.volumes || []) {
+            if (rootfs.has(volume.name)) add(namespace, volume.persistentVolumeClaim?.claimName);
         }
         if (row.kind === 'StatefulSet') {
             for (const claim of app.spec.volumeClaimTemplates || []) {
-                if (claim.metadata?.name) add(namespace, claim.metadata.name + '-' + row.name, true);
+                if (rootfs.has(claim.metadata?.name)) add(namespace, claim.metadata.name + '-' + row.name, true);
             }
         }
     }

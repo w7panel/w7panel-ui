@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatPodMetric, podMetricDisplay, podNetworkRateQuery, recentPodEvents, workloadRuntime } from '../src/utils/pod-runtime.mjs';
+import { readFileSync } from 'node:fs';
+import { setImmediate as flush } from 'node:timers/promises';
+import dayjs from 'dayjs';
+import ts from 'typescript';
+import * as Vue from 'vue';
+import { compileScript, parse } from 'vue/compiler-sfc';
+import * as monitor from '../src/config/monitor.ts';
+import * as runtime from '../src/utils/pod-runtime.mjs';
+
+const { formatPodMetric, podMetricDisplay, podNetworkRateQuery, recentPodEvents, workloadRuntime } = runtime;
 
 function pod(name, { phase = 'Running', ready = true, restarts = 0, waiting, init, deleted } = {}) {
     return {
@@ -98,4 +107,69 @@ test('uses packets per minute for low packet rates and keeps packets per second 
     assert.equal(formatPodMetric(0, 'packets', mixed.scale), '0.00');
     assert.equal(podMetricDisplay('packets', [{ data: [[1, 0]] }]).scale, 1);
     assert.equal(podMetricDisplay('packets').scale, 1);
+});
+
+function loadChart(file, imports) {
+    const { descriptor } = parse(readFileSync(new URL('../src/components/' + file, import.meta.url), 'utf8'));
+    const { content } = compileScript(descriptor, { id: file, inlineTemplate: true });
+    const code = ts.transpileModule(content, { compilerOptions: {
+        module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
+    } }).outputText;
+    const exports = {};
+    new Function('require', 'exports', code)(name => name === 'vue' ? Vue : imports[name], exports);
+    if (!descriptor.scriptSetup) exports.default.render = Vue.compile(descriptor.template.content);
+    return exports.default;
+}
+
+test('Pod monitoring shows one metric and ignores late responses after switching', async t => {
+    const requests = [];
+    const panelApi = { get: (_, options) => new Promise(resolve => requests.push({ ...options, resolve })) };
+    let chart, buttons, step;
+    const statistics = loadChart('statistics-analysis-charts.vue', {
+        '@/components/monitor-stat-chart.vue': { default: props => { chart = props; } },
+    });
+    const component = loadChart('pods-cilium-charts.vue', {
+        '@/components/statistics-analysis-charts.vue': { default: statistics },
+        '@/config/monitor': monitor, '@/utils/pod-runtime.mjs': runtime, dayjs: { default: dayjs },
+        '@/utils/auth': { getUserInfo: () => ({}) }, '@/utils/api': { panelApi },
+    });
+    const renderer = Vue.createRenderer({
+        createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+        insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode() {}, nextSibling() {},
+    });
+    const app = renderer.createApp(component, { list: ['web'], namespace: 'team' });
+    app.component('a-radio-group', (props, { slots }) => { buttons = props; return slots.default(); });
+    app.component('a-select', props => { step = props; });
+    for (const tag of ['a-radio', 'a-range-picker', 'a-tabs', 'a-tab-pane']) app.component(tag, () => null);
+    app.mount({});
+    t.after(() => app.unmount());
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].params.query, /pod_cpu_usage_seconds_total.*namespace="team"/);
+    assert.equal(chart['show-header'], false);
+    assert.equal(chart.unit, 'm核');
+    assert.equal(chart.option.tooltip.valueFormatter(null), '-');
+
+    step['onUpdate:modelValue'](600);
+    buttons.onChange('memory');
+    await Vue.nextTick();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].signal.aborted, true);
+    assert.equal(requests[1].params.step, 600);
+    assert.match(requests[1].params.query, /pod_memory_working_set_bytes/);
+    const response = value => ({ data: { result: [{ metric: { pod: 'web' }, values: [[1, value]] }] } });
+    requests[1].resolve(response(1048576));
+    requests[0].resolve(response(0.002));
+    await flush();
+    assert.equal(chart.unit, 'MiB');
+    assert.deepEqual(chart.data[0].data, [[1000, 1]]);
+
+    for (const [key, counter] of [['bandwidth', 'bytes'], ['packets', 'packets']]) {
+        buttons.onChange(key);
+        await Vue.nextTick();
+        assert.match(requests.at(-1).params.query, new RegExp('container_network_receive_' + counter + '_total'));
+        assert.equal(requests.at(-1).params.step, 600);
+        assert.equal(chart.data.length, 0);
+        assert.equal(chart.option.legend.show, true);
+    }
+    assert.equal(requests.length, 4);
 });

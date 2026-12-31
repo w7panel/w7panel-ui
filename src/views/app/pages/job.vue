@@ -1,5 +1,5 @@
 <template>
-    <div class="padding-20">
+    <div :class="{ 'padding-20': !embedded }">
         <table class="com-table"><tbody>
             <tr>
                 <td>任务名称</td>
@@ -54,7 +54,7 @@ import { getUserInfo } from '@/utils/auth';
 import jobLog from '@/components/job-log.vue';
 
 export default {
-    props: ['data','title','groupIdentity'],
+    props: { data: Object, title: String, groupIdentity: Object, embedded: Boolean },
     data(){
         return {
             namespaceActive: '',

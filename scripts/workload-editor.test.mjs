@@ -611,82 +611,149 @@ test('explicitly empty presets collapse both sections and editing locks the reso
 });
 
 function mountDetail(loadDetailInstallRows) {
+    const groupIdentity = { groupName: 'team.shop', namespace: 'team', resource: { metadata: { name: 'team.shop' } } };
+    const events = [];
+    function page(name) {
+        return { __esModule: true, default: {
+            props: ['data', 'groupIdentity', 'embedded'],
+            emits: ['refresh'],
+            mounted() { events.push([name, this.data.metadata.name, this.groupIdentity?.groupName]); },
+            unmounted() { events.push(['leave', name]); },
+            render() {
+                return Vue.h('button', { onClick: () => this.$emit('refresh') }, name + ':' + this.data.metadata.name);
+            },
+        } };
+    }
     const detail = loadComponent('views/app/pages/detail-env.vue', {
+        './moniter.vue': page('runtime'), './job.vue': page('job'), './version.vue': page('version'),
         '@/utils/app-overview.mjs': { loadAppInstallation: async () => null, loadDetailInstallRows },
         './config-value.vue': { default: loadComponent('views/app/pages/config-value.vue', { '@vueuse/core': { useClipboard: () => ({}) } }) },
     });
     const data = Vue.shallowRef({ metadata: { name: 'web' } });
     const root = node();
-    const app = renderer.createApp(() => Vue.h(detail, { data: data.value }, () => 'Volumes + Containers'));
+    const app = renderer.createApp(() => Vue.h(detail, {
+        data: data.value, groupIdentity, onRefresh: () => events.push(['refresh']),
+    }, () => 'Volumes + Containers'));
     app.component('a-tabs', Tabs).component('a-tab-pane', TabPane);
     for (const tag of ['a-spin', 'a-popover', 'icon-question-circle', 'icon-eye', 'icon-eye-invisible', 'a-button',
         'a-textarea', 'a-input-password', 'a-input', 'icon-copy']) {
         app.component(tag, { render: () => Vue.h('button') });
     }
     app.mount(root);
-    return { data, app, text: () => textOf(root), click: async title => {
+    const activeText = () => textOf(nodes(root).find(el => el.class?.includes('arco-tabs-content-item-active')));
+    return { data, app, events, activeText, text: () => textOf(root), click: async title => {
         const el = nodes(root).find(el => el.onClick && (textOf(el) === title || el['aria-label'] === title));
         assert.ok(el, 'Missing control: ' + title);
         el.onClick({});
-        await Vue.nextTick();
+        await flush();
     } };
 }
 
-test('workload configuration opens first, masks secrets on tab changes and leaves volumes accessible', async () => {
+test('runtime opens first and configuration masks secrets again after leaving the tab', async () => {
     const { app, text, click } = mountDetail(async () => [
         { title: '端口', value: '6379' },
         { title: '密码', value: '••••••', readSecret: () => 'secret' },
     ]);
     await flush();
-    assert.match(text(), /安装配置容器配置端口\s*6379密码\s*••••••$/);
+    assert.equal(text(), '运行状态安装配置容器配置执行脚本历史版本runtime:web');
+    await click('安装配置');
+    assert.match(text(), /端口\s*6379密码\s*••••••$/);
     await click('显示密码 密码');
     assert.match(text(), /密码\s*secret/);
     await click('容器配置');
-    assert.equal(text(), '安装配置容器配置Volumes + Containers');
+    assert.equal(text(), '运行状态安装配置容器配置执行脚本历史版本Volumes + Containers');
     await click('安装配置');
     assert.match(text(), /密码\s*••••••/);
     app.unmount();
 });
 
 test('installation settings display inline SSL and grouped storage without exposing a secret', async () => {
-    const { app, text } = mountDetail(async () => [
+    const { app, text, click } = mountDetail(async () => [
         {title:'域名',value:'demo.test',autoSSL:false},
         {title:'接口域名',value:'api.test',autoSSL:true},
         {title:'存储设备',parts:[{title:'存储类',value:'local'},{title:'容量',value:'20Gi'}]},
         {title:'资源配置',parts:[{title:'密钥',value:'••••••',readSecret:()=>'secret'}]},
     ]);
     await flush();
+    await click('安装配置');
     assert.match(text(), /域名demo.test自动 SSL 关闭接口域名api.test自动 SSL 开启/);
     assert.match(text(), /存储设备存储类local容量20Gi资源配置密钥••••••/);
     assert.doesNotMatch(text(), /secret/);
     app.unmount();
 });
 
-test('refreshing resources keeps the selected tab, switching workloads opens installation settings', async () => {
-    const { app, text, click, data } = mountDetail(async workload => [{ title: '服务名', value: workload.metadata.name }]);
+test('refreshing resources keeps the selected tab and switching workloads opens runtime', async () => {
+    const { app, activeText, click, data } = mountDetail(async workload => [{ title: '服务名', value: workload.metadata.name }]);
     await flush();
     await click('容器配置');
     data.value = { metadata: { name: 'web', resourceVersion: '2' } };
     await flush();
-    assert.equal(text(), '安装配置容器配置Volumes + Containers');
+    assert.equal(activeText(), 'Volumes + Containers');
     data.value = { metadata: { name: 'worker' } };
     await flush();
-    assert.match(text(), /服务名\s*worker$/);
+    assert.equal(activeText(), 'runtime:worker');
+    await click('安装配置');
+    assert.match(activeText(), /服务名\s*worker$/);
     app.unmount();
 });
 
-test('missing configuration renders resources directly and ignores stale responses', async () => {
+test('pending or missing installation data never blocks runtime or other tabs, and stale responses are ignored', async () => {
     let resolve;
     const previous = new Promise(done => { resolve = done; });
-    const { app, text, data } = mountDetail(async workload => workload.metadata.name === 'web' ? previous : []);
+    const { app, text, data, click } = mountDetail(async workload => workload.metadata.name === 'web' ? previous : []);
     await flush();
+    assert.equal(text(), '运行状态容器配置执行脚本历史版本runtime:web');
     data.value = { metadata: { name: 'other' } };
     await flush();
-    assert.equal(text(), 'Volumes + Containers');
+    assert.equal(text(), '运行状态容器配置执行脚本历史版本runtime:other');
+    await click('容器配置');
     resolve([{ title: '旧参数', value: '旧值' }]);
     await flush();
-    assert.equal(text(), 'Volumes + Containers');
+    assert.equal(text(), '运行状态容器配置执行脚本历史版本Volumes + Containers');
     app.unmount();
+});
+
+test('script and version tabs mount on demand, pass group identity and forward refresh', async t => {
+    const { app, events, click } = mountDetail(async () => []);
+    t.after(() => app.unmount());
+    await flush();
+    assert.deepEqual(events, [['runtime', 'web', undefined]]);
+    await click('执行脚本');
+    assert.deepEqual(events.slice(-2), [['leave', 'runtime'], ['job', 'web', 'team.shop']]);
+    await click('历史版本');
+    assert.deepEqual(events.slice(-2), [['leave', 'job'], ['version', 'web', undefined]]);
+    await click('version:web');
+    assert.deepEqual(events.at(-1), ['refresh']);
+    await click('运行状态');
+    assert.deepEqual(new Set(events.slice(-2)), new Set([['leave', 'version'], ['runtime', 'web', undefined]]));
+});
+
+test('refreshing a workload without its previous installation fields falls back to runtime', async t => {
+    const { app, text, data, click } = mountDetail(async workload =>
+        workload.metadata.resourceVersion ? [] : [{ title: '端口', value: '6379' }]);
+    t.after(() => app.unmount());
+    await flush();
+    await click('安装配置');
+    assert.match(text(), /6379$/);
+    data.value = { metadata: { name: 'web', resourceVersion: '2' } };
+    await flush();
+    assert.equal(text(), '运行状态容器配置执行脚本历史版本runtime:web');
+});
+
+test('rolling back a version refreshes both the history and the parent workload after success', async () => {
+    const calls = [];
+    const version = loadComponent('views/app/pages/version.vue', {
+        '@/utils/api': { panelApi: { async put(url, body) { calls.push([url, body]); } } },
+    });
+    version.methods.rollback.call({
+        $route: { params: { kind: 'deployments', id: 'web' } }, namespaceActive: 'runtime',
+        $message: { success() {} }, getList() { calls.push('history'); }, $emit(event) { calls.push(event); },
+    }, { revision: '3' });
+    assert.deepEqual(calls, [['/rollback', {
+        apiVersion: 'apps/v1', kind: 'Deployment', name: 'web', namespace: 'runtime', toRevision: '3',
+    }]]);
+    await flush();
+    assert.deepEqual(calls.slice(1), ['history', 'refresh']);
 });
 
 test('identifiers leave room for the CronJob suffix and reject invalid names', () => {

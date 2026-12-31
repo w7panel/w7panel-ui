@@ -1,8 +1,10 @@
 <template>
     <section>
-        <a-spin v-if="!rows" tip="正在读取安装配置" />
-        <a-tabs v-else-if="rows.length" default-active-key="install" lazy-load>
-            <a-tab-pane key="install" title="安装配置" destroy-on-hide>
+        <a-tabs v-model:active-key="activeTab" lazy-load>
+            <a-tab-pane key="runtime" title="运行状态" destroy-on-hide>
+                <runtime-status :data="data" embedded />
+            </a-tab-pane>
+            <a-tab-pane v-if="rows.length" key="install" title="安装配置" destroy-on-hide>
                 <dl class="install-info" aria-label="安装配置">
                     <template v-for="(row, index) in rows" :key="index">
                         <dt>
@@ -32,28 +34,41 @@
             <a-tab-pane key="resources" title="容器配置">
                 <slot />
             </a-tab-pane>
+            <a-tab-pane key="job" title="执行脚本" destroy-on-hide>
+                <app-jobs :data="data" :group-identity="groupIdentity" embedded class="detail-table" />
+            </a-tab-pane>
+            <a-tab-pane key="version" title="历史版本" destroy-on-hide>
+                <version-history :data="data" embedded class="detail-table" @refresh="$emit('refresh')" />
+            </a-tab-pane>
         </a-tabs>
-        <slot v-else />
     </section>
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { defineAsyncComponent, ref, watch } from 'vue';
 import { k8sproxy, panelApi } from '@/utils/api';
 import { loadDetailInstallRows, loadAppInstallation } from '@/utils/app-overview.mjs';
 import ConfigValue from './config-value.vue';
 
-const props = defineProps(['data', 'group', 'canEdit']);
-const rows = ref(null);
-watch([() => props.data, () => props.group], async ([app, group], [previous], onCleanup) => {
+const RuntimeStatus = defineAsyncComponent(() => import('./moniter.vue'));
+const AppJobs = defineAsyncComponent(() => import('./job.vue'));
+const VersionHistory = defineAsyncComponent(() => import('./version.vue'));
+
+const props = defineProps(['data', 'groupIdentity', 'canEdit']);
+defineEmits(['refresh']);
+const activeTab = ref('runtime');
+const rows = ref([]);
+watch([() => props.data, () => props.groupIdentity?.resource], async ([app, group], [previous], onCleanup) => {
     if (!app?.metadata) {
+        activeTab.value = 'runtime';
         rows.value = [];
         return;
     }
     // Keep the selected tab and container mounted when the same workload is refreshed.
     const { uid, namespace, name } = app.metadata;
     if (uid !== previous?.metadata?.uid || namespace !== previous?.metadata?.namespace || name !== previous?.metadata?.name) {
-        rows.value = null;
+        activeTab.value = 'runtime';
+        rows.value = [];
     }
     let stale = false;
     onCleanup(() => { stale = true; });
@@ -67,10 +82,13 @@ watch([() => props.data, () => props.group], async ([app, group], [previous], on
     } catch {
         if (!stale) rows.value = [];
     }
+    if (!stale && !rows.value.length && activeTab.value === 'install') activeTab.value = 'runtime';
 }, { immediate: true });
 </script>
 
 <style scoped>
+.detail-table { overflow-x: auto; }
+.detail-table :deep(.com-table) { min-width: 720px; }
 .install-info {
     display: grid;
     grid-template-columns: fit-content(42%) minmax(0, 1fr);

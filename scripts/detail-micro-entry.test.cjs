@@ -251,6 +251,25 @@ test('Seller entry loads the actual MicroApp by full group name without reading 
   }
 });
 
+test('workload tools retain standalone routes and breadcrumbs under the application detail menu', async () => {
+  const { ctx, load } = harness({ routeName: 'app-detail-moniter' });
+  const routes = load(path.join(root, 'src/router/routes/modules/app.ts')).default;
+  const detail = routes.find(route => route.name === 'app').children.find(route => route.name === 'app-detail');
+  const menu = elements(parseSfc(detailSource).descriptor.template.content, node => node.tag === 'a-menu-item')
+    .map(node => node.props.find(prop => prop.name === 'key')?.value.content);
+  assert.ok(menu.includes('app-detail-detail'));
+  for (const [page, label] of [['moniter', '运行状态'], ['job', '执行脚本'], ['version', '历史版本']]) {
+    const route = detail.children.find(route => route.name === 'app-detail-' + page);
+    assert.equal(menu.includes(route.name), false);
+    assert.equal(route.path, page);
+    assert.equal((await route.component()).default.name, '@/views/app/pages/' + page + '.vue');
+    assert.equal(route.meta.routekey, 'app-detail-detail');
+    ctx.$route.name = route.name;
+    ctx.$route.meta = route.meta;
+    assert.equal(ctx.detailBreadcrumbRoutes.at(-1).label, label);
+  }
+});
+
 test('manual and installed AppGroups share the first overview tab and breadcrumb, including after a rename', () => {
   const { ctx, load } = harness({ routeName: 'group-helm-detail', namespace: 'team' });
   const routes = load(path.join(root, 'src/router/routes/modules/app.ts')).default;
