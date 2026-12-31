@@ -158,11 +158,11 @@
                     <div class="ml-10 df ai-c" style="height:160px;">
                         <table class="chart-table"><tbody>
                             <tr :title="pvcUsage.detail">
-                                <td class="txt-r c-99">用量</td>
+                                <td class="txt-r c-99">已分配</td>
                                 <td>{{pvcUsage.used}}</td>
                             </tr>
                             <tr>
-                                <td class="txt-r c-99">总容量</td>
+                                <td class="txt-r c-99">总量</td>
                                 <td>{{pvcUsage.total}}</td>
                             </tr>
                         </tbody></table>

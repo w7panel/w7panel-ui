@@ -89,9 +89,9 @@ test('PVC card shows usage above total capacity like the CPU and memory cards', 
     assert.doesNotMatch(card, /<a-button|<button|icon-refresh|@click|刷新/);
     const rows = [...card.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)];
     assert.equal(rows.length, 2);
-    assert.match(rows[0][1], />用量<\/td>\s*<td>{{pvcUsage\.used}}/);
+    assert.match(rows[0][1], />已分配<\/td>\s*<td>{{pvcUsage\.used}}/);
     assert.match(rows[0][0], /:title="pvcUsage\.detail"/);
-    assert.match(rows[1][1], />总容量<\/td>\s*<td>{{pvcUsage\.total}}/);
+    assert.match(rows[1][1], />总量<\/td>\s*<td>{{pvcUsage\.total}}/);
     assert.doesNotMatch(card, /估算|已采集容量|已统计卷容量|个 PVC/);
     assert.doesNotMatch(overview, /coveredCapacity|pvcTimer|硬盘分配率/);
 });
