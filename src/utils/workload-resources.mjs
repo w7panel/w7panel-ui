@@ -177,6 +177,29 @@ export function applyPodResources(template, form) {
     if (form.hasDisk) writeValue(annotations, disk, form.disk, form.diskDw);
 }
 
+// 只更新 Pod 表单中变化的字段。合并补丁用 null 清除原值，保留容器和其他资源声明。
+export function podTemplateChanges(original, next) {
+    const changes = (before, after, keys) => {
+        const result = {};
+        for (const key of keys) {
+            const a = before?.[key], b = after?.[key];
+            if (a === b || (a != null && b != null && quantity(a) === quantity(b))) continue;
+            result[key] = b ?? null;
+        }
+        return result;
+    };
+    const template = {};
+    for (const kind of ['requests', 'limits']) {
+        const diff = changes(original.spec.resources?.[kind], next.spec.resources?.[kind], ['cpu', 'memory']);
+        if (!Object.keys(diff).length) continue;
+        template.spec ??= { resources: {} };
+        template.spec.resources[kind] = diff;
+    }
+    const annotations = changes(original.metadata?.annotations, next.metadata?.annotations, [upload, download, disk]);
+    if (Object.keys(annotations).length) template.metadata = { annotations };
+    return template;
+}
+
 export function resourceError(form) {
     for (const row of resourceRows(form)) {
         const values = row.pair.map(key => form[key]);

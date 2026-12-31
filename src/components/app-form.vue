@@ -245,11 +245,14 @@ export default {
             data.metadata.annotations['w7.cc.app/ports'] = JSON.stringify(hostPorts);
             return data;
         },
-        validateWorkloadReferences(data){
+        validateWorkloadReferences(data, showError = true){
             const pod = data.spec.template.spec;
             const validationError = workloadReferenceError(data.spec, this.data?.spec)
                 || podMinimumError(pod.resources, podResourceMinima(pod));
-            if(validationError){this.$message.error(validationError);throw new Error(validationError);}
+            if(validationError){
+                if (showError) this.$message.error(validationError);
+                throw new Error(validationError);
+            }
             return data;
         },
         exportFormData(){
@@ -271,7 +274,12 @@ export default {
 
                 if(this.id){
                     const path = "/apis/apps/v1/namespaces/"+ this.namespaceActive +"/"+ this.kind +"/"+ this.id;
-                    return updateAppWorkload(k8sproxy, path, this.editBaseline, edited, data=>this.validateWorkloadReferences(data)).then(async res=>{
+                    const save = updateAppWorkload(k8sproxy, path, this.editBaseline, edited,
+                        data=>this.validateWorkloadReferences(data, false), { uid: this.data.metadata.uid, panel: panelApi });
+                    return save.catch(error=>{
+                        if (error?.message && !error.response) this.$message.error(error.message);
+                        throw error;
+                    }).then(async res=>{
                         if(!res.data){return;}
                         try {
                             await panelApi.post(`/namespaces/${encodeURIComponent(this.namespaceActive)}/workloads/${this.kind}/${encodeURIComponent(this.id)}/panel-service`);

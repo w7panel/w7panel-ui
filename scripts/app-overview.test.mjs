@@ -3301,3 +3301,36 @@ test('system disk preflight charges the largest claim across replicas, starts an
     assert.deepEqual(previewPodResources(context, form, 8).exceeded, ['系统盘']);
     assert.throws(() => podResourcePatch(shared, form, [quota]), /系统盘将超出配额/);
 });
+
+test('Pod dialog sends only explicit edits to the AppGroup resource endpoint, including clears', async () => {
+    const { app, group } = fixture();
+    group.metadata = { name: 'team.store', uid: 'group-id', labels: { 'w7panel.com/namespace': 'team' } };
+    group.spec = { install: { type: 'helm', isHelm: true } };
+    group.status = { runtime: { items: [{ kind: 'Deployment', namespace: 'team', name: 'api' }] } };
+    app.metadata.annotations = { 'meta.helm.sh/release-name': 'store', 'meta.helm.sh/release-namespace': 'team' };
+    const template = app.spec.template;
+    template.spec.resources = { limits: { cpu: '2', memory: '2Gi' } };
+    const client = { async get(path) {
+        if (path.endsWith('/team.store')) return { data: group };
+        assert.equal(path, '/apis/apps/v1/namespaces/team/deployments/api');
+        return { data: app };
+    }};
+    const calls = [];
+    const panel = { async patch(path, body) { calls.push({ path, body }); return { data: app }; } };
+    const form = resourceForm(template.spec.resources, template.metadata.annotations);
+    const save = () => savePodResources(client, group, app, form, undefined, undefined, panel);
+    assert.equal(await save(), false);
+    form.cpu = '1.5';
+    form.memory = '';
+    form.down = '';
+    assert.equal(await save(), true);
+    assert.deepEqual(calls, [{
+        path: '/namespaces/team/workloads/deployments/api/pod-resources',
+        body: { uid: 'id', resourceVersion: '12', groupUID: 'group-id',
+            changes: { limits: { cpu: '1.5', memory: '' }, annotations: { 'kubernetes.io/ingress-bandwidth': '' } } },
+    }]);
+    panel.patch = async () => undefined;
+    await assert.rejects(save(), /未确认/);
+    panel.patch = async () => { throw new Error('被拒绝'); };
+    await assert.rejects(save(), /被拒绝/);
+});

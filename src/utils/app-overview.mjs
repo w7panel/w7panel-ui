@@ -1,6 +1,7 @@
 import { quotaFields, quotaKeys, createQuotaForm, buildQuotaLimits, quantity, rootfsDisk } from './resource-quota.mjs';
 import { associatedDiskCapacity } from './overview-disk.mjs';
-import { applyPodResources, containerTotal, podContainers, podMinimumError, podResourceMinima, resourceError,
+import { saveWithPodOverrides } from './app-workload-save.mjs';
+import { applyPodResources, podTemplateChanges, containerTotal, podContainers, podMinimumError, podResourceMinima, resourceError,
     resourceForm, resourceUnitFactor, resourceUnitLabel } from './workload-resources.mjs';
 import { installParamDefaults } from './app-install-params.ts';
 import { installedModule, nativeChanges, storageTemplate } from './installed-module.mjs';
@@ -346,29 +347,6 @@ function editedPodTemplate(original, form) {
     return next;
 }
 
-// 只更新 Pod 表单中变化的字段。合并补丁用 null 清除原值，保留容器和其他资源声明。
-function podTemplateChanges(original, next) {
-    const changes = (before, after) => {
-        const result = {};
-        for (const key of new Set([...Object.keys(before || {}), ...Object.keys(after || {})])) {
-            const a = before?.[key], b = after?.[key];
-            if (a === b || (a != null && b != null && quantity(a) === quantity(b))) continue;
-            result[key] = b ?? null;
-        }
-        return result;
-    };
-    const template = {};
-    for (const kind of ['requests', 'limits']) {
-        const diff = changes(original.spec.resources?.[kind], next.spec.resources?.[kind]);
-        if (!Object.keys(diff).length) continue;
-        template.spec ??= { resources: {} };
-        template.spec.resources[kind] = diff;
-    }
-    const annotations = changes(original.metadata?.annotations, next.metadata?.annotations);
-    if (Object.keys(annotations).length) template.metadata = { annotations };
-    return template;
-}
-
 export function previewPodResources({ row, remaining }, form, replicas = row.targetReplicas) {
     const original = row.app.spec.template;
     const template = editedPodTemplate(original, form);
@@ -427,7 +405,7 @@ export function podResourcePatch(row, form, quotas) {
 }
 
 // 详情页没有概览的工作负载快照，保存时按当前组的成员重新核对配额和目标身份。
-export async function savePodResources(client, group, app, form, apps, signal) {
+export async function savePodResources(client, group, app, form, apps, signal, panel) {
     const stale = new Error('应用组配额或工作负载已变化，请刷新后重试');
     const { name, uid } = group.metadata;
     const { data } = await client.get(getAppGroupApi(name), { noAlert: true, signal });
@@ -444,7 +422,8 @@ export async function savePodResources(client, group, app, form, apps, signal) {
     if (!current || current.uid !== app.metadata.uid || current.generation !== app.metadata.generation || current.deletionTimestamp) throw stale;
     const patch = podResourcePatch(row, form, quotaRows(data, latest));
     if (!patch || signal?.aborted) return false;
-    const response = await patchWorkload(client, { ...row, app }, patch);
+    const response = await saveWithPodOverrides({ client, panel, app: row.app, template: patch.spec.template, group: data },
+        () => patchWorkload(client, row, patch));
     if (!response?.data) throw new Error('未收到资源限制保存结果，请刷新后核对');
     return true;
 }
