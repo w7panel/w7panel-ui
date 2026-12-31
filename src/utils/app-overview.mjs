@@ -222,9 +222,9 @@ export function observeGroupUsage(panel, namespace, name, update, repeat = false
 export async function loadClusterTotals(panel, client, summary, signal, resources = []) {
     const needed = key => summary.some(row => row.key === key && row.total == null);
     const totals = {};
-    const get = async (api, path, options) => {
+    const get = async (api, path) => {
         if (signal?.aborted) return null;
-        try { return (await api.get(path, { ...options, noAlert: true, signal }))?.data; }
+        try { return (await api.get(path, { noAlert: true, signal }))?.data; }
         catch { return null; }
     };
     const assign = (key, value) => {
@@ -248,8 +248,7 @@ export async function loadClusterTotals(panel, client, summary, signal, resource
     }
     async function disk() {
         if (!needed(rootfsDisk)) return;
-        const bytes = await associatedDiskCapacity(resources, path => get(client, path),
-            params => get(panel, '/metrics/query-range', { params, timeout: 5000 }));
+        const bytes = await associatedDiskCapacity(resources, path => get(client, path));
         assign(rootfsDisk, bytes);
     }
     await Promise.all([compute(), disk()]);
