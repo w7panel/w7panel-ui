@@ -153,29 +153,17 @@
                             <div id="panelchart3" style="width:150px; height:150px;"></div>
                             <div class="percent c-99 df ai-c jc-c">{{pvcUsage.percent == null ? '—' : pvcUsage.percent + '%'}}</div>
                         </div>
-                        <div class="mt-20">{{pvcUsage.covered ? '已采集卷使用率' : '存储卷使用率'}}{{pvcUsage.estimated ? '（估算）' : ''}}</div>
+                        <div class="mt-20">存储卷使用率</div>
                     </div>
                     <div class="ml-10 df ai-c" style="height:160px;">
                         <table class="chart-table"><tbody>
-                            <tr>
-                                <td class="txt-r c-99">
-                                    <a-tooltip v-if="pvcUsage.estimated" :content="pvcUsage.detail">
-                                        <span style="cursor: help">估算用量</span>
-                                    </a-tooltip>
-                                    <template v-else>{{pvcUsage.partial ? '已测用量' : '已使用'}}</template>
-                                </td>
+                            <tr :title="pvcUsage.detail">
+                                <td class="txt-r c-99">用量</td>
                                 <td>{{pvcUsage.used}}</td>
-                            </tr>
-                            <tr v-if="pvcUsage.covered">
-                                <td class="txt-r c-99">已采集容量</td>
-                                <td>{{pvcUsage.covered}}</td>
                             </tr>
                             <tr>
                                 <td class="txt-r c-99">总容量</td>
                                 <td>{{pvcUsage.total}}</td>
-                            </tr>
-                            <tr v-if="pvcUsage.note">
-                                <td colspan="2" class="c-99 fs-12">{{pvcUsage.note}}</td>
                             </tr>
                         </tbody></table>
                     </div>
@@ -349,7 +337,11 @@ function pvcUsageCard(disk) {
     const count = disk?.claimCount, measured = disk?.measuredCount, estimated = disk?.estimatedCount ?? 0;
     const valid = value => Number.isFinite(value) && value >= 0;
     if (![count, measured, estimated].every(n => Number.isInteger(n) && n >= 0) || measured + estimated > count) {
-        return { percent: null, used: '—', total: '—', note: '暂无 PVC 统计' };
+        return { percent: null, used: '—', total: '—', detail: '暂无 PVC 统计' };
+    }
+    // 旧版接口会返回采集中的小计，只有明确标记为上次完成结果时才能展示。
+    if (disk.refreshing && !disk.stale) {
+        return { percent: null, used: '—', total: formatPVCBytes(disk.total), detail: '统计未完成，请稍后重新进入概览' };
     }
     const sampled = measured + estimated;
     const partial = sampled < count;
@@ -357,14 +349,14 @@ function pvcUsageCard(disk) {
     const estimate = estimated ? disk.estimatedUsage : 0;
     const used = (sampled || !count) && valid(actual) && valid(estimate) ? actual + estimate : null;
     const total = disk.total;
-    const capacity = partial ? disk.coveredCapacity : total;
-    const canCalculate = valid(used) && valid(total) && valid(capacity) && capacity > 0 && capacity <= total;
-    const percent = canCalculate ? Number((used / capacity * 100).toFixed(2)) : null;
-    const covered = partial && canCalculate ? formatPVCBytes(capacity) : null;
-    let note = count ? '' : '暂无已绑定 PVC';
-    if (disk.refreshing) note = sampled ? '更新中' : '正在采集 PVC 用量';
-    const detail = estimated ? `实测 ${formatPVCBytes(actual)}，Longhorn 估算 ${formatPVCBytes(estimate)}。估算可能包含快照，每个卷只计一次。` : '';
-    return { percent, used: formatPVCBytes(used), total: formatPVCBytes(total), partial, covered, estimated, detail, note };
+    // 圆环按卡片上的总容量计算，缺测时不能把未知用量算作零。
+    const percent = !partial && valid(used) && valid(total) && total > 0 ? Number((used / total * 100).toFixed(2)) : null;
+    const details = [];
+    if (!count) details.push('暂无已绑定 PVC');
+    if (disk.stale) details.push('上次统计结果');
+    if (partial) details.push(sampled ? '用量仅包含有数据的卷，无法计算整体使用率。' : '暂无用量数据');
+    if (estimated) details.push(`实测 ${formatPVCBytes(actual)}，Longhorn 估算 ${formatPVCBytes(estimate)}。估算可能包含快照。`);
+    return { percent, used: formatPVCBytes(used), total: formatPVCBytes(total), detail: details.join(' ') };
 }
 
 export default {
@@ -386,8 +378,7 @@ export default {
             dark: useDarkStore(),
             chartInstances: {},
             pvcRequest: null,
-            pvcTimer: null,
-            pvcUsage: { ...pvcUsageCard(), note: '正在采集 PVC 用量' },
+            pvcUsage: { ...pvcUsageCard(), detail: '正在统计' },
 
             info: {
                 cpu: 0,
@@ -526,9 +517,9 @@ export default {
     mounted(){
         this.mounted = true;
         this.getInfo();
+        this.loadPVCUsage();
     },
     beforeUnmount(){
-        clearTimeout(this.pvcTimer);
         this.pvcRequest?.abort();
         Object.values(this.chartInstances).forEach(chart => {
             chart?.dispose();
@@ -1013,18 +1004,16 @@ export default {
         //     })
         // },
         async loadPVCUsage() {
-            clearTimeout(this.pvcTimer);
             this.pvcRequest?.abort();
             const request = new AbortController();
             this.pvcRequest = request;
             const response = await panelApi.get('/metrics/usage/disk', {
-                params: { scope: 'pvc' }, signal: request.signal, noAlert: true,
+                params: { scope: 'pvc' }, signal: request.signal, noAlert: true, timeout: 10000,
             }).catch(() => null);
             if (request.signal.aborted) return;
-            const disk = response?.data?.disk;
+            this.pvcRequest = null;
             const previous = this.pvcUsage?.percent;
-            this.pvcUsage = pvcUsageCard(disk);
-            this.pvcTimer = setTimeout(() => this.loadPVCUsage(), disk?.refreshing ? 2000 : 60000);
+            this.pvcUsage = pvcUsageCard(response?.data?.disk);
             if (this.chartInstances.panelchart3 && previous === this.pvcUsage.percent) return;
             const percent = Math.min(100, this.pvcUsage.percent ?? 0);
             this.createChart({
@@ -1162,8 +1151,6 @@ export default {
                     }],
                 })
             })
-            this.loadPVCUsage();
-
             k8sproxy.get(groupListPath(this.namespaceActive)).then(async res=>{
                 let list = (res?.data?.items || []);
                 this.info.deployments = list.length;
@@ -1208,11 +1195,9 @@ export default {
             this.chartData[c.dom] = ls;
             let dom = document.getElementById(c.dom);
             if (!dom) return;
-            dom?.removeAttribute("_echarts_instance_");
-            let chart = markRaw(echarts.init(dom));
-            if (this.chartInstances[c.dom]) {
-                this.chartInstances[c.dom].dispose();
-            }
+            // 旧实例销毁时会清空容器，必须先销毁再创建新画布。
+            this.chartInstances[c.dom]?.dispose();
+            const chart = markRaw(echarts.init(dom));
             this.chartInstances[c.dom] = chart;
             chart.setOption(this.buildChartOption(c.dom, ls));
             return chart;
