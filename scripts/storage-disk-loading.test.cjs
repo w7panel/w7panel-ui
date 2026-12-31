@@ -55,14 +55,46 @@ const overviewCode = ts.transpileModule(overview.match(/<script>([\s\S]*?)<\/scr
 function overviewFixture(get) {
     const exports = {};
     const timers = new Set();
+    const canvas = {};
     vm.runInNewContext(overviewCode, {
         exports, AbortController,
+        document: { getElementById: () => canvas },
         setTimeout(callback, delay) { timers.add(delay); return delay; },
         clearTimeout(timer) { timers.delete(timer); },
-        require: name => name === '@/utils/api' ? { panelApi: { get } } : {},
+        require(name) {
+            if (name === '@/utils/api') return { panelApi: { get } };
+            if (name === 'vue') return { markRaw: value => value };
+            if (name === 'echarts') return {
+                init(dom) {
+                    const chart = {
+                        dispose() { delete dom.chart; },
+                        setOption(option) { this.option = option; },
+                    };
+                    dom.chart = chart;
+                    return chart;
+                },
+            };
+            return {};
+        },
     });
-    return { chartInstances: {}, timers, unmount: exports.default.beforeUnmount, load: exports.default.methods.loadPVCUsage, createChart(chart) { this.chart = chart; } };
+    return {
+        chartInstances: {}, chartData: {}, dark: { isDark: false }, timers, canvas,
+        ...exports.default.methods, unmount: exports.default.beforeUnmount, load: exports.default.methods.loadPVCUsage,
+    };
 }
+
+test('PVC card shows usage above total capacity like the CPU and memory cards', () => {
+    const card = overview.slice(overview.indexOf('id="panelchart3"'), overview.indexOf('<div v-if="gpuIsOpen"'));
+    assert.match(card, />存储卷使用率<\/div>/);
+    assert.doesNotMatch(card, /<a-button|<button|icon-refresh|@click|刷新/);
+    const rows = [...card.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)];
+    assert.equal(rows.length, 2);
+    assert.match(rows[0][1], />已分配<\/td>\s*<td>{{pvcUsage\.used}}/);
+    assert.match(rows[0][0], /:title="pvcUsage\.detail"/);
+    assert.match(rows[1][1], />总量<\/td>\s*<td>{{pvcUsage\.total}}/);
+    assert.doesNotMatch(card, /估算|已采集容量|已统计卷容量|个 PVC/);
+    assert.doesNotMatch(overview, /coveredCapacity|pvcTimer|硬盘分配率/);
+});
 
 test('cluster overview requests PVC statistics and uses bytes for its ratio', async () => {
     const Mi = 1024 ** 2;
@@ -71,31 +103,29 @@ test('cluster overview requests PVC statistics and uses bytes for its ratio', as
         assert.equal(url, '/metrics/usage/disk');
         assert.equal(config.params.scope, 'pvc');
         assert.equal(config.noAlert, true);
+        assert.equal(config.timeout, 10000);
         return { data: { disk } };
     });
-    assert.match(overview, /this\.loadPVCUsage\(\)/);
-    assert.match(overview, /存储卷使用率/);
-    assert.doesNotMatch(overview, /个已绑定 PVC|个估算卷|个 PVC/);
-    assert.match(overview, /<tr v-if="pvcUsage\.note">/);
-    assert.doesNotMatch(overview, /硬盘分配率/);
+    assert.match(overview, /mounted\(\)\s*{[^}]*this\.loadPVCUsage\(\)/);
+    assert.equal(overview.match(/this\.loadPVCUsage\(\)/g).length, 1);
     assert.match(source, /panelApi\.get\('\/metrics\/usage\/disk'\)/, '设备管理保留旧接口');
     await vm.load();
     assert.equal(vm.pvcUsage.total, '3 Mi');
     assert.equal(vm.pvcUsage.used, '1 Mi');
     assert.equal(vm.pvcUsage.percent, 33.33);
-    assert.equal(vm.pvcUsage.note, '');
-    assert.equal(vm.chart.dom, 'panelchart3');
+    assert.equal(vm.pvcUsage.detail, '');
+    assert.equal(vm.canvas.chart, vm.chartInstances.panelchart3);
     disk.usage = 0;
     await vm.load();
     assert.equal(vm.pvcUsage.percent, 0);
     disk.usage = 4 * Mi;
     await vm.load();
     assert.equal(vm.pvcUsage.percent, 133.33);
-    assert.deepEqual(Array.from(vm.chart.list, item => item.value), [100, 0]);
+    assert.deepEqual(Array.from(vm.canvas.chart.option.series, item => item.data[0]), [100, 0]);
     disk = { claimCount: 0, measuredCount: 0, total: 0, usage: 0 };
     await vm.load();
     assert.equal(vm.pvcUsage.percent, null);
-    assert.equal(vm.pvcUsage.note, '暂无已绑定 PVC');
+    assert.equal(vm.pvcUsage.detail, '暂无已绑定 PVC');
 });
 
 test('missing PVC measurements, physical disk responses and access errors cannot produce a percentage', async () => {
@@ -105,7 +135,7 @@ test('missing PVC measurements, physical disk responses and access errors cannot
         return { data: { disk } };
     });
     await vm.load();
-    assert.equal(vm.pvcUsage.note, '');
+    assert.match(vm.pvcUsage.detail, /用量仅包含有数据的卷/);
     assert.equal(vm.pvcUsage.used, '512 Mi');
     assert.equal(vm.pvcUsage.total, '1 Gi');
     assert.equal(vm.pvcUsage.percent, null);
@@ -113,11 +143,18 @@ test('missing PVC measurements, physical disk responses and access errors cannot
     await vm.load();
     assert.equal(vm.pvcUsage.used, '—');
     assert.equal(vm.pvcUsage.total, '1 Gi');
+    assert.equal(vm.pvcUsage.detail, '暂无用量数据');
+    disk = { claimCount: 1, measuredCount: 1, total: null, usage: 0 };
+    await vm.load();
+    assert.equal(vm.pvcUsage.total, '—');
+    assert.equal(vm.pvcUsage.used, '0 Gi');
+    assert.equal(vm.pvcUsage.percent, null);
     for (disk of [{ total: 20, usage: 1 }, null]) {
         await vm.load();
         assert.equal(vm.pvcUsage.used, '—');
         assert.equal(vm.pvcUsage.total, '—');
         assert.equal(vm.pvcUsage.percent, null);
+        assert.equal(vm.timers.size, 0);
     }
 });
 
@@ -134,52 +171,81 @@ test('a late overview response cannot replace the current PVC reading', async ()
     assert.equal(vm.pvcUsage.percent, 20);
 });
 
-test('PVC overview refreshes a pending scan and separates measured bytes from Longhorn estimates', async () => {
+test('PVC overview only shows completed results and never polls while pending or after completion', async () => {
     const Gi = 1024 ** 3;
     const disk = { claimCount: 3, measuredCount: 0, total: 20 * Gi, refreshing: true };
-    const vm = overviewFixture(async () => ({ data: { disk } }));
+    let calls = 0;
+    const vm = overviewFixture(async () => {
+        calls++;
+        return { data: { disk } };
+    });
     await vm.load();
     assert.equal(vm.pvcUsage.used, '—');
-    assert.equal(vm.pvcUsage.note, '正在采集 PVC 用量');
-    assert.deepEqual([...vm.timers], [2000]);
+    assert.equal(vm.pvcUsage.detail, '统计未完成，请稍后重新进入概览');
+    assert.equal(vm.timers.size, 0);
+    assert.equal(calls, 1);
+    assert.equal(vm.pvcRequest, null);
     Object.assign(disk, { measuredCount: 1, measuredUsage: Gi, estimatedCount: 2, estimatedUsage: 4 * Gi, refreshing: false });
     await vm.load();
+    assert.equal(calls, 2);
     assert.equal(vm.pvcUsage.used, '5 Gi');
     assert.equal(vm.pvcUsage.percent, 25);
-    assert.equal(vm.pvcUsage.estimated, 2);
-    assert.equal(vm.pvcUsage.note, '');
+    assert.equal(vm.canvas.chart, vm.chartInstances.panelchart3);
+    assert.equal(vm.canvas.chart.option.series[0].data[0], 25);
     assert.match(vm.pvcUsage.detail, /实测 1 Gi，Longhorn 估算 4 Gi/);
     assert.match(vm.pvcUsage.detail, /快照/);
-    assert.equal(vm.pvcUsage.partial, false);
-    assert.deepEqual([...vm.timers], [60000]);
-    vm.unmount();
     assert.equal(vm.timers.size, 0);
-    assert.equal(vm.pvcRequest.signal.aborted, true);
 });
 
-test('partial PVC percentage uses only the matching covered capacity and never counts missing bytes as zero', async () => {
+test('leaving the overview cancels a pending request without rendering its late result', async () => {
+    let finish;
+    const vm = overviewFixture(() => new Promise(resolve => { finish = resolve; }));
+    const pending = vm.load();
+    const { signal } = vm.pvcRequest;
+    vm.unmount();
+    assert.equal(signal.aborted, true);
+    finish({ data: { disk: { claimCount: 1, measuredCount: 1, total: 10, usage: 3 } } });
+    await pending;
+    assert.equal(vm.canvas.chart, undefined);
+    assert.equal(vm.timers.size, 0);
+});
+
+test('partial PVC readings show known usage but only complete readings get a percentage', async () => {
     const Gi = 1024 ** 3;
     const disk = { claimCount: 3, measuredCount: 1, total: 10 * Gi, measuredUsage: Gi, coveredCapacity: 4 * Gi };
     const vm = overviewFixture(async () => ({ data: { disk } }));
     await vm.load();
-    assert.equal(vm.pvcUsage.percent, 25);
-    assert.equal(vm.pvcUsage.covered, '4 Gi');
+    assert.equal(vm.pvcUsage.percent, null);
+    assert.equal(vm.pvcUsage.used, '1 Gi');
     assert.equal(vm.pvcUsage.total, '10 Gi');
-    assert.equal(vm.pvcUsage.note, '');
+    assert.match(vm.pvcUsage.detail, /用量仅包含有数据的卷/);
     disk.refreshing = true;
     await vm.load();
-    assert.equal(vm.pvcUsage.note, '更新中');
+    assert.equal(vm.pvcUsage.percent, null);
+    assert.equal(vm.pvcUsage.used, '—');
+    assert.equal(vm.pvcUsage.total, '10 Gi');
+    assert.equal(vm.timers.size, 0);
+    disk.stale = true;
+    await vm.load();
+    assert.match(vm.pvcUsage.detail, /上次统计结果/);
+    assert.equal(vm.pvcUsage.used, '1 Gi');
+    assert.equal(vm.pvcUsage.percent, null);
+    assert.equal(vm.timers.size, 0);
+    disk.stale = false;
     disk.refreshing = false;
-    assert.match(overview, /已采集卷使用率/);
     disk.estimatedCount = 1;
     await vm.load();
+    assert.equal(vm.pvcUsage.used, '—');
     assert.equal(vm.pvcUsage.percent, null);
     disk.estimatedUsage = 0;
     await vm.load();
-    assert.equal(vm.pvcUsage.percent, 25);
-    disk.coveredCapacity = 12 * Gi;
-    await vm.load();
+    assert.equal(vm.pvcUsage.used, '1 Gi');
     assert.equal(vm.pvcUsage.percent, null);
+    Object.assign(disk, { estimatedCount: 2, estimatedUsage: 2 * Gi });
+    await vm.load();
+    assert.equal(vm.pvcUsage.used, '3 Gi');
+    assert.equal(vm.pvcUsage.percent, 30);
+    assert.doesNotMatch(vm.pvcUsage.detail, /仅包含/);
     Object.assign(disk, { measuredCount: 0, estimatedCount: 3, estimatedUsage: 0 });
     await vm.load();
     assert.equal(vm.pvcUsage.percent, 0);

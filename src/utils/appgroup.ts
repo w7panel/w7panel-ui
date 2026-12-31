@@ -323,7 +323,7 @@ function wait(interval: number, signal?: AbortSignal) {
     });
 }
 
-async function loadAppGroup(k8sClient: any, namespace: string, name: string, signal?: AbortSignal) {
+export async function loadAppGroup(k8sClient: any, namespace: string, name: string, signal?: AbortSignal) {
     throwIfAborted(signal);
     try {
         const response = await k8sClient.get(

@@ -94,7 +94,7 @@ ZPK 配置读取会返回制品服务按分类汇总的 `supportCluster`，安�
 
 | 模块 | 路由 | 说明 |
 |------|------|------|
-| 集群概览 | `/cluster/panel` | 存储卷使用率通过 `/metrics/usage/disk?scope=pvc` 汇总所有空间的已绑定 PVC。采集中自动刷新。部分采集时只按已覆盖容量计算使用率，隐藏卷数量，悬停“估算用量”可查看 Longhorn 估算明细和快照影响。存储设备页沿用无参数接口。 |
+| 集群概览 | `/cluster/panel` | 存储卷使用率通过 `/metrics/usage/disk?scope=pvc` 汇总所有空间的已绑定 PVC。每次进入概览只加载一次，停留期间不轮询，卡片无刷新按钮。圆环旁第一行“已分配”显示用量，第二行“总量”显示已绑定 PVC 的总容量。悬停“已分配”查看估算、缺测或采集说明。全部卷都有读数且总容量有效时显示使用率。存储设备页沿用无参数接口。 |
 | 节点管理 | `/cluster/nodes` | K8s 节点管理 |
 | 应用列表 | `/app/apps` | 普通应用部署和管理，不显示建站应用、轻虚拟机与轻云桌面 |
 | 建站应用 | `/app/traditional-apps` | 管理 `w7panel.com/addon-type=tradition` 的 AppGroup，并从制品市场“传统应用”分类新建应用 |
@@ -155,6 +155,8 @@ bash compress-ui-test.sh all
 ## 应用组资源配额
 
 安装、更新和批量启动参数表单只提交制品启动配置。资源概览负责应用组配额和 Pod 资源编辑。没有组配额且制品未声明上限时，普通安装不限额。
+
+同空间归组的制品应用在资源概览、详情和应用编辑中共用 `saveWithPodOverrides`，通过 `PATCH /panel-api/v1/namespaces/{namespace}/workloads/{kind}/{name}/pod-resources` 保存手动调整的 Pod 字段。空字符串表示持续清除，未修改项跟随新模板。仅修改容器、镜像和副本不新增记录。独立应用与跨空间展示的工作负载沿用原保存流程。需要先更新 AppGroup CRD、后端和 Webhook。
 
 应用详情的资源概览可见时通过 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 查询当前组的 CPU、内存和系统盘，每次请求结束 10 秒后刷新。切组、离开或页面隐藏时取消旧请求。计划任务只在展开含 CPU、内存、系统盘或任一方向带宽配额的浮层时查询，含带宽或系统盘配额时同频刷新，收起时停止。计划任务浮层中的带宽以 Mbps 展示，优先使用监控服务的最近两次采样。系统盘配额和实际用量使用 `rootfs-disk-size`，以 Mi/Gi 展示。应用概览在启动和调整规格前按 `sysrunc.io/rootfs-disk-volume` 合并共享卷，同卷取最大容量，未声明卷名时按副本累加。容器临时存储 `ephemeral-storage` 单独计算。配置了 Sysbox 系统目录时，后端按目录统计，实测用量缺失时，前端不使用 PVC 容量或整卷读数补缺。两处均不显示采样和卷统计说明，也不显示 `longhorn-actual-size`。缺指标显示 `-`，实测零值正常显示。实测值仅用于展示，配额校验使用模板声明和已分配量。
 

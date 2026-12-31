@@ -123,7 +123,7 @@ async function save() {
     saving.value = true;
     error.value = '';
     try {
-        const changed = await savePodResources(k8sproxy, props.group, props.app, form.value, props.apps, controller.signal);
+        const changed = await savePodResources(k8sproxy, props.group, props.app, form.value, props.apps, controller.signal, panelApi);
         if (controller.signal.aborted) return false;
         emit('close');
         if (changed) {

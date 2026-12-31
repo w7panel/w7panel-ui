@@ -128,7 +128,7 @@ function harness({ routeName = 'dialog-micro', query = {}, props = {}, startApp,
         if (name === 'vue') return require('vue');
         if (name.endsWith('.vue')) return { __esModule: true, default: { name } };
         const local = name.startsWith('@/') ? path.join(root, 'src', name.slice(2)) : path.resolve(path.dirname(filename), name);
-        if (name.endsWith('.mjs')) return load(local);
+        if (name.endsWith('.mjs') || name.endsWith('.ts')) return load(local);
         if (fs.existsSync(`${local}.ts`)) return load(`${local}.ts`);
         if (fs.existsSync(`${local}.js`)) return load(`${local}.js`);
         throw new Error(`Unmocked import: ${name}`);
